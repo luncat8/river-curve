@@ -1,7 +1,9 @@
-// owns: Engine B independent bank splines, correspondence spine, Channel contract, bank switching.
-// edit for: bank resampling, spine projection, anti-crossing, Engine A/B conversion.
-
-const channelBanks = {
+// A classic <script> shares one global scope with every other file, so the free
+// functions below must stay private: both engines define initReach/stepReach.
+(function () {
+// Per-graph-reach instances share module scratch; reaches are stepped one at a time.
+function createBankChannel() {
+	const inst = {
 	MAX_BANK_PTS: 512,
 	MAX_SPINE_PTS: spline.MAX_PTS,
 	nLeft: 0,
@@ -26,14 +28,70 @@ const channelBanks = {
 	fillTotal: 0,
 	initialMass: 0,
 	hashTick: 0,
-	initReach,
-	stepReach,
-	syncBanks,
-	exportState,
-	fromState,
-	totalLoad,
-	systemMass,
-};
+	};
+	inst.initReach = function (x0, y0, x1, y1, q, amp) { return initReach(inst, x0, y0, x1, y1, q, amp); };
+	inst.stepReach = function (dt) { return stepReach(inst, dt); };
+	inst.syncBanks = function () { return syncBanks(inst); };
+	inst.exportState = function () { return exportState(inst); };
+	inst.fromState = function (state) { return fromState(inst, state); };
+	inst.totalLoad = function () { return totalLoad(inst); };
+	inst.systemMass = function () { return systemMass(inst); };
+	inst.view = {
+		n: 0,
+		x: inst.spineX,
+		y: inst.spineY,
+		w: inst.spineW,
+		load: inst.spineLoad,
+		lx: inst.lx,
+		ly: inst.ly,
+		rx: inst.rx,
+		ry: inst.ry,
+		nLeft: 0,
+		nRight: 0,
+		nSpine: 0,
+		Q: 1,
+		engine: 'banks',
+		sourceX: 0,
+		sourceY: 0,
+		sinkX: 0,
+		sinkY: 0,
+	};
+	// Hydraulic view of the reconstructed spine; hydro mutates it in place each step.
+	inst.spineState = {
+		n: 0,
+		x: inst.spineX,
+		y: inst.spineY,
+		w: inst.spineW,
+		d: spineD,
+		v: spineV,
+		load: inst.spineLoad,
+		loadNext: spineLoadNext,
+		capacity: spineCapacity,
+		tx: spineTx,
+		ty: spineTy,
+		nx: spineNx,
+		ny: spineNy,
+		kappaRaw: spineKappaRaw,
+		kappaLag: spineKappaLag,
+		theta: spineTheta,
+		dnLeft: spineDnLeft,
+		dnRight: spineDnRight,
+		Q: 1,
+		sourceX: 0,
+		sourceY: 0,
+		sinkX: 0,
+		sinkY: 0,
+		loadIn: 0,
+		loadOut: 0,
+		cutTotal: 0,
+		fillTotal: 0,
+	};
+	return inst;
+}
+
+// owns: Engine B independent bank splines, correspondence spine, Channel contract, bank switching.
+// edit for: bank resampling, spine projection, anti-crossing, Engine A/B conversion.
+
 
 const arcL = new Float32Array(512);
 const arcR = new Float32Array(512);
@@ -74,68 +132,17 @@ const bankSmoothY = new Float32Array(512);
 const SPINE_SMOOTH_ALPHA = 0.2;
 const remapOld = new Float32Array(spline.MAX_PTS);
 
-const spineState = {
-	n: 0,
-	x: channelBanks.spineX,
-	y: channelBanks.spineY,
-	w: channelBanks.spineW,
-	d: spineD,
-	v: spineV,
-	load: channelBanks.spineLoad,
-	loadNext: spineLoadNext,
-	capacity: spineCapacity,
-	tx: spineTx,
-	ty: spineTy,
-	nx: spineNx,
-	ny: spineNy,
-	kappaRaw: spineKappaRaw,
-	kappaLag: spineKappaLag,
-	theta: spineTheta,
-	dnLeft: spineDnLeft,
-	dnRight: spineDnRight,
-	Q: 1,
-	sourceX: 0,
-	sourceY: 0,
-	sinkX: 0,
-	sinkY: 0,
-	loadIn: 0,
-	loadOut: 0,
-	cutTotal: 0,
-	fillTotal: 0,
-};
 
-const banksView = {
-	n: 0,
-	x: channelBanks.spineX,
-	y: channelBanks.spineY,
-	w: channelBanks.spineW,
-	d: spineD,
-	v: spineV,
-	load: channelBanks.spineLoad,
-	lx: channelBanks.lx,
-	ly: channelBanks.ly,
-	rx: channelBanks.rx,
-	ry: channelBanks.ry,
-	nLeft: 0,
-	nRight: 0,
-	nSpine: 0,
-	Q: 1,
-	engine: 'banks',
-	sourceX: 0,
-	sourceY: 0,
-	sinkX: 0,
-	sinkY: 0,
-};
 
-function initReach(sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
-	channelBanks.sourceX = sourceX;
-	channelBanks.sourceY = sourceY;
-	channelBanks.sinkX = sinkX;
-	channelBanks.sinkY = sinkY;
-	channelBanks.Q = discharge;
-	channelBanks.loadIn = 0;
-	channelBanks.loadOut = 0;
-	channelBanks.hashTick = 0;
+function initReach(inst, sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
+	inst.sourceX = sourceX;
+	inst.sourceY = sourceY;
+	inst.sinkX = sinkX;
+	inst.sinkY = sinkY;
+	inst.Q = discharge;
+	inst.loadIn = 0;
+	inst.loadOut = 0;
+	inst.hashTick = 0;
 	const distance = Math.hypot(sinkX - sourceX, sinkY - sourceY);
 	const controls = Math.max(8, Math.min(spline.MAX_PTS, Math.round(distance / 6) + 1));
 	const width = hydro.equilibriumWidth(discharge);
@@ -148,45 +155,45 @@ function initReach(sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
 		spineControlW[i] = width;
 		spineControlLoad[i] = 0;
 	}
-	channelBanks.nSpine = spline.resample(spineControlX, spineControlY, spineControlW,
-		spineControlLoad, controls, channelBanks.spineX, channelBanks.spineY, channelBanks.spineW, channelBanks.spineLoad);
-	spline.evaluate(channelBanks.spineX, channelBanks.spineY, channelBanks.spineW, channelBanks.nSpine,
+	inst.nSpine = spline.resample(spineControlX, spineControlY, spineControlW,
+		spineControlLoad, controls, inst.spineX, inst.spineY, inst.spineW, inst.spineLoad);
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
 		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
-	buildBanksFromSpine();
-	resampleBothBanks();
-	reconstructSpine();
-	channelBanks.spineLoad.fill(0, 0, channelBanks.nSpine);
-	prepareSpineState();
-	hydro.updateHydraulics(spineState);
+	buildBanksFromSpine(inst);
+	resampleBothBanks(inst);
+	reconstructSpine(inst);
+	inst.spineLoad.fill(0, 0, inst.nSpine);
+	prepareSpineState(inst);
+	hydro.updateHydraulics(inst.spineState);
 	for (let pass = 0; pass < 10; pass++) {
-		for (let i = 0; i < channelBanks.nSpine; i++) {
-			const half = channelBanks.spineW[i] * 0.5;
-			terrain.carveCrossSection(channelBanks.spineX[i], channelBanks.spineY[i], spineNx[i], spineNy[i],
+		for (let i = 0; i < inst.nSpine; i++) {
+			const half = inst.spineW[i] * 0.5;
+			terrain.carveCrossSection(inst.spineX[i], inst.spineY[i], spineNx[i], spineNy[i],
 				half, half, terrain.hWater - spineD[i], Infinity, 0);
 		}
 	}
-	channelBanks.initialMass = channelBanks.systemMass();
-	return channelBanks;
+	inst.initialMass = inst.systemMass();
+	return inst;
 }
 
-function buildBanksFromSpine() {
-	channelBanks.nLeft = channelBanks.nSpine;
-	channelBanks.nRight = channelBanks.nSpine;
-	for (let i = 0; i < channelBanks.nSpine; i++) {
-		const half = channelBanks.spineW[i] * 0.5;
-		channelBanks.lx[i] = channelBanks.spineX[i] + spineNx[i] * half;
-		channelBanks.ly[i] = channelBanks.spineY[i] + spineNy[i] * half;
-		channelBanks.rx[i] = channelBanks.spineX[i] - spineNx[i] * half;
-		channelBanks.ry[i] = channelBanks.spineY[i] - spineNy[i] * half;
+function buildBanksFromSpine(inst) {
+	inst.nLeft = inst.nSpine;
+	inst.nRight = inst.nSpine;
+	for (let i = 0; i < inst.nSpine; i++) {
+		const half = inst.spineW[i] * 0.5;
+		inst.lx[i] = inst.spineX[i] + spineNx[i] * half;
+		inst.ly[i] = inst.spineY[i] + spineNy[i] * half;
+		inst.rx[i] = inst.spineX[i] - spineNx[i] * half;
+		inst.ry[i] = inst.spineY[i] - spineNy[i] * half;
 	}
 }
-function resampleBothBanks() {
-	channelBanks.nLeft = resampleBank(channelBanks.lx, channelBanks.ly, channelBanks.nLeft,
+function resampleBothBanks(inst) {
+	inst.nLeft = resampleBank(inst.lx, inst.ly, inst.nLeft,
 		bankControlX, bankControlY, bankControlW, bankControlLoad, bankNextX, bankNextY, bankNextW, bankNextLoad);
-	copyBank(bankNextX, bankNextY, channelBanks.nLeft, channelBanks.lx, channelBanks.ly);
-	channelBanks.nRight = resampleBank(channelBanks.rx, channelBanks.ry, channelBanks.nRight,
+	copyBank(bankNextX, bankNextY, inst.nLeft, inst.lx, inst.ly);
+	inst.nRight = resampleBank(inst.rx, inst.ry, inst.nRight,
 		bankControlX, bankControlY, bankControlW, bankControlLoad, bankNextX, bankNextY, bankNextW, bankNextLoad);
-	copyBank(bankNextX, bankNextY, channelBanks.nRight, channelBanks.rx, channelBanks.ry);
+	copyBank(bankNextX, bankNextY, inst.nRight, inst.rx, inst.ry);
 }
 
 function resampleBank(x, y, n, cx, cy, cw, cl, ox, oy, ow, ol) {
@@ -311,21 +318,21 @@ function projectSlide(px, py, x, y, arc, n, sGuess, total) {
 	arcPointScratch[4] = segLen > 1e-9 ? segDy / segLen : 1;
 }
 
-function reconstructSpine() {
-	const nL = channelBanks.nLeft;
-	const nR = channelBanks.nRight;
+function reconstructSpine(inst) {
+	const nL = inst.nLeft;
+	const nR = inst.nRight;
 	if (nL < 2 || nR < 2) {
-		channelBanks.nSpine = 0;
+		inst.nSpine = 0;
 		return 0;
 	}
-	const totalL = computeArcLengths(channelBanks.lx, channelBanks.ly, nL, arcL);
-	const totalR = computeArcLengths(channelBanks.rx, channelBanks.ry, nR, arcR);
+	const totalL = computeArcLengths(inst.lx, inst.ly, nL, arcL);
+	const totalR = computeArcLengths(inst.rx, inst.ry, nR, arcR);
 	const nSpine = Math.max(4, Math.min(spline.MAX_PTS, Math.round(0.5 * (totalL + totalR) / spline.DS) + 1));
-	channelBanks.nSpine = nSpine;
-	channelBanks.spineX[0] = 0.5 * (channelBanks.lx[0] + channelBanks.rx[0]);
-	channelBanks.spineY[0] = 0.5 * (channelBanks.ly[0] + channelBanks.ry[0]);
-	channelBanks.spineW[0] = Math.max(hydro.params.wMin,
-		Math.hypot(channelBanks.lx[0] - channelBanks.rx[0], channelBanks.ly[0] - channelBanks.ry[0]));
+	inst.nSpine = nSpine;
+	inst.spineX[0] = 0.5 * (inst.lx[0] + inst.rx[0]);
+	inst.spineY[0] = 0.5 * (inst.ly[0] + inst.ry[0]);
+	inst.spineW[0] = Math.max(hydro.params.wMin,
+		Math.hypot(inst.lx[0] - inst.rx[0], inst.ly[0] - inst.ry[0]));
 	spineArcL[0] = 0;
 	spineArcR[0] = 0;
 	let sL = 0;
@@ -334,10 +341,10 @@ function reconstructSpine() {
 		const u = k / (nSpine - 1);
 		// Bank arc per station can be shorter than DS, so a fraction guess may overshoot the
 		// bank end; pointAtArc then clamps and the pair seed flies off the curve.
-		pointAtArc(channelBanks.lx, channelBanks.ly, arcL, nL, Math.min(u * totalL, totalL - 1e-6), arcPointScratch);
+		pointAtArc(inst.lx, inst.ly, arcL, nL, Math.min(u * totalL, totalL - 1e-6), arcPointScratch);
 		const seedLx = arcPointScratch[0];
 		const seedLy = arcPointScratch[1];
-		pointAtArc(channelBanks.rx, channelBanks.ry, arcR, nR, Math.min(u * totalR, totalR - 1e-6), arcPointScratch);
+		pointAtArc(inst.rx, inst.ry, arcR, nR, Math.min(u * totalR, totalR - 1e-6), arcPointScratch);
 		let seedX = 0.5 * (seedLx + arcPointScratch[0]);
 		let seedY = 0.5 * (seedLy + arcPointScratch[1]);
 		let plx = seedX;
@@ -345,11 +352,11 @@ function reconstructSpine() {
 		let prx = seedX;
 		let pry = seedY;
 		for (let iter = 0; iter < RECON_ITERS; iter++) {
-			projectSlide(seedX, seedY, channelBanks.lx, channelBanks.ly, arcL, nL, sL, totalL);
+			projectSlide(seedX, seedY, inst.lx, inst.ly, arcL, nL, sL, totalL);
 			plx = arcPointScratch[0];
 			ply = arcPointScratch[1];
 			sL = arcPointScratch[2];
-			projectSlide(seedX, seedY, channelBanks.rx, channelBanks.ry, arcR, nR, sR, totalR);
+			projectSlide(seedX, seedY, inst.rx, inst.ry, arcR, nR, sR, totalR);
 			prx = arcPointScratch[0];
 			pry = arcPointScratch[1];
 			sR = arcPointScratch[2];
@@ -359,86 +366,91 @@ function reconstructSpine() {
 		}
 		if (k === nSpine - 1) {
 			// Pin the terminal station to the true bank ends; a clamped slide stalls one step short.
-			plx = channelBanks.lx[nL - 1];
-			ply = channelBanks.ly[nL - 1];
-			prx = channelBanks.rx[nR - 1];
-			pry = channelBanks.ry[nR - 1];
+			plx = inst.lx[nL - 1];
+			ply = inst.ly[nL - 1];
+			prx = inst.rx[nR - 1];
+			pry = inst.ry[nR - 1];
 			sL = totalL;
 			sR = totalR;
 		}
-		channelBanks.spineX[k] = 0.5 * (plx + prx);
-		channelBanks.spineY[k] = 0.5 * (ply + pry);
-		channelBanks.spineW[k] = Math.max(hydro.params.wMin, Math.hypot(plx - prx, ply - pry));
+		inst.spineX[k] = 0.5 * (plx + prx);
+		inst.spineY[k] = 0.5 * (ply + pry);
+		inst.spineW[k] = Math.max(hydro.params.wMin, Math.hypot(plx - prx, ply - pry));
 		spineArcL[k] = sL;
 		spineArcR[k] = sR;
 	}
-	smoothReconstructedSpine();
-	spline.evaluate(channelBanks.spineX, channelBanks.spineY, channelBanks.spineW, channelBanks.nSpine,
+	smoothReconstructedSpine(inst);
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
 		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
-	return channelBanks.nSpine;
+	return inst.nSpine;
 }
 
-function smoothReconstructedSpine() {
+function smoothReconstructedSpine(inst) {
 	// Resampled feet carry sub-cell noise into the second derivative. One gentle low-pass
 	// (no unsharp beta) keeps station spacing monotone; a Taubin pass amplifies the clamped
 	// overflow past the last station into off-curve spikes.
-	const n = channelBanks.nSpine;
+	const n = inst.nSpine;
 	if (n < 5) return;
 	for (let i = 1; i < n - 1; i++) {
-		bankSmoothX[i] = channelBanks.spineX[i] + SPINE_SMOOTH_ALPHA *
-			(channelBanks.spineX[i - 1] + channelBanks.spineX[i + 1] - 2 * channelBanks.spineX[i]);
-		bankSmoothY[i] = channelBanks.spineY[i] + SPINE_SMOOTH_ALPHA *
-			(channelBanks.spineY[i - 1] + channelBanks.spineY[i + 1] - 2 * channelBanks.spineY[i]);
+		bankSmoothX[i] = inst.spineX[i] + SPINE_SMOOTH_ALPHA *
+			(inst.spineX[i - 1] + inst.spineX[i + 1] - 2 * inst.spineX[i]);
+		bankSmoothY[i] = inst.spineY[i] + SPINE_SMOOTH_ALPHA *
+			(inst.spineY[i - 1] + inst.spineY[i + 1] - 2 * inst.spineY[i]);
 	}
 	for (let i = 1; i < n - 1; i++) {
-		channelBanks.spineX[i] = bankSmoothX[i];
-		channelBanks.spineY[i] = bankSmoothY[i];
+		inst.spineX[i] = bankSmoothX[i];
+		inst.spineY[i] = bankSmoothY[i];
 	}
 }
 
-function prepareSpineState() {
-	spineState.n = channelBanks.nSpine;
-	spineState.Q = channelBanks.Q;
-	spineState.sourceX = channelBanks.sourceX;
-	spineState.sourceY = channelBanks.sourceY;
-	spineState.sinkX = channelBanks.sinkX;
-	spineState.sinkY = channelBanks.sinkY;
+function prepareSpineState(inst) {
+	const s = inst.spineState;
+	s.n = inst.nSpine;
+	s.x = inst.spineX;
+	s.y = inst.spineY;
+	s.w = inst.spineW;
+	s.load = inst.spineLoad;
+	s.Q = inst.Q;
+	s.sourceX = inst.sourceX;
+	s.sourceY = inst.sourceY;
+	s.sinkX = inst.sinkX;
+	s.sinkY = inst.sinkY;
 }
 
-function stepReach(dt) {
-	reconstructSpine();
-	prepareSpineState();
-	hydro.updateHydraulics(spineState);
-	hydro.beginStep(spineState);
-	const loadBeforeSolve = sumLoad(channelBanks.spineLoad, channelBanks.nSpine);
+function stepReach(inst, dt) {
+	reconstructSpine(inst);
+	prepareSpineState(inst);
+	hydro.updateHydraulics(inst.spineState);
+	hydro.beginStep(inst.spineState);
+	const loadBeforeSolve = sumLoad(inst.spineLoad, inst.nSpine);
 	spineDnLeft.fill(0);
 	spineDnRight.fill(0);
-	for (let i = 1; i < channelBanks.nSpine - 1; i++) hydro.solveCrossSection(spineState, i, dt);
-	hydro.rebalanceLoad(channelBanks.spineLoad, channelBanks.nSpine,
-		loadBeforeSolve + spineState.cutTotal - spineState.fillTotal);
-	channelBanks.cutTotal = spineState.cutTotal;
-	channelBanks.fillTotal = spineState.fillTotal;
+	for (let i = 1; i < inst.nSpine - 1; i++) hydro.solveCrossSection(inst.spineState, i, dt);
+	hydro.rebalanceLoad(inst.spineLoad, inst.nSpine,
+		loadBeforeSolve + inst.spineState.cutTotal - inst.spineState.fillTotal);
+	inst.cutTotal = inst.spineState.cutTotal;
+	inst.fillTotal = inst.spineState.fillTotal;
 
-	smoothSpineDisplacements();
-	applyBankDisplacements();
-	reconstructSpine();
-	constrainBanks();
-	resampleBanks();
+	smoothSpineDisplacements(inst);
+	applyBankDisplacements(inst);
+	reconstructSpine(inst);
+	constrainBanks(inst);
+	resampleBanks(inst);
 
-	const oldN = channelBanks.nSpine;
-	for (let i = 0; i < oldN; i++) remapOld[i] = channelBanks.spineLoad[i];
+	const oldN = inst.nSpine;
+	for (let i = 0; i < oldN; i++) remapOld[i] = inst.spineLoad[i];
 	const loadBeforeRemap = sumLoad(remapOld, oldN);
-	reconstructSpine();
-	remapLoadByArcFraction(remapOld, oldN, channelBanks.spineLoad, channelBanks.nSpine);
-	hydro.rebalanceLoad(channelBanks.spineLoad, channelBanks.nSpine, loadBeforeRemap);
-	prepareSpineState();
-	hydro.updateHydraulics(spineState);
-	hydro.advectLoad(spineState, dt);
-	channelBanks.loadIn = spineState.loadIn;
-	channelBanks.loadOut = spineState.loadOut;
+	reconstructSpine(inst);
+	remapLoadByArcFraction(remapOld, oldN, inst.spineLoad, inst.nSpine);
+	hydro.rebalanceLoad(inst.spineLoad, inst.nSpine, loadBeforeRemap);
+	prepareSpineState(inst);
+	hydro.updateHydraulics(inst.spineState);
+	hydro.advectLoad(inst.spineState, dt);
+	inst.loadIn = inst.spineState.loadIn;
+	inst.loadOut = inst.spineState.loadOut;
 
-	channelBanks.hashTick = (channelBanks.hashTick + 1) & 3;
-	if (channelBanks.hashTick === 0) spline.buildHash(channelBanks.spineX, channelBanks.spineY, channelBanks.nSpine);
+	inst.hashTick = (inst.hashTick + 1) & 3;
+	if (inst.hashTick === 0) spline.buildHash(inst.spineX, inst.spineY, inst.nSpine);
 }
 
 const sampleScratch = [0, 0, 0, 0];
@@ -472,10 +484,10 @@ function sampleSpineAtArc(arcPos, spineArc, nSpine, dnArray) {
 	sampleScratch[2] = dnArray[i0] + (dnArray[i1] - dnArray[i0]) * t;
 }
 
-function smoothSpineDisplacements() {
+function smoothSpineDisplacements(inst) {
 	// Bank migration varies smoothly along a real channel; a light 3-point pass on the
 	// displacement field removes station-to-station width noise without touching bend growth.
-	const n = channelBanks.nSpine;
+	const n = inst.nSpine;
 	if (n < 5) return;
 	for (let pass = 0; pass < DN_SMOOTH_PASSES; pass++) {
 		dnSmoothLeft[0] = spineDnLeft[0];
@@ -493,21 +505,21 @@ function smoothSpineDisplacements() {
 	}
 }
 
-function applyBankDisplacements() {
-	const nL = channelBanks.nLeft;
-	const nR = channelBanks.nRight;
-	computeArcLengths(channelBanks.lx, channelBanks.ly, nL, arcL);
-	computeArcLengths(channelBanks.rx, channelBanks.ry, nR, arcR);
+function applyBankDisplacements(inst) {
+	const nL = inst.nLeft;
+	const nR = inst.nRight;
+	computeArcLengths(inst.lx, inst.ly, nL, arcL);
+	computeArcLengths(inst.rx, inst.ry, nR, arcR);
 
 	for (let i = 1; i < nL - 1; i++) {
-		sampleSpineAtArc(arcL[i], spineArcL, channelBanks.nSpine, spineDnLeft);
-		channelBanks.lx[i] = clampX(channelBanks.lx[i] + sampleScratch[0] * sampleScratch[2]);
-		channelBanks.ly[i] = clampY(channelBanks.ly[i] + sampleScratch[1] * sampleScratch[2]);
+		sampleSpineAtArc(arcL[i], spineArcL, inst.nSpine, spineDnLeft);
+		inst.lx[i] = clampX(inst.lx[i] + sampleScratch[0] * sampleScratch[2]);
+		inst.ly[i] = clampY(inst.ly[i] + sampleScratch[1] * sampleScratch[2]);
 	}
 	for (let j = 1; j < nR - 1; j++) {
-		sampleSpineAtArc(arcR[j], spineArcR, channelBanks.nSpine, spineDnRight);
-		channelBanks.rx[j] = clampX(channelBanks.rx[j] - sampleScratch[0] * sampleScratch[2]);
-		channelBanks.ry[j] = clampY(channelBanks.ry[j] - sampleScratch[1] * sampleScratch[2]);
+		sampleSpineAtArc(arcR[j], spineArcR, inst.nSpine, spineDnRight);
+		inst.rx[j] = clampX(inst.rx[j] - sampleScratch[0] * sampleScratch[2]);
+		inst.ry[j] = clampY(inst.ry[j] - sampleScratch[1] * sampleScratch[2]);
 	}
 }
 function clampX(value) {
@@ -518,27 +530,27 @@ function clampY(value) {
 	return Math.max(1, Math.min(terrain.H - 2, value));
 }
 
-function constrainBanks() {
-	enforceMinWidth();
-	guardBankSelfCrossings(channelBanks.lx, channelBanks.ly, channelBanks.nLeft);
-	guardBankSelfCrossings(channelBanks.rx, channelBanks.ry, channelBanks.nRight);
+function constrainBanks(inst) {
+	enforceMinWidth(inst);
+	guardBankSelfCrossings(inst, inst.lx, inst.ly, inst.nLeft);
+	guardBankSelfCrossings(inst, inst.rx, inst.ry, inst.nRight);
 }
 
-function enforceMinWidth() {
-	const nL = channelBanks.nLeft;
-	const nR = channelBanks.nRight;
-	if (nL < 2 || nR < 2 || channelBanks.nSpine < 2) return;
-	computeArcLengths(channelBanks.lx, channelBanks.ly, nL, arcL);
-	computeArcLengths(channelBanks.rx, channelBanks.ry, nR, arcR);
+function enforceMinWidth(inst) {
+	const nL = inst.nLeft;
+	const nR = inst.nRight;
+	if (nL < 2 || nR < 2 || inst.nSpine < 2) return;
+	computeArcLengths(inst.lx, inst.ly, nL, arcL);
+	computeArcLengths(inst.rx, inst.ry, nR, arcR);
 	const minW = hydro.params.wMin;
-	for (let k = 0; k < channelBanks.nSpine; k++) {
+	for (let k = 0; k < inst.nSpine; k++) {
 		const sL = spineArcL[k];
 		const sR = spineArcR[k];
-		pointAtArc(channelBanks.lx, channelBanks.ly, arcL, nL, sL, arcPointScratch);
+		pointAtArc(inst.lx, inst.ly, arcL, nL, sL, arcPointScratch);
 		const plx = arcPointScratch[0];
 		const ply = arcPointScratch[1];
 		const segL = arcPointScratch[2];
-		pointAtArc(channelBanks.rx, channelBanks.ry, arcR, nR, sR, arcPointScratch);
+		pointAtArc(inst.rx, inst.ry, arcR, nR, sR, arcPointScratch);
 		const prx = arcPointScratch[0];
 		const pry = arcPointScratch[1];
 		const segR = arcPointScratch[2];
@@ -550,8 +562,8 @@ function enforceMinWidth() {
 		const ny = spineNy[k];
 		const deficit = minW - dist;
 		const push = deficit * 0.5;
-		applyPushToSegment(channelBanks.lx, channelBanks.ly, arcL, nL, segL, sL, nx * push, ny * push);
-		applyPushToSegment(channelBanks.rx, channelBanks.ry, arcR, nR, segR, sR, -nx * push, -ny * push);
+		applyPushToSegment(inst.lx, inst.ly, arcL, nL, segL, sL, nx * push, ny * push);
+		applyPushToSegment(inst.rx, inst.ry, arcR, nR, segR, sR, -nx * push, -ny * push);
 	}
 }
 
@@ -572,7 +584,7 @@ function applyPushToSegment(x, y, arc, n, seg, s, dx, dy) {
 	}
 }
 
-function guardBankSelfCrossings(x, y, n) {
+function guardBankSelfCrossings(inst, x, y, n) {
 	if (n < 5) return;
 	for (let pass = 0; pass < 4; pass++) {
 		let fixed = false;
@@ -612,9 +624,9 @@ function pullToward(x, y, n, i, tx, ty) {
 	x[i] = clampX(x[i] + (tx - x[i]) * 0.25);
 	y[i] = clampY(y[i] + (ty - y[i]) * 0.25);
 }
-function resampleBanks() {
-	channelBanks.nLeft = resampleBank(channelBanks.lx, channelBanks.ly, channelBanks.nLeft);
-	channelBanks.nRight = resampleBank(channelBanks.rx, channelBanks.ry, channelBanks.nRight);
+function resampleBanks(inst) {
+	inst.nLeft = resampleBank(inst.lx, inst.ly, inst.nLeft);
+	inst.nRight = resampleBank(inst.rx, inst.ry, inst.nRight);
 }
 
 // No geometric bank smoothing: a Laplacian/single-pass filter on the shore curves damps
@@ -653,30 +665,31 @@ function remapLoadByArcFraction(oldLoad, oldN, outLoad, newN) {
 	}
 }
 
-function syncBanks() {
-	reconstructSpine();
+function syncBanks(inst) {
+	reconstructSpine(inst);
 }
 
-function exportState() {
-	banksView.n = channelBanks.nSpine;
-	banksView.nSpine = channelBanks.nSpine;
-	banksView.nLeft = channelBanks.nLeft;
-	banksView.nRight = channelBanks.nRight;
-	banksView.Q = channelBanks.Q;
-	banksView.sourceX = channelBanks.sourceX;
-	banksView.sourceY = channelBanks.sourceY;
-	banksView.sinkX = channelBanks.sinkX;
-	banksView.sinkY = channelBanks.sinkY;
+function exportState(inst) {
+	const banksView = inst.view;
+	banksView.n = inst.nSpine;
+	banksView.nSpine = inst.nSpine;
+	banksView.nLeft = inst.nLeft;
+	banksView.nRight = inst.nRight;
+	banksView.Q = inst.Q;
+	banksView.sourceX = inst.sourceX;
+	banksView.sourceY = inst.sourceY;
+	banksView.sinkX = inst.sinkX;
+	banksView.sinkY = inst.sinkY;
 	return banksView;
 }
 
-function fromState(state) {
-	channelBanks.Q = state.Q;
-	channelBanks.sourceX = state.sourceX !== undefined ? state.sourceX : (state.x ? state.x[0] : 0);
-	channelBanks.sourceY = state.sourceY !== undefined ? state.sourceY : (state.y ? state.y[0] : 0);
+function fromState(inst, state) {
+	inst.Q = state.Q;
+	inst.sourceX = state.sourceX !== undefined ? state.sourceX : (state.x ? state.x[0] : 0);
+	inst.sourceY = state.sourceY !== undefined ? state.sourceY : (state.y ? state.y[0] : 0);
 	const srcLast = state.n || state.nSpine || 0;
-	channelBanks.sinkX = state.sinkX !== undefined ? state.sinkX : (state.x && srcLast > 0 ? state.x[srcLast - 1] : 0);
-	channelBanks.sinkY = state.sinkY !== undefined ? state.sinkY : (state.y && srcLast > 0 ? state.y[srcLast - 1] : 0);
+	inst.sinkX = state.sinkX !== undefined ? state.sinkX : (state.x && srcLast > 0 ? state.x[srcLast - 1] : 0);
+	inst.sinkY = state.sinkY !== undefined ? state.sinkY : (state.y && srcLast > 0 ? state.y[srcLast - 1] : 0);
 
 	const nLeft = state.nLeft || state.n || 0;
 	const nRight = state.nRight || state.n || 0;
@@ -685,71 +698,71 @@ function fromState(state) {
 	const hasCenterline = state.x && state.y && state.w && srcN > 1;
 
 	if (hasBanks) {
-		channelBanks.nLeft = copyArray(state.lx, channelBanks.lx, nLeft);
-		copyArray(state.ly, channelBanks.ly, nLeft);
-		channelBanks.nRight = copyArray(state.rx, channelBanks.rx, nRight);
-		copyArray(state.ry, channelBanks.ry, nRight);
+		inst.nLeft = copyArray(state.lx, inst.lx, nLeft);
+		copyArray(state.ly, inst.ly, nLeft);
+		inst.nRight = copyArray(state.rx, inst.rx, nRight);
+		copyArray(state.ry, inst.ry, nRight);
 
 		if (state.engine !== 'banks' && hasCenterline) {
 			// Preserve centerline at switch instant (zero-discontinuity A->B).
-			channelBanks.nSpine = Math.min(spline.MAX_PTS, srcN);
-			for (let i = 0; i < channelBanks.nSpine; i++) {
-				channelBanks.spineX[i] = state.x[i];
-				channelBanks.spineY[i] = state.y[i];
-				channelBanks.spineW[i] = state.w[i];
+			inst.nSpine = Math.min(spline.MAX_PTS, srcN);
+			for (let i = 0; i < inst.nSpine; i++) {
+				inst.spineX[i] = state.x[i];
+				inst.spineY[i] = state.y[i];
+				inst.spineW[i] = state.w[i];
 			}
-			copyLoadFromState(state);
-			computeArcLengths(channelBanks.lx, channelBanks.ly, channelBanks.nLeft, arcL);
-			computeArcLengths(channelBanks.rx, channelBanks.ry, channelBanks.nRight, arcR);
-			const totalL = arcL[channelBanks.nLeft - 1];
-			const totalR = arcR[channelBanks.nRight - 1];
-			for (let k = 0; k < channelBanks.nSpine; k++) {
-				const u = channelBanks.nSpine === 1 ? 0 : k / (channelBanks.nSpine - 1);
+			copyLoadFromState(inst, state);
+			computeArcLengths(inst.lx, inst.ly, inst.nLeft, arcL);
+			computeArcLengths(inst.rx, inst.ry, inst.nRight, arcR);
+			const totalL = arcL[inst.nLeft - 1];
+			const totalR = arcR[inst.nRight - 1];
+			for (let k = 0; k < inst.nSpine; k++) {
+				const u = inst.nSpine === 1 ? 0 : k / (inst.nSpine - 1);
 				spineArcL[k] = u * totalL;
 				spineArcR[k] = u * totalR;
 			}
-			spline.evaluate(channelBanks.spineX, channelBanks.spineY, channelBanks.spineW, channelBanks.nSpine,
+			spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
 				spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
 		} else {
-			reconstructSpine();
-			copyLoadFromState(state);
+			reconstructSpine(inst);
+			copyLoadFromState(inst, state);
 		}
-		prepareSpineState();
-		hydro.updateHydraulics(spineState);
-		channelBanks.initialMass = channelBanks.systemMass();
-		return channelBanks;
+		prepareSpineState(inst);
+		hydro.updateHydraulics(inst.spineState);
+		inst.initialMass = inst.systemMass();
+		return inst;
 	}
 
-	if (!hasCenterline) return channelBanks;
-	channelBanks.nSpine = Math.min(spline.MAX_PTS, srcN);
-	for (let i = 0; i < channelBanks.nSpine; i++) {
-		channelBanks.spineX[i] = state.x[i];
-		channelBanks.spineY[i] = state.y[i];
-		channelBanks.spineW[i] = state.w ? state.w[i] : hydro.equilibriumWidth(channelBanks.Q);
+	if (!hasCenterline) return inst;
+	inst.nSpine = Math.min(spline.MAX_PTS, srcN);
+	for (let i = 0; i < inst.nSpine; i++) {
+		inst.spineX[i] = state.x[i];
+		inst.spineY[i] = state.y[i];
+		inst.spineW[i] = state.w ? state.w[i] : hydro.equilibriumWidth(inst.Q);
 	}
-	spline.evaluate(channelBanks.spineX, channelBanks.spineY, channelBanks.spineW, channelBanks.nSpine,
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
 		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
-	buildBanksFromSpine();
-	resampleBothBanks();
-	reconstructSpine();
-	copyLoadFromState(state);
-	prepareSpineState();
-	hydro.updateHydraulics(spineState);
-	channelBanks.initialMass = channelBanks.systemMass();
-	return channelBanks;
+	buildBanksFromSpine(inst);
+	resampleBothBanks(inst);
+	reconstructSpine(inst);
+	copyLoadFromState(inst, state);
+	prepareSpineState(inst);
+	hydro.updateHydraulics(inst.spineState);
+	inst.initialMass = inst.systemMass();
+	return inst;
 }
 
-function copyLoadFromState(state) {
+function copyLoadFromState(inst, state) {
 	const srcN = state.nSpine || state.n || 0;
 	const src = state.load;
 	if (!src || srcN <= 0) {
-		for (let i = 0; i < channelBanks.nSpine; i++) channelBanks.spineLoad[i] = 0;
+		for (let i = 0; i < inst.nSpine; i++) inst.spineLoad[i] = 0;
 		return;
 	}
 	for (let i = 0; i < srcN; i++) remapOld[i] = src[i];
 	const target = sumLoad(remapOld, srcN);
-	remapLoadByArcFraction(remapOld, srcN, channelBanks.spineLoad, channelBanks.nSpine);
-	hydro.rebalanceLoad(channelBanks.spineLoad, channelBanks.nSpine, target);
+	remapLoadByArcFraction(remapOld, srcN, inst.spineLoad, inst.nSpine);
+	hydro.rebalanceLoad(inst.spineLoad, inst.nSpine, target);
 }
 
 function copyArray(src, dst, n) {
@@ -757,12 +770,12 @@ function copyArray(src, dst, n) {
 	return n;
 }
 
-function totalLoad() {
-	return sumLoad(channelBanks.spineLoad, channelBanks.nSpine);
+function totalLoad(inst) {
+	return sumLoad(inst.spineLoad, inst.nSpine);
 }
 
-function systemMass() {
-	return terrain.totalMass() + channelBanks.totalLoad();
+function systemMass(inst) {
+	return terrain.totalMass() + inst.totalLoad();
 }
 
 function sumLoad(values, count) {
@@ -777,4 +790,10 @@ function sumLoad(values, count) {
 	return sum;
 }
 
+
+
+const channelBanks = createBankChannel();
+globalThis.channelBanks = channelBanks;
+globalThis.createBankChannel = createBankChannel;
 if (typeof module !== 'undefined') module.exports = channelBanks;
+})();
