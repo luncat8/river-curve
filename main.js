@@ -8,6 +8,7 @@ const sim = {
 	render: null,
 	channel: null,
 	engine: 'centerline',
+	graphMode: false,
 	update: null,
 	speed: 1,
 	time: 0,
@@ -38,7 +39,24 @@ function frame(now) {
 }
 
 function stepSimulation(dt) {
-	sim.channel.stepReach(dt);
+	if (sim.graphMode) graph.step(dt);
+	else sim.channel.stepReach(dt);
+}
+
+// Toggle between the single-reach runners and the 0.4.0 lake-node graph.
+function setGraphMode(on) {
+	sim.graphMode = on === undefined ? !sim.graphMode : !!on;
+	if (sim.graphMode) {
+		graph.initReach(sim.engine);
+		hydro.params.sourceFeed = 'loop';
+		sim.channel = graph.reaches[0].channel;
+		render.overlayGraph = true;
+	} else {
+		render.overlayGraph = false;
+		const mode = sim.engine;
+		sim.channel = mode === 'banks' ? channelBanks : channelCenter;
+	}
+	return sim.graphMode;
 }
 
 function setEngine(mode) {
@@ -57,8 +75,13 @@ function setEngine(mode) {
 }
 
 function onKey(event) {
-	if (event.key === 'e' || event.key === 'E') setEngine(sim.engine === 'centerline' ? 'banks' : 'centerline');
+	if (event.key === 'e' || event.key === 'E') {
+		const wasGraph = sim.graphMode;
+		setEngine(sim.engine === 'centerline' ? 'banks' : 'centerline');
+		if (wasGraph) setGraphMode(true);
+	}
 	if (event.key === 'b' || event.key === 'B') sim.debugBanks = !sim.debugBanks;
+	if (event.key === 'g' || event.key === 'G') setGraphMode();
 }
 
 function boot() {
@@ -68,6 +91,7 @@ function boot() {
 	sim.channel = channelCenter;
 	sim.update = stepSimulation;
 	sim.setEngine = setEngine;
+	sim.setGraphMode = setGraphMode;
 	terrain.reset(42);
 	channelCenter.initReach(64, 24, 64, 255, 1, 0.15);
 	render.init($('canv'));

@@ -68,6 +68,10 @@ function createCenterChannel() {
 		sinkX: 0,
 		sinkY: 0,
 	};
+	Object.defineProperty(inst.view, 'n', { get() { return inst.n; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nSpine', { get() { return inst.n; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nLeft', { get() { return inst.n; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nRight', { get() { return inst.n; }, enumerable: true });
 	return inst;
 }
 

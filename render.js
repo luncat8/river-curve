@@ -106,21 +106,47 @@ function packColor(red, green, blue) {
 
 function drawOverlay(ctx, scale, ox, oy) {
 	if (typeof sim === 'undefined' || !sim.channel) return;
-	const state = sim.channel.exportState();
-	const nLeft = state.nLeft || state.n || 0;
-	const nRight = state.nRight || state.n || 0;
-	if (nLeft < 2 || nRight < 2) return;
 	ctx.save();
 	ctx.translate(ox, oy);
 	ctx.scale(scale, scale);
 	ctx.lineJoin = 'round';
 	ctx.lineCap = 'round';
+	const activeGraph = typeof graph !== 'undefined' && graph && graph.reaches && graph.reaches.length > 0 && sim.engine === 'graph';
+	if (activeGraph) {
+		for (const reach of graph.reaches) {
+			if (!reach.active) continue;
+			drawReachFill(ctx, reach.channel.view);
+		}
+		for (const reach of graph.reaches) {
+			if (!reach.active) continue;
+			drawReachBanks(ctx, reach.channel.view);
+		}
+		drawLakeNodes(ctx);
+	} else {
+		const state = sim.channel.exportState();
+		drawReachFill(ctx, state);
+		drawReachBanks(ctx, state);
+		if (sim.debugBanks) drawBankVertices(ctx, state, state.nLeft || state.n || 0, state.nRight || state.n || 0);
+	}
+	ctx.restore();
+}
+
+function drawReachFill(ctx, state) {
+	const nLeft = state.nLeft || state.n || 0;
+	const nRight = state.nRight || state.n || 0;
+	if (nLeft < 2 || nRight < 2) return;
 	ctx.beginPath();
 	traceSmoothBank(ctx, state.lx, state.ly, nLeft);
 	traceSmoothBankReverse(ctx, state.rx, state.ry, nRight);
 	ctx.closePath();
 	ctx.fillStyle = 'rgba(45, 132, 153, 0.24)';
 	ctx.fill();
+}
+
+function drawReachBanks(ctx, state) {
+	const nLeft = state.nLeft || state.n || 0;
+	const nRight = state.nRight || state.n || 0;
+	if (nLeft < 2 || nRight < 2) return;
 	ctx.beginPath();
 	traceSmoothBank(ctx, state.lx, state.ly, nLeft);
 	ctx.strokeStyle = 'rgba(224, 205, 148, 0.9)';
@@ -129,15 +155,25 @@ function drawOverlay(ctx, scale, ox, oy) {
 	ctx.beginPath();
 	traceSmoothBank(ctx, state.rx, state.ry, nRight);
 	ctx.stroke();
-	if (sim.debugBanks) drawBankVertices(ctx, state, nLeft, nRight);
-	ctx.restore();
 }
 
-function drawBankVertices(ctx, state, nLeft, nRight) {
-	ctx.fillStyle = 'rgba(255, 120, 120, 0.9)';
-	for (let i = 0; i < nLeft; i++) ctx.fillRect(state.lx[i] - 0.3, state.ly[i] - 0.3, 0.6, 0.6);
-	ctx.fillStyle = 'rgba(120, 180, 255, 0.9)';
-	for (let i = 0; i < nRight; i++) ctx.fillRect(state.rx[i] - 0.3, state.ry[i] - 0.3, 0.6, 0.6);
+// Lake nodes are drawn as smooth circles joined to the banks that meet them, so a
+// confluence or cut neck reads as a basin rather than a seam.
+function drawLakeNodes(ctx) {
+	for (const node of graph.nodes) {
+		if (!node.active) continue;
+		ctx.beginPath();
+		ctx.arc(node.x, node.y, Math.max(1.5, node.r), 0, Math.PI * 2);
+		ctx.fillStyle = node.kind === 'sink'
+			? 'rgba(45, 132, 153, 0.34)'
+			: node.kind === 'source'
+				? 'rgba(120, 200, 220, 0.40)'
+				: 'rgba(45, 132, 153, 0.40)';
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(224, 205, 148, 0.55)';
+		ctx.lineWidth = 0.35;
+		ctx.stroke();
+	}
 }
 
 function traceSmoothBank(ctx, x, y, n) {

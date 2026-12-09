@@ -56,6 +56,10 @@ function createBankChannel() {
 		sinkX: 0,
 		sinkY: 0,
 	};
+	Object.defineProperty(inst.view, 'n', { get() { return inst.nSpine; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nSpine', { get() { return inst.nSpine; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nLeft', { get() { return inst.nLeft; }, enumerable: true });
+	Object.defineProperty(inst.view, 'nRight', { get() { return inst.nRight; }, enumerable: true });
 	// Hydraulic view of the reconstructed spine; hydro mutates it in place each step.
 	inst.spineState = {
 		n: 0,
