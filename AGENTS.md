@@ -51,8 +51,15 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	main.js — owns boot/wiring only. edit for load order, boot, wiring.
-	ui.js — owns <ui concern>. edit for <ui changes>.
+	terrain.js — owns 128x256 heightmap, noise, slope hook, fractional cut/fill, mass sum.
+	spline.js — owns Catmull-Rom resampling, Frenet normals/kappa, causal kappaLag, 128x256 spatial hash.
+	hydro.js — owns continuity, Manning init, kappa-saturation, tight-angle modes, capacity/threshold bank solver.
+	channel-center.js — owns Engine A (centerline + per-point segments) behind Channel contract.
+	channel-banks.js — owns Engine B (independent L/R bank splines + correspondence spine) behind Channel contract.
+	graph.js — owns unified lake-node river DAG (sources, sinks, universal intersections, conductance split, oxbows).
+	render.js — owns 1:2 aspect canvas fit, Uint32Array terrain/water blitting, vector/debug overlays.
+	gui.js — owns sidebar controls, mode switches, click-to-spawn source + floating Q slider.
+	main.js — owns $, root sim namespace, fixed-dt loop, and boot/wiring only.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.
@@ -123,10 +130,13 @@ getObj().data().action()
 
 ## current workstream
 
-[rewritten each phase, never accumulated. only constraints that matter right now. delete lines that stopped mattering.]
-
-e.g. splitting ui.js per plan 0.4: dom_smoke after each move, benches at end only.
-e.g. experiment loader derives scripts from index.html and runs them in one VM context.
+Active plan roadmap (implement in order, archive each completed plan + worklog to `archive/`):
+1. `0.1.0-plan.md` — scaffold, `128x256` floodplain heightmap (`0.5 ± 0.05`, `hWater = 0.45`), fractional cut/fill mass truth, `1:2` aspect renderer.
+2. `0.2.0-plan.md` — `spline.js`, `hydro.js`, and Engine A (`channel-center.js`) with closed `sink -> source` sediment loop by default.
+3. `0.3.0-plan.md` — Engine B (`channel-banks.js`: independent bank splines + correspondence spine) and live Engine A/B conversion.
+4. `0.4.0-plan.md` — unified lake-node river graph (`graph.js`: multi-source, universal intersection -> circle lake node, conductance flow/load split, oxbow detachment).
+5. `gui.1-plan.md` — GUI controls, engine/boundary/tight-angle switches, clickable sources + floating `Q` slider, debug views.
+6. `exp.1-plan.md` — headless VM scenario suite and Engine A vs Engine B machine-log comparator.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

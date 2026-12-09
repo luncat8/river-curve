@@ -67,195 +67,64 @@ render scale to screen, keep aspect
 
 =======================
 
-# review (thoughts by LLM3, feel free to improve)
+# review & refined architecture
 
 ## verdict — is this good for a game?
 
-yes. with the four fixes folded in, the rule set is the standard reduced meander model
-(Ikeda-style migration + sediment capacity switch): self-balancing by construction,
-cheap, and the emergent content — meanders, point bars, cutoffs, oxbows — comes for
-free. the physics-level risks are settled; what remains is numerical, not physical:
-explicit curve advection oscillates without per-step clamps + arc-length resampling
-(both in the plan), and width↔speed must stay one law (fix 1, decided). build A first
-is right; model B is a visual-features experiment, not a stability experiment.
+yes. the rule set is a self-balancing reduced meander + network model (Ikeda–Howard–Knutson migration + threshold/capacity bank balance + universal lake-node graph): cheap, zero hot-path allocations, and the emergent content — meanders, point bars, hill deflection, confluences, braids, cutoffs, oxbows — comes from one set of conservation laws without scripted special cases.
 
-## answer: how do we stop runaway bends and tight angles (the unsolved question)
+## key improvements over initial review
 
-no sin law, no differential speed across the channel. three natural brakes, each
-acting at a different scale — together they cap bend growth with no special-case
-angle rule:
+1. **unified cross-section physics shared 100% by both engines (`centerline` | `banks`).**
+   instead of maintaining two separate physics implementations (or fighting between forced `w -> w_eq` snapping and sediment capacity `C`), one hydro step computes outward bank displacements `(dnLeft, dnRight)` and updated `load` per cross-section:
+   - **Engine A (`centerline`):** implicit arc-length segments storing `(x, y, w, d, load)` per resampled point; applies `center += n * 0.5 * (dnLeft - dnRight)` and `w += dnLeft + dnRight`.
+   - **Engine B (`banks`):** two independent resampled bank splines `left[]` and `right[]`; reconstructs a medial/normal correspondence spine each step to evaluate `w` and shared curvature `κ` (avoiding both concentric-bank curvature bias and outer/inner arc-length index drift), then displaces `left` by `+dnLeft * n` and `right` by `-dnRight * n` with a min-width anti-crossing guard.
+   - **live GUI switch:** converts channel state in place between Engine A and Engine B.
 
-1. **κ-saturation in the migration law (local).** migrate with effective curvature
-   κ_eff = κ / (1 + (2κw)²), or simply clamp κ_eff ≤ 1/(2w). migration then peaks at
-   r ≈ 2w — where natural meanders live (r/w ≈ 2...5) — and decays for sharper bends:
-   tight bends erode slower, which is exactly the "tight angles cause low speed"
-   intuition, but as one smooth term instead of a special case. cheap stand-in for the
-   higher-order Ikeda–Parker / Howard–Knutson bend saturation. bonus: the saturation
-   scale grows with w, so wider rivers bend gentler — matches the real λ ~ 10w
-   meander scaling for free.
-2. **per-bend damping (the elastic idea, kept, as a multiplier).** every point of a
-   bend gets a gain 1 / (1 + (θ/θ_max)²), θ = the bend's total turn, θ_max ≈ 100°
-   (your soft limit), applied to both erosion and deposition. a bend that keeps
-   turning slows its own banks — the runaway is damped before it sharpens. no spring
-   forces, just a gain. floor the gain at ~0.2 so a stalled bend still crawls toward
-   cutoff instead of freezing as a permanent hairpin.
-3. **cutoff (global, hard stop).** neck distance < ~2w → shortcut the loop, stamp the
-   oxbow on the heightmap, Q continues down the short path (initialize the new
-   channel at w_eq; if S ever becomes drop/path-length instead of a constant, the
-   shortened path steepens it for free). whatever still runs away becomes a lake —
-   game content, not a bug. a tight angle is then a transient state on the way to an
-   oxbow, never an equilibrium the sim sits in.
+2. **thresholds + capacity self-balance (no forced `w_eq` override) + closed `sink -> source` loop.**
+   - hydraulic geometry `d = d0 * Q^0.3` (`d0 = 0.10`) makes Manning equilibrium `w_eq = Q * n / (d^(5/3) * √S)` scale as `Q^0.5` (Leopold–Maddock) with real-world `n ≈ 0.025`, `S ≈ 0.02`, giving `w_eq ≈ 5..12` cells on `128×256` and `h_bed = h_water - d` safely inside `[0, 1]`.
+   - `w_eq` only seeds newly spawned reaches; live width evolves naturally from bank erosion (`v > v_erode` and `load < C`) minus bar deposition (`v < v_deposit` or `load > C`), where `C = k * max(0, v - v_erode)^n_cap` and `v = Q / (w * d)`.
+   - **source sediment boundary (`sourceFeed` setting):**
+     - `'loop'` (default): sediment exiting out-of-map sinks loops back into active sources weighted by `Q_src / ΣQ_src` — total map + in-transit mass is strictly constant (`drift ~ 0`).
+     - `'graded'` (optional): sources inject equilibrium `C(v_eq)`, sinks export out of map.
+     - `'clear'` (optional): sources inject `0` sediment; `v_erode` bounds source widening.
 
-tuning: bends sharpening past ~150° → lower θ_max or clamp to 1/(3w); meanders dying
-young → raise them. the tight-angle selector stays as a debug toggle only: default =
-damp + cut, sin law dropped.
+3. **mandatory causal downstream `κ_lag` filter (not optional).**
+   unfiltered local `migration ∝ v * κ(s)` acts like backward diffusion at grid scale (`2·ds` sawtooth) and cannot translate bends downstream. a 1-pass exponential lag filter downstream along arc length (`L_lag ≈ 2.5 * w`, 4 flops/point) eliminates grid sawtooth, selects natural wavelength `λ ≈ 10..12 w`, places peak bank cut slightly downstream of the apex, and produces realistic gooseneck cutoffs.
 
-## answer: "is segments good?" (centerline mode)
+4. **floodplain heightmap (`0.5 ± 0.05`) + fractional cell cut/fill = exact mass truth.**
+   in fixed-bed + virtual-slope `S` mode, terrain sits at `0.5 ± 0.05`, water surface at `0.45`, carved bed at `0.45 - d`. eroded sediment entering `load` and point-bar sediment leaving `load` (capped at `h_water = 0.45`) are measured directly from heightmap cell `Δh` within `~1.5 * w` of the channel:
+   - hills (`+0.05`) naturally require more volume to carve, deflecting bends with no separate erodibility hack.
+   - point bars visibly sit at `0.45` behind migrating inner banks; abandoned loops stay carved at `h_bed < 0.45` as oxbow lakes.
 
-yes, but implicitly: store w, d, Q, load per point on the arc-length-resampled
-centerline and interpolate between points. uniform "segments" come free from
-resampling; dense points in bends come free from split/merge-by-curvature. a separate
-segment struct is bookkeeping with no payoff.
+5. **universal lake-node network (no special cases for confluence, split, or cutoff).**
+   every reach connects `node_in -> node_out` in a directed graph of circle/lake nodes (`source`, `lake`, `sink`):
+   - **any intersection** (two rivers meeting, two rivers crossing, or one river pinching its own meander neck) inserts/merges a circle `lake` node at the contact point and splits attached reaches into incoming (uphill) and outgoing (downhill) edges.
+   - each node sums `Q_total = ΣQ_in + Q_src` and `Load_total = ΣLoad_in + Load_src`, splitting outflow across outgoing reaches by conductance `G_e = w_e * d_e * √S_e / max(L_e, w_e)`.
+   - confluences (`2 in, 1 out`), crossings (`2 in, 2 out`), bifurcations (`1 in, 2 out`), and meander cutoffs (`self-loop has ΔH = 0 ⇒ G = 0 ⇒ Q = 0`, detaching into a heightmap oxbow) all come from this one solver.
 
-## core rules
+## stopping runaway bends and tight angles
 
-- flow continuity: Q = w·d·v ⇒ v = Q/(w·d). one speed law, not two (fix 1).
-- Manning sets the equilibrium: v_eq = (1/n)·d^(2/3)·√S, w_eq = Q·n/(d^(5/3)·√S);
-  erosion/deposition push w toward w_eq. (v3) numerical form: w += (w_eq − w)·min(1,
-  rate·dt) with a small rate — monotone, no snap when Q changes or at junctions.
-- sediment capacity C ≈ k·v^n, n ≈ 2..3. load < C → erode; load > C → deposit. one
-  switch replaces "erosion ~ speed" and "deposition ~ 1/speed" (fix 2).
-- migration: rate and direction ∝ v·κ_eff (Ikeda-style), κ_eff saturated per the
-  answer above; κ from the centerline spline (in model B: the midpoint curve), sign
-  applied per bank (fix 4). never κ from per-bank point angles.
-- initial w, d from hydraulic geometry: w ≈ a·Q^0.5, d ≈ b·Q^0.4 (Leopold–Maddock).
-- (v3) load advection: move the sediment load downstream ~1 segment per step — it
-  travels with the water at ~v. puts point bars just downstream of the cut bank,
-  where they belong, for free.
-- mass budget (fix 3): cut-bank volume → load; point-bar fill ← load (never above
-  waterline); the rest exits at the map edge. eroded = deposited + exported.
-- junction: circle node; split Q by conductance ~ w·d·√S/length; ΣQ_out = Q_in.
-  no mesh (decided, deferred).
-- (v3) perf: touch heightmap cells only within ~1.5·w of the channel — cost ∝ river
-  length, not map area.
-- (v3, optional) per-cell erodibility 1/(1 + c·noise) — bends stall on hard banks,
-  breaks visual uniformity for free.
-- (v3, optional) downstream-weighted κ smoothing (Howard–Knutson convective term) —
-  meanders then translate downstream like real ones; one convolution.
+three natural brakes, plus debug selector (`Damp+cut` default | `Elastic banks` | `Sin law`):
+1. **local `κ`-saturation:** `κ_eff = κ_lag / (1 + (2 * κ_lag * w)^2)` peaks at `r = 2w` and decays for tighter bends.
+2. **per-bend turn damping:** gain `g = max(0.2, 1 / (1 + (θ / θ_max)^2))` with `θ_max ≈ 100°`, applied to lateral bank migration. (`Elastic banks` mode drops the `0.2` floor to stall near `θ_max` without cutting; `Sin law` uses `sin` turn scaling for comparison.)
+3. **neck intersection -> lake node -> oxbow:** when neck distance drops below channel width, the universal intersection detector merges the neck at a lake node; the zero-drop loop loses flow (`G = 0`) and retires onto the heightmap as an oxbow lake.
 
-- cutoff: when a loop neck pinches below channel width, shortcut the loop and stamp an
-  oxbow lake on the heightmap. meanders grow until cutoff — what real rivers do, and
-  oxbows are free game content.
+## plan roadmap
 
-## four fixes needed
-
-1. one speed law, not two. v = Q/(w·d) (continuity) gives v ∝ 1/width exactly;
-   Manning equilibrium v_eq = (1/n)·d^(2/3)·√S gives the target width
-   w_eq = Q/(d·v_eq). erosion/deposition then push w toward w_eq — the balance
-   becomes explicit, monotone and tunable. **[decided]**
-2. curvature says where, capacity says how much. split "erosion ~ curvature·speed"
-   into: migration direction/rate ∝ v·κ (Ikeda-style), and magnitude from transport
-   capacity C ∝ v^k, k = 2...3 — erode when load < C, deposit when load > C. one
-   switching rule replaces "erosion ~ speed" and "deposition ~ 1/speed". **[decided]**
-3. mass budget. track sediment load per segment: cut-bank volume enters the load,
-   point-bar fill leaves it (never above waterline), the rest exits at the map edge.
-   without this the heightmap drifts — land slowly vanishes or appears. **[decided]**
-4. concentric-bank curvature asymmetry (found in review). the inner and outer
-   bank of one bend are concentric arcs: κ_inner = 1/r_inner > κ_outer = 1/r_outer,
-   so per-bank curvature makes deposition systematically outpace erosion → chronic
-   narrowing. fix: compute κ from the centerline (in model B: the midpoint curve) and
-   apply the sign per bank.
-
-plus stability guards: per-step clamps (point move ≤ 0.25·spacing, width ±5%,
-heightmap cell Δ ≤ 0.02) and light curve smoothing — explicit updates oscillate
-without them.
-
-## open questions → decisions
-
-- amount of water → width: **[decided]** constant Q along the river (v1);
-  w_eq = Q·n/(d^(5/3)·√S). if width should grow like real rivers, swap in
-  w_eq = a·Q^0.5 (Leopold–Maddock) — one line, everything else unchanged.
-- points on curves / dynamic precision: **[decided]** fixed arc-length spacing
-  ~1...2 cells, split/merge by spacing and curvature, normals recomputed after
-  resample, κ from the spline (Catmull-Rom), not from raw point angles.
-- intersections: **[decided, deferred]** junction node rendered as a circle; split Q
-  by branch conductance ~ w·d·√S/length, ΣQ_out = Q_in. do not mesh intersections.
-- fixed bed vs dynamic heightmap: **[decided]** fixed bed + virtual slope: heightmap
-  base 0 + noise ±0.05; slope S = 0...0.1 is a scalar parameter, not baked into the
-  heightmap; the river only moves banks laterally. keep a localSlope() hook so a later
-  "river digs its bed" phase can swap in without rewrite. dynamic bed = deferred
-  backlog, not worth early prototypes.
-- centerline segments: **[decided]** yes implicitly — per-point width (interpolated)
-  on the resampled centerline; no segment struct (see answer above).
-
-## conclusions for the development plan (task 2)
-
-- both models share one core: heightmap + stamping, hydro (Q, d, S, capacity, load
-  budget), render, GUI, scenario tests. only the channel representation differs —
-  behind one Channel interface.
-- model A (primary): centerline + width[]; migration ∝ v·κ; width from capacity
-  feedback toward w_eq; cutoff on centerline self-proximity.
-- model B (branch): this draft's two bank curves moving independently; shared normals
-  from the midpoint curve; min-width anti-crossing constraint; asymmetric bank motion
-  comes free.
-- decision gate: after model B reaches parity, run both on the same scenario suite,
-  keep the winner for the game.
-
-## development plans
-
-### Development Plan A — Centerline-first (recommended)
-
-**Goal:** stable river with centerline, width, Q, sediment budget, and bank migration.
-
-1. **Scaffold**
-   - 128x256 heightmap typed array, noise + inclination.
-   - Render with aspect preservation.
-   - GUI: erosion/deposition thresholds, simulation speed.
-2. **Flow-only centerline**
-   - Centerline spline, arc-length resampling.
-   - Per-segment Q, width, depth, slope.
-   - Manning + continuity; visualize speed.
-   - No erosion yet.
-3. **Sediment + bank movement**
-   - Sediment capacity C ≈ k v^n.
-   - Erode/deposit with paired cross-section changes.
-   - Move banks by curvature * v, clamped per step.
-   - Track sediment budget; assert total drift is small.
-4. **Stability + junctions**
-   - Timestep scaled by local speed; clamp per-cell changes.
-   - Optional simple junction node: split Q by conductance.
-   - Tune thresholds until width settles instead of blowing up.
-
-**Acceptance:** no blow-up, smooth curves, width stabilizes, sediment mass drift < ~1% over test runs.
-
-### Development Plan B — Two-shore-curves-first (branch)
-
-**Goal:** test your original two-bank representation directly.
-
-1. **Scaffold** same as Plan A.
-2. **Two bank splines**
-   - Left/right bank curves, shared bed height.
-   - Arc-length resampling; curvature from spline.
-3. **Flow approximation**
-   - Compute local width and centerline proxy.
-   - Use continuity + Manning proxy for speed.
-4. **Erosion/deposition**
-   - Outer bank erosion ∝ curvature * v.
-   - Inner bank deposition when capacity drops.
-   - Paired changes + sediment budget + per-step clamp.
-5. **Optional elastic-bank branch**
-   - Soft limit near 100° as separate toggle/test.
-6. **Acceptance** same as Plan A, but expect more tuning and higher instability risk.
-
-**Recommendation:** build Plan A first. Use Plan B as a comparison prototype once Plan A is stable.
+standalone plans in root:
+- `0.1.0-plan.md` — scaffold, `128×256` floodplain heightmap, mass accounting, aspect-preserving renderer.
+- `0.2.0-plan.md` — spline geometry, shared hydro/sediment solver, Engine A (`centerline`), closed `sink -> source` loop.
+- `0.3.0-plan.md` — Engine B (`banks`: two independent shore splines + spine pairing) and live engine conversion.
+- `0.4.0-plan.md` — unified lake-node river graph (multi-source pioneer growth, universal intersections, conductance split, oxbow retirement).
+- `gui.1-plan.md` — interactive controls, engine/mode switches, clickable water sources with floating `Q` slider, debug overlays.
+- `exp.1-plan.md` — headless Node scenario suite and Engine A vs Engine B comparison harness.
 
 ## acceptance criteria
 
-- no blow-up, smooth curves, width settles at w_eq ± 10%, sediment mass drift < ~1%
-  per run.
-- seeded straight channel + small lateral noise → meanders emerge, grow, then
-  saturate or cut off.
-- any bend with total turn > ~150° resolves within N steps — damped to a stall, or
-  cut off; never grows without bound, never persists as a hairpin.
-- junctions: ΣQ_out = Q_in exactly; widths relax smoothly, no visual pop.
-- scenario suite seeded, reproducible, identical for models A and B (decision gate).
+- no blow-up, smooth curves, width settles near equilibrium without oscillation.
+- closed `sink -> source` loop conserves total map + in-transit mass (`|drift| < 0.01%`); open modes conserve `eroded + L_in = deposited + exported` within `< 0.1%`.
+- seeded straight channel + tiny noise develops `λ ~ 10w` meanders that translate downstream and either damp or cut off into oxbow lakes.
+- any bend exceeding `~150°` resolves via damping or neck cutoff — never grows unbounded or freezes as a jagged kink.
+- intersections (confluences, crossings, cutoffs) satisfy `ΣQ_out = ΣQ_in + Q_src` and `ΣLoad_out = ΣLoad_in + Load_src` at every node.
+- reproducible headless scenario suite runs identically on Engine A and Engine B.
