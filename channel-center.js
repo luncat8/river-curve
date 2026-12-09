@@ -41,6 +41,7 @@ const channelCenter = {
 	syncBanks,
 	constrainBanks,
 	exportState,
+	fromState,
 	totalLoad,
 	systemMass,
 };
@@ -67,7 +68,15 @@ const centerView = {
 	ly: channelCenter.ly,
 	rx: channelCenter.rx,
 	ry: channelCenter.ry,
+	nLeft: 0,
+	nRight: 0,
+	nSpine: 0,
 	Q: 1,
+	engine: 'centerline',
+	sourceX: 0,
+	sourceY: 0,
+	sinkX: 0,
+	sinkY: 0,
 };
 
 const BANK_WIDTH_PER_RADIUS = 0.8;
@@ -257,8 +266,40 @@ function shrinkBankWidth(i, j) {
 
 function exportState() {
 	centerView.n = channelCenter.n;
+	centerView.nLeft = channelCenter.n;
+	centerView.nRight = channelCenter.n;
+	centerView.nSpine = channelCenter.n;
 	centerView.Q = channelCenter.Q;
+	centerView.sourceX = channelCenter.sourceX;
+	centerView.sourceY = channelCenter.sourceY;
+	centerView.sinkX = channelCenter.sinkX;
+	centerView.sinkY = channelCenter.sinkY;
 	return centerView;
+}
+
+function fromState(state) {
+	const n = state.nSpine || state.n || 0;
+	if (n < 2) return channelCenter;
+	channelCenter.n = Math.min(spline.MAX_PTS, n);
+	channelCenter.Q = state.Q;
+	channelCenter.sourceX = state.sourceX !== undefined ? state.sourceX : state.x[0];
+	channelCenter.sourceY = state.sourceY !== undefined ? state.sourceY : state.y[0];
+	channelCenter.sinkX = state.sinkX !== undefined ? state.sinkX : state.x[n - 1];
+	channelCenter.sinkY = state.sinkY !== undefined ? state.sinkY : state.y[n - 1];
+	for (let i = 0; i < channelCenter.n; i++) {
+		channelCenter.x[i] = state.x[i];
+		channelCenter.y[i] = state.y[i];
+		channelCenter.w[i] = state.w ? state.w[i] : hydro.equilibriumWidth(channelCenter.Q);
+		channelCenter.load[i] = state.load ? state.load[i] : 0;
+	}
+	spline.evaluate(channelCenter.x, channelCenter.y, channelCenter.w, channelCenter.n,
+		channelCenter.tx, channelCenter.ty, channelCenter.nx, channelCenter.ny,
+		channelCenter.kappaRaw, channelCenter.kappaLag, channelCenter.theta);
+	channelCenter.constrainBanks();
+	hydro.updateHydraulics(channelCenter);
+	channelCenter.syncBanks();
+	channelCenter.initialMass = channelCenter.systemMass();
+	return channelCenter;
 }
 
 function totalLoad() {

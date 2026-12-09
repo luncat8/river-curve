@@ -131,7 +131,7 @@ getObj().data().action()
 ## current workstream
 
 Active plan roadmap (implement in order, archive each completed plan + worklog to `archive/`):
-1. `0.3.0-plan.md` — Engine B (`channel-banks.js`: independent bank splines + correspondence spine) and live Engine A/B conversion.
+1. `archive/0.3.0-plan.md` — Engine B (`channel-banks.js`) + live A/B conversion. done (see `archive/0.3.0-worklog.md`).
 2. `0.4.0-plan.md` — unified lake-node river graph (`graph.js`: multi-source, universal intersection -> circle lake node, conductance flow/load split, oxbow detachment).
 3. `gui.1-plan.md` — GUI controls, engine/boundary/tight-angle switches, clickable sources + floating `Q` slider, debug views.
 4. `exp.1-plan.md` — headless VM scenario suite and Engine A vs Engine B machine-log comparator.

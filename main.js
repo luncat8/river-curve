@@ -7,11 +7,14 @@ const sim = {
 	terrain: null,
 	render: null,
 	channel: null,
+	engine: 'centerline',
 	update: null,
 	speed: 1,
 	time: 0,
 	accumulator: 0,
 	lastTime: 0,
+	debugBanks: false,
+	setEngine: null,
 };
 
 const DT = 1 / 60;
@@ -38,14 +41,40 @@ function stepSimulation(dt) {
 	sim.channel.stepReach(dt);
 }
 
+function setEngine(mode) {
+	if (mode !== 'centerline' && mode !== 'banks') return sim.channel;
+	if (mode === sim.engine && sim.channel) return sim.channel;
+	const next = mode === 'banks' ? channelBanks : channelCenter;
+	if (sim.channel) {
+		const state = sim.channel.exportState();
+		const prevInitial = sim.channel.initialMass;
+		next.fromState(state);
+		next.initialMass = prevInitial;
+	}
+	sim.channel = next;
+	sim.engine = mode;
+	return sim.channel;
+}
+
+function onKey(event) {
+	if (event.key === 'e' || event.key === 'E') setEngine(sim.engine === 'centerline' ? 'banks' : 'centerline');
+	if (event.key === 'b' || event.key === 'B') sim.debugBanks = !sim.debugBanks;
+}
+
 function boot() {
 	sim.terrain = terrain;
 	sim.render = render;
+	sim.engine = 'centerline';
 	sim.channel = channelCenter;
 	sim.update = stepSimulation;
+	sim.setEngine = setEngine;
 	terrain.reset(42);
 	channelCenter.initReach(64, 24, 64, 255, 1, 0.15);
 	render.init($('canv'));
+	if (typeof window !== 'undefined') {
+		window.sim = sim;
+		window.addEventListener('keydown', onKey);
+	}
 	requestAnimationFrame(frame);
 }
 
@@ -54,4 +83,4 @@ if (typeof document !== 'undefined') {
 	else boot();
 }
 
-if (typeof module !== 'undefined') module.exports = { $, sim, DT, MAX_SUBSTEPS, frame, stepSimulation, boot };
+if (typeof module !== 'undefined') module.exports = { $, sim, DT, MAX_SUBSTEPS, frame, stepSimulation, setEngine, boot };
