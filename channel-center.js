@@ -1,5 +1,5 @@
 // owns: Engine A centerline reach, implicit bank widths, Channel contract and sediment boundary.
-// edit for: reach seeding, endpoint rules, curve smoothing, centerline-to-bank synchronization.
+// edit for: reach seeding, endpoint rules, curve smoothing, bank synchronization and fold guards.
 
 const channelCenter = {
 	MAX_PTS: spline.MAX_PTS,
@@ -39,6 +39,7 @@ const channelCenter = {
 	initReach,
 	stepReach,
 	syncBanks,
+	constrainBanks,
 	exportState,
 	totalLoad,
 	systemMass,
@@ -69,6 +70,11 @@ const centerView = {
 	Q: 1,
 };
 
+const BANK_WIDTH_PER_RADIUS = 0.8;
+const BANK_FOLD_SPAN = 16;
+const BANK_FOLD_PASSES = 6;
+const BANK_FOLD_SHRINK = 0.92;
+
 function initReach(sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
 	channelCenter.sourceX = sourceX;
 	channelCenter.sourceY = sourceY;
@@ -95,6 +101,7 @@ function initReach(sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
 	spline.evaluate(channelCenter.x, channelCenter.y, channelCenter.w, channelCenter.n,
 		channelCenter.tx, channelCenter.ty, channelCenter.nx, channelCenter.ny,
 		channelCenter.kappaRaw, channelCenter.kappaLag, channelCenter.theta);
+	channelCenter.constrainBanks();
 	hydro.updateHydraulics(channelCenter);
 	channelCenter.syncBanks();
 	for (let pass = 0; pass < 10; pass++) {
@@ -112,6 +119,7 @@ function stepReach(dt) {
 	spline.evaluate(channelCenter.x, channelCenter.y, channelCenter.w, channelCenter.n,
 		channelCenter.tx, channelCenter.ty, channelCenter.nx, channelCenter.ny,
 		channelCenter.kappaRaw, channelCenter.kappaLag, channelCenter.theta);
+	channelCenter.constrainBanks();
 	hydro.updateHydraulics(channelCenter);
 	hydro.beginStep(channelCenter);
 	const loadBeforeSolve = channelCenter.totalLoad();
@@ -136,6 +144,7 @@ function stepReach(dt) {
 	spline.evaluate(channelCenter.x, channelCenter.y, channelCenter.w, channelCenter.n,
 		channelCenter.tx, channelCenter.ty, channelCenter.nx, channelCenter.ny,
 		channelCenter.kappaRaw, channelCenter.kappaLag, channelCenter.theta);
+	channelCenter.constrainBanks();
 	hydro.updateHydraulics(channelCenter);
 	channelCenter.syncBanks();
 	hydro.advectLoad(channelCenter, dt);
@@ -188,6 +197,62 @@ function syncBanks() {
 		channelCenter.rx[i] = channelCenter.x[i] - channelCenter.nx[i] * half;
 		channelCenter.ry[i] = channelCenter.y[i] - channelCenter.ny[i] * half;
 	}
+}
+
+function constrainBanks() {
+	limitBankWidth();
+	for (let pass = 0; pass < BANK_FOLD_PASSES; pass++) {
+		syncBanks();
+		if (guardBankFolds(channelCenter.lx, channelCenter.ly)) continue;
+		syncBanks();
+		if (guardBankFolds(channelCenter.rx, channelCenter.ry)) continue;
+		break;
+	}
+	syncBanks();
+}
+
+function limitBankWidth() {
+	// The inner offset radius is r - w/2; keep it positive with margin.
+	const minWidth = hydro.params.wMin;
+	for (let i = 0; i < channelCenter.n; i++) {
+		const radius = 1 / Math.max(1e-6, Math.abs(channelCenter.kappaRaw[i]));
+		const maxWidth = Math.max(minWidth, BANK_WIDTH_PER_RADIUS * radius);
+		channelCenter.w[i] = Math.min(channelCenter.w[i], maxWidth);
+	}
+}
+
+function guardBankFolds(x, y) {
+	// Nonlocal neck crossings belong to the lake-node graph, not the offset guard.
+	const last = channelCenter.n - 1;
+	for (let i = 0; i < last; i++) {
+		const ax = x[i];
+		const ay = y[i];
+		const bx = x[i + 1];
+		const by = y[i + 1];
+		const end = Math.min(last, i + BANK_FOLD_SPAN);
+		for (let j = i + 2; j < end; j++) {
+			if (!bankSegmentsCross(ax, ay, bx, by, x[j], y[j], x[j + 1], y[j + 1])) continue;
+			shrinkBankWidth(i, j);
+			return true;
+		}
+	}
+	return false;
+}
+
+function bankSegmentsCross(ax, ay, bx, by, cx, cy, dx, dy) {
+	const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+	const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+	const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+	const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+	return abC * abD < 0 && cdA * cdB < 0;
+}
+
+function shrinkBankWidth(i, j) {
+	const minWidth = hydro.params.wMin;
+	channelCenter.w[i] = Math.max(minWidth, channelCenter.w[i] * BANK_FOLD_SHRINK);
+	channelCenter.w[i + 1] = Math.max(minWidth, channelCenter.w[i + 1] * BANK_FOLD_SHRINK);
+	channelCenter.w[j] = Math.max(minWidth, channelCenter.w[j] * BANK_FOLD_SHRINK);
+	channelCenter.w[j + 1] = Math.max(minWidth, channelCenter.w[j + 1] * BANK_FOLD_SHRINK);
 }
 
 function exportState() {

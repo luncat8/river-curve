@@ -88,9 +88,10 @@ function pointDistance(x, y, a, b) {
 }
 
 function evaluate(x, y, w, n, tx, ty, nx, ny, kappaRaw, kappaLag, theta) {
+	// A 2ds frame keeps endpoint migration from rotating the shore normal into a bow tie.
 	for (let i = 0; i < n; i++) {
-		const before = Math.max(0, i - 1);
-		const after = Math.min(n - 1, i + 1);
+		const before = Math.max(0, i - 2);
+		const after = Math.min(n - 1, i + 2);
 		const dx = x[after] - x[before];
 		const dy = y[after] - y[before];
 		const length = Math.sqrt(dx * dx + dy * dy);
@@ -105,8 +106,8 @@ function evaluate(x, y, w, n, tx, ty, nx, ny, kappaRaw, kappaLag, theta) {
 		ny[i] = tx[i];
 	}
 	for (let i = 0; i < n; i++) {
-		const before = Math.max(0, i - 1);
-		const after = Math.min(n - 1, i + 1);
+		const before = Math.max(0, i - 2);
+		const after = Math.min(n - 1, i + 2);
 		const dx = x[after] - x[before];
 		const dy = y[after] - y[before];
 		const length = Math.sqrt(dx * dx + dy * dy);
