@@ -1,9 +1,10 @@
+i mark (version C1 an P1) as deferred, just note that system will be extended to support it.
 
 # my idea (keep changes minimal, and short)
 
 Goal: game river simulation, self-balancing, smooth behavior
 
-River = two bank curves: left and right (no segments, no central curve). Optional mode: centerline + per-segment width (is segments good?).
+River = two bank curves: left and right (no segments, no central curve). Optional mode (version C1): centerline + per-segment width (is segments good?).
 River bed height is assumed equal between banks.
 Water-surface slope along the flow direction drives speed.
 River start from source in center of top half of map with Water amount Q
@@ -21,12 +22,20 @@ curvature (water wrapping toward the shore) → faster erosion.
 ### this should not create tight angle.
 
 - sin law with max near 60 degree sounds ok but i prefer more natural calculation, maybe tight angles cause low speed, but i did not find good solution how to solve this without complicated differential speed across river width. same also for deposition speed.
-- curves elastic, bending resistance grows as a bend's total turn angle approaches a soft limit ~100°, damping the runaway; resist to influence that cause bend shores -> slower erosion and sedimentation.
+- curves elastic (version C1), bending resistance grows as a bend's total turn angle approaches a soft limit ~100°, damping the runaway; resist to influence that cause bend shores -> slower erosion and sedimentation.
 
 
 - curve point count: resample by arc length;
 - selector Tight-angle rule  Sin law| Elastic banks | Damp+cut
-- intersections of rivers. i recommend do not spend time on render intersections properly but create just circle node and calculate currents split.
+
+### intersections of rivers
+
+i recommend do not spend time on render intersections properly but create just circle node and calculate currents split. this is not special case: any intersection create such node (you may think about it as a lake) until we found better way to draw and represent it) then calculate in-out as current flow. rivers old leftovers and lakes possible. 
+in case of central curve it is simple.
+in case of only 2 river shores...
+visually it is not difficult to connect intersected curves,
+but without distribution nodes it looks like flow will break because we cant calculate river width properly in intersections. but if you can suggest something simple and good solve such cases without addition entities but with only 2 river shores curves - this will be good.  
+
 
 How do we stop runaway bends and tight angles (your unsolved question)?
 
@@ -34,21 +43,21 @@ How do we stop runaway bends and tight angles (your unsolved question)?
 
 erosion modes:
 - fixed river bed (in this case set heightmap default to 0 and make just some virtual global map inclination instead of heightmap numbers)
-- dynamic heightmap : river dig bed . i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
+- dynamic heightmap (version C1): river dig bed . i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
 
 - amount of water -> river width : use Q + hydraulic geometry
 
 - **Conserve mass.** Eroded volume = deposited volume + flow out from the map
-
+make source loop with out of map sink to keep mass.
 
 ## implementation sketch
 
 ### heightmap
 
 - heightmap 128×256, typed array (Float32Array), values 0...1
-default is 0.5 (using dynamic river bed) OR 0 when using global map inclination
-+small noise like -0.05...0.05
-+linear inclination 0...0.1  toward screen bottom OR 0 when using global map inclination
+default is 0.5 (using dynamic river bed (version C1)) OR 0 when using global map inclination
++small noise like 0.1 amplitude
++linear inclination 0...0.1 toward screen bottom (version C1) OR 0 when using global map inclination
 
 render scale to screen, keep aspect
 
@@ -58,12 +67,13 @@ render scale to screen, keep aspect
 - deposition threshold
 - simulation speed
 - click to spawn/remove water source. slider near it to set Q
-- map inclination slope angle
+- map inclination slope angle (in version C1 it regenerate map), with global map inclination is live change
 
   (plan extends with: Q, slope S, roughness n, capacity exponent k, migration rate,
   elastic limit, debug views, reset)
 
 - both models share code when possible
+
 
 =======================
 
