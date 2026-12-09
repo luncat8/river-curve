@@ -1,0 +1,114 @@
+// owns: 1:2 aspect canvas fit, Uint32Array terrain/water blitting, vector/debug overlays.
+// edit for: color ramps, viewport fitting, overlay hooks.
+
+const render = {
+	W: 128,
+	H: 256,
+	canvas: null,
+	ctx: null,
+	surface: null,
+	surfaceCtx: null,
+	imgData: null,
+	pixels32: null,
+	dpr: 1,
+	scale: 1,
+	ox: 0,
+	oy: 0,
+	viewW: 128,
+	viewH: 256,
+	init,
+	resize,
+	draw,
+	drawOverlay,
+};
+
+const endianProbe = new Uint8Array(4);
+new Uint32Array(endianProbe.buffer)[0] = 0x01020304;
+const littleEndian = endianProbe[0] === 0x04;
+
+function init(canvas) {
+	render.canvas = canvas;
+	render.ctx = canvas.getContext('2d', { alpha: false });
+	render.surface = document.createElement('canvas');
+	render.surface.width = render.W;
+	render.surface.height = render.H;
+	render.surfaceCtx = render.surface.getContext('2d', { alpha: false });
+	render.imgData = render.surfaceCtx.createImageData(render.W, render.H);
+	render.pixels32 = new Uint32Array(render.imgData.data.buffer);
+	render.resize();
+	window.addEventListener('resize', render.resize);
+}
+
+function resize() {
+	if (!render.canvas) return;
+	const vw = window.innerWidth;
+	const vh = window.innerHeight;
+	render.scale = Math.min(vw / render.W, vh / render.H);
+	render.viewW = render.W * render.scale;
+	render.viewH = render.H * render.scale;
+	render.ox = (vw - render.viewW) * 0.5;
+	render.oy = (vh - render.viewH) * 0.5;
+	render.dpr = window.devicePixelRatio || 1;
+	render.canvas.width = Math.max(1, Math.round(vw * render.dpr));
+	render.canvas.height = Math.max(1, Math.round(vh * render.dpr));
+	render.canvas.style.width = vw + 'px';
+	render.canvas.style.height = vh + 'px';
+	render.ctx.setTransform(render.dpr, 0, 0, render.dpr, 0, 0);
+	render.ctx.imageSmoothingEnabled = false;
+}
+
+function draw() {
+	if (!render.canvas) return;
+	blitTerrain();
+	render.surfaceCtx.putImageData(render.imgData, 0, 0);
+	render.ctx.setTransform(render.dpr, 0, 0, render.dpr, 0, 0);
+	render.ctx.fillStyle = '#101510';
+	render.ctx.fillRect(0, 0, render.ox, window.innerHeight);
+	render.ctx.fillRect(render.ox + render.viewW, 0, window.innerWidth - render.ox - render.viewW, window.innerHeight);
+	render.ctx.fillRect(render.ox, 0, render.viewW, render.oy);
+	render.ctx.fillRect(render.ox, render.oy + render.viewH, render.viewW, window.innerHeight - render.oy - render.viewH);
+	render.ctx.imageSmoothingEnabled = false;
+	render.ctx.drawImage(render.surface, render.ox, render.oy, render.viewW, render.viewH);
+	render.drawOverlay(render.ctx, render.scale, render.ox, render.oy);
+}
+
+function blitTerrain() {
+	const pixels = render.pixels32;
+	const heights = terrain.heights;
+	const hWater = terrain.hWater;
+	for (let k = 0; k < terrain.SIZE; k++) {
+		const h = heights[k];
+		if (h < hWater) {
+			const t = renderClamp((h - 0.30) / (hWater - 0.30), 0, 1);
+			pixels[k] = packColor(20 + 25 * t, 70 + 90 * t, 90 + 80 * t);
+			continue;
+		}
+		if (h < 0.465) {
+			const t = (h - hWater) / (0.465 - hWater);
+			pixels[k] = packColor(194 - 20 * t, 169 - 17 * t, 107 - 17 * t);
+			continue;
+		}
+		const left = k % render.W === 0 ? h : heights[k - 1];
+		const below = k >= terrain.SIZE - render.W ? h : heights[k + render.W];
+		const shade = renderClamp(0.58 + (left - below) * 6, 0, 1);
+		pixels[k] = packColor(82 * shade, 104 * shade, 52 * shade);
+	}
+}
+
+function packColor(red, green, blue) {
+	const r = Math.round(red);
+	const g = Math.round(green);
+	const b = Math.round(blue);
+	return littleEndian ?
+		(255 << 24) | (b << 16) | (g << 8) | r :
+		(r << 24) | (g << 16) | (b << 8) | 255;
+}
+
+function drawOverlay(ctx, scale, ox, oy) {
+}
+
+function renderClamp(value, min, max) {
+	return Math.max(min, Math.min(max, value));
+}
+
+if (typeof module !== 'undefined') module.exports = render;

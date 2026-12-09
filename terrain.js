@@ -1,0 +1,167 @@
+// owns: 128x256 heightmap, deterministic noise, slope hook, fractional cut/fill, mass sum.
+// edit for: elevation constants, noise octaves, virtual slope, stamping budgets.
+
+const terrain = {
+	W: 128,
+	H: 256,
+	SIZE: 128 * 256,
+	hPlain: 0.50,
+	hWater: 0.45,
+	depthScale: 0.10,
+	slope: 0.02,
+	bedMode: 'fixed',
+	heights: new Float32Array(128 * 256),
+	waterSurface: new Float32Array(128 * 256),
+	stampResult: { cut: 0, fill: 0 },
+	initialMass: 0,
+	_rngState: 0,
+	reset,
+	totalMass,
+	localSlope,
+	carveCrossSection,
+	sampleHeight,
+	depthForDischarge,
+};
+
+const noiseGrid = new Float32Array(33 * 65);
+
+function reset(seed) {
+	terrain._rngState = seed >>> 0;
+	terrain.heights.fill(terrain.hPlain);
+	addNoiseOctave(4, 8, 0.030);
+	addNoiseOctave(8, 16, 0.012);
+	addNoiseOctave(16, 32, 0.005);
+	addNoiseOctave(32, 64, 0.003);
+	for (let k = 0; k < terrain.SIZE; k++) {
+		terrain.heights[k] = Math.fround(terrainClamp(terrain.heights[k], 0.46, 0.55));
+	}
+	terrain.waterSurface.fill(0);
+	terrain.initialMass = terrain.totalMass();
+	return terrain;
+}
+
+function addNoiseOctave(cellsX, cellsY, amplitude) {
+	const stride = cellsX + 1;
+	const count = stride * (cellsY + 1);
+	for (let k = 0; k < count; k++) {
+		noiseGrid[k] = random() * 2 - 1;
+	}
+	for (let y = 0; y < terrain.H; y++) {
+		const gy = y * cellsY / terrain.H;
+		const iy = Math.floor(gy);
+		const fy = smoothstep(gy - iy);
+		const row = iy * stride;
+		const nextRow = row + stride;
+		for (let x = 0; x < terrain.W; x++) {
+			const gx = x * cellsX / terrain.W;
+			const ix = Math.floor(gx);
+			const fx = smoothstep(gx - ix);
+			const a = noiseGrid[row + ix];
+			const b = noiseGrid[row + ix + 1];
+			const c = noiseGrid[nextRow + ix];
+			const d = noiseGrid[nextRow + ix + 1];
+			const top = a + (b - a) * fx;
+			const bottom = c + (d - c) * fx;
+			terrain.heights[y * terrain.W + x] += amplitude * (top + (bottom - top) * fy);
+		}
+	}
+}
+
+function random() {
+	let value = terrain._rngState += 0x6D2B79F5;
+	value = Math.imul(value ^ value >>> 15, value | 1);
+	value ^= value + Math.imul(value ^ value >>> 7, value | 61);
+	return ((value ^ value >>> 14) >>> 0) / 4294967296;
+}
+
+function smoothstep(value) {
+	return value * value * (3 - 2 * value);
+}
+
+function totalMass() {
+	let sum = 0;
+	let compensation = 0;
+	for (let k = 0; k < terrain.SIZE; k++) {
+		const value = terrain.heights[k] - compensation;
+		const next = sum + value;
+		compensation = (next - sum) - value;
+		sum = next;
+	}
+	return sum;
+}
+
+function localSlope(x, y, tx, ty) {
+	if (terrain.bedMode === 'fixed') return Math.max(1e-4, terrain.slope * ty);
+	const forward = sampleHeight(x + tx, y + ty);
+	const backward = sampleHeight(x - tx, y - ty);
+	return (forward - backward) * 0.5 + terrain.slope * ty;
+}
+
+function carveCrossSection(cx, cy, nx, ny, wLeft, wRight, hBed, erodeBudget, depositLoad) {
+	const result = terrain.stampResult;
+	result.cut = 0;
+	result.fill = 0;
+	const radius = Math.ceil(Math.max(wLeft, wRight) + 2);
+	const minX = Math.max(0, Math.floor(cx - radius));
+	const maxX = Math.min(terrain.W - 1, Math.ceil(cx + radius));
+	const minY = Math.max(0, Math.floor(cy - radius));
+	const maxY = Math.min(terrain.H - 1, Math.ceil(cy + radius));
+	const innerLeft = wLeft < wRight;
+	const innerRight = wRight < wLeft;
+	const fillReach = Math.max(wLeft, wRight) + 2;
+	for (let py = minY; py <= maxY; py++) {
+		const dy = py - cy;
+		for (let px = minX; px <= maxX; px++) {
+			const idx = py * terrain.W + px;
+			const u = (px - cx) * nx + dy * ny;
+			const cov = terrainClamp(0.5 + 0.5 * Math.min(u + wRight, wLeft - u), 0, 1);
+			const oldHeight = terrain.heights[idx];
+			if (cov > 0 && oldHeight > hBed && result.cut < erodeBudget) {
+				const target = oldHeight + (hBed - oldHeight) * cov;
+				const dh = Math.min(0.02, erodeBudget - result.cut, oldHeight - target);
+				if (dh > 0) {
+					terrain.heights[idx] = Math.fround(oldHeight - dh);
+					result.cut += oldHeight - terrain.heights[idx];
+					terrain.waterSurface[idx] = Math.max(0, terrain.hWater - terrain.heights[idx]);
+				}
+				continue;
+			}
+			const nearInnerBank = Math.abs(u) <= fillReach && (innerLeft ? u > wLeft : innerRight ? u < -wRight : true);
+			if (cov === 0 && nearInnerBank && oldHeight < terrain.hWater && result.fill < depositLoad) {
+				const dh = Math.min(0.02, depositLoad - result.fill, terrain.hWater - oldHeight);
+				if (dh > 0) {
+					const target = Math.min(terrain.hWater, oldHeight + dh);
+					let next = Math.fround(target);
+					if (target === terrain.hWater && next < terrain.hWater) next = Math.fround(terrain.hWater + 2 ** -24);
+					terrain.heights[idx] = next;
+					result.fill += terrain.heights[idx] - oldHeight;
+					terrain.waterSurface[idx] = Math.max(0, terrain.hWater - terrain.heights[idx]);
+				}
+			}
+		}
+	}
+	return result;
+}
+
+function sampleHeight(x, y) {
+	if (x < 0 || y < 0 || x >= terrain.W - 1 || y >= terrain.H - 1) return terrain.hPlain;
+	const ix = Math.floor(x);
+	const iy = Math.floor(y);
+	const fx = x - ix;
+	const fy = y - iy;
+	const row = iy * terrain.W;
+	const top = terrain.heights[row + ix] + (terrain.heights[row + ix + 1] - terrain.heights[row + ix]) * fx;
+	const bottom = terrain.heights[row + terrain.W + ix] +
+		(terrain.heights[row + terrain.W + ix + 1] - terrain.heights[row + terrain.W + ix]) * fx;
+	return top + (bottom - top) * fy;
+}
+
+function depthForDischarge(discharge) {
+	return terrain.depthScale * Math.pow(Math.max(0.05, discharge), 0.3);
+}
+
+function terrainClamp(value, min, max) {
+	return Math.max(min, Math.min(max, value));
+}
+
+if (typeof module !== 'undefined') module.exports = terrain;

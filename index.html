@@ -3,9 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<meta name="color-scheme" content="dark">
+<title>River Curve</title>
+<style>
+	html, body {
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		overflow: hidden;
+		background: #101510;
+	}
+
+	body {
+		display: grid;
+		place-items: center;
+	}
+
+	canvas {
+		display: block;
+		background: #101510;
+	}
+</style>
 </head>
 <body>
-<canvas id="canv"></canvas>
+<canvas id="canv" aria-label="River curve terrain simulation">River Curve requires canvas support.</canvas>
+<script src="terrain.js"></script>
+<script src="render.js"></script>
+<script src="main.js"></script>
 </body>
 </html>
