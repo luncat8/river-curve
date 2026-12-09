@@ -6,6 +6,7 @@ const $ = id => document.getElementById(id);
 const sim = {
 	terrain: null,
 	render: null,
+	channel: null,
 	update: null,
 	speed: 1,
 	time: 0,
@@ -33,10 +34,17 @@ function frame(now) {
 	requestAnimationFrame(frame);
 }
 
+function stepSimulation(dt) {
+	sim.channel.stepReach(dt);
+}
+
 function boot() {
 	sim.terrain = terrain;
 	sim.render = render;
+	sim.channel = channelCenter;
+	sim.update = stepSimulation;
 	terrain.reset(42);
+	channelCenter.initReach(64, 24, 64, 255, 1, 0.15);
 	render.init($('canv'));
 	requestAnimationFrame(frame);
 }
@@ -46,4 +54,4 @@ if (typeof document !== 'undefined') {
 	else boot();
 }
 
-if (typeof module !== 'undefined') module.exports = { $, sim, DT, MAX_SUBSTEPS, frame, boot };
+if (typeof module !== 'undefined') module.exports = { $, sim, DT, MAX_SUBSTEPS, frame, stepSimulation, boot };

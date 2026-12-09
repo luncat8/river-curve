@@ -105,6 +105,45 @@ function packColor(red, green, blue) {
 }
 
 function drawOverlay(ctx, scale, ox, oy) {
+	if (typeof sim === 'undefined' || !sim.channel) return;
+	const state = sim.channel.exportState();
+	if (state.n < 2) return;
+	ctx.save();
+	ctx.translate(ox, oy);
+	ctx.scale(scale, scale);
+	ctx.lineJoin = 'round';
+	ctx.lineCap = 'round';
+	ctx.beginPath();
+	traceSmoothBank(ctx, state.lx, state.ly, state.n);
+	traceSmoothBankReverse(ctx, state.rx, state.ry, state.n);
+	ctx.closePath();
+	ctx.fillStyle = 'rgba(45, 132, 153, 0.24)';
+	ctx.fill();
+	ctx.beginPath();
+	traceSmoothBank(ctx, state.lx, state.ly, state.n);
+	ctx.strokeStyle = 'rgba(224, 205, 148, 0.9)';
+	ctx.lineWidth = 0.45;
+	ctx.stroke();
+	ctx.beginPath();
+	traceSmoothBank(ctx, state.rx, state.ry, state.n);
+	ctx.stroke();
+	ctx.restore();
+}
+
+function traceSmoothBank(ctx, x, y, n) {
+	ctx.moveTo(x[0], y[0]);
+	for (let i = 1; i < n - 1; i++) {
+		ctx.quadraticCurveTo(x[i], y[i], (x[i] + x[i + 1]) * 0.5, (y[i] + y[i + 1]) * 0.5);
+	}
+	ctx.lineTo(x[n - 1], y[n - 1]);
+}
+
+function traceSmoothBankReverse(ctx, x, y, n) {
+	ctx.lineTo(x[n - 1], y[n - 1]);
+	for (let i = n - 2; i > 0; i--) {
+		ctx.quadraticCurveTo(x[i], y[i], (x[i] + x[i - 1]) * 0.5, (y[i] + y[i - 1]) * 0.5);
+	}
+	ctx.lineTo(x[0], y[0]);
 }
 
 function renderClamp(value, min, max) {

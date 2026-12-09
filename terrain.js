@@ -7,6 +7,7 @@ const terrain = {
 	SIZE: 128 * 256,
 	hPlain: 0.50,
 	hWater: 0.45,
+	hWaterFill: 0,
 	depthScale: 0.10,
 	slope: 0.02,
 	bedMode: 'fixed',
@@ -36,6 +37,7 @@ function reset(seed) {
 		terrain.heights[k] = Math.fround(terrainClamp(terrain.heights[k], 0.46, 0.55));
 	}
 	terrain.waterSurface.fill(0);
+	terrain.hWaterFill = Math.fround(terrain.hWater + 2 ** -24);
 	terrain.initialMass = terrain.totalMass();
 	return terrain;
 }
@@ -99,47 +101,63 @@ function localSlope(x, y, tx, ty) {
 
 function carveCrossSection(cx, cy, nx, ny, wLeft, wRight, hBed, erodeBudget, depositLoad) {
 	const result = terrain.stampResult;
-	result.cut = 0;
-	result.fill = 0;
-	const radius = Math.ceil(Math.max(wLeft, wRight) + 2);
-	const minX = Math.max(0, Math.floor(cx - radius));
-	const maxX = Math.min(terrain.W - 1, Math.ceil(cx + radius));
-	const minY = Math.max(0, Math.floor(cy - radius));
-	const maxY = Math.min(terrain.H - 1, Math.ceil(cy + radius));
+	const heights = terrain.heights;
+	const waterSurface = terrain.waterSurface;
+	const hWater = terrain.hWater;
+	const width = terrain.W;
+	let cut = 0;
+	let fill = 0;
+	const maxWidth = Math.max(wLeft, wRight);
+	const lateralRadius = Math.ceil(maxWidth + 2);
+	const streamRadius = 2;
+	const halfStream = 1.25;
+	const tx = ny;
+	const ty = -nx;
+	const radiusX = Math.abs(nx) * lateralRadius + Math.abs(tx) * streamRadius;
+	const radiusY = Math.abs(ny) * lateralRadius + Math.abs(ty) * streamRadius;
+	const minX = Math.max(0, Math.floor(cx - radiusX));
+	const maxX = Math.min(width - 1, Math.ceil(cx + radiusX));
+	const minY = Math.max(0, Math.floor(cy - radiusY));
+	const maxY = Math.min(terrain.H - 1, Math.ceil(cy + radiusY));
 	const innerLeft = wLeft < wRight;
 	const innerRight = wRight < wLeft;
-	const fillReach = Math.max(wLeft, wRight) + 2;
+	const fillReach = maxWidth + 2;
 	for (let py = minY; py <= maxY; py++) {
 		const dy = py - cy;
+		const row = py * width;
 		for (let px = minX; px <= maxX; px++) {
-			const idx = py * terrain.W + px;
-			const u = (px - cx) * nx + dy * ny;
-			const cov = terrainClamp(0.5 + 0.5 * Math.min(u + wRight, wLeft - u), 0, 1);
-			const oldHeight = terrain.heights[idx];
-			if (cov > 0 && oldHeight > hBed && result.cut < erodeBudget) {
+			const dx = px - cx;
+			if (Math.abs(dx * tx + dy * ty) > halfStream) continue;
+			const idx = row + px;
+			const u = dx * nx + dy * ny;
+			let cov = 0.5 + 0.5 * Math.min(u + wRight, wLeft - u);
+			if (cov < 0) cov = 0;
+			else if (cov > 1) cov = 1;
+			const oldHeight = heights[idx];
+			if (cov > 0 && oldHeight > hBed && cut < erodeBudget) {
 				const target = oldHeight + (hBed - oldHeight) * cov;
-				const dh = Math.min(0.02, erodeBudget - result.cut, oldHeight - target);
+				const dh = Math.min(0.02, erodeBudget - cut, oldHeight - target);
 				if (dh > 0) {
-					terrain.heights[idx] = Math.fround(oldHeight - dh);
-					result.cut += oldHeight - terrain.heights[idx];
-					terrain.waterSurface[idx] = Math.max(0, terrain.hWater - terrain.heights[idx]);
+					heights[idx] = oldHeight - dh;
+					cut += oldHeight - heights[idx];
+					waterSurface[idx] = Math.max(0, hWater - heights[idx]);
 				}
 				continue;
 			}
 			const nearInnerBank = Math.abs(u) <= fillReach && (innerLeft ? u > wLeft : innerRight ? u < -wRight : true);
-			if (cov === 0 && nearInnerBank && oldHeight < terrain.hWater && result.fill < depositLoad) {
-				const dh = Math.min(0.02, depositLoad - result.fill, terrain.hWater - oldHeight);
+			if (cov === 0 && nearInnerBank && oldHeight < hWater && fill < depositLoad) {
+				const dh = Math.min(0.02, depositLoad - fill, hWater - oldHeight);
 				if (dh > 0) {
-					const target = Math.min(terrain.hWater, oldHeight + dh);
-					let next = Math.fround(target);
-					if (target === terrain.hWater && next < terrain.hWater) next = Math.fround(terrain.hWater + 2 ** -24);
-					terrain.heights[idx] = next;
-					result.fill += terrain.heights[idx] - oldHeight;
-					terrain.waterSurface[idx] = Math.max(0, terrain.hWater - terrain.heights[idx]);
+					const target = Math.min(hWater, oldHeight + dh);
+					heights[idx] = target === hWater ? terrain.hWaterFill : target;
+					fill += heights[idx] - oldHeight;
+					waterSurface[idx] = Math.max(0, hWater - heights[idx]);
 				}
 			}
 		}
 	}
+	result.cut = cut;
+	result.fill = fill;
 	return result;
 }
 

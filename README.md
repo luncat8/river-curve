@@ -1,4 +1,3 @@
+# River Curve
 
-
-## this project
-
+Open `index.html` in a modern browser. No build step or server is required.

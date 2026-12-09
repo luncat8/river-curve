@@ -131,12 +131,10 @@ getObj().data().action()
 ## current workstream
 
 Active plan roadmap (implement in order, archive each completed plan + worklog to `archive/`):
-1. `0.1.0-plan.md` — scaffold, `128x256` floodplain heightmap (`0.5 ± 0.05`, `hWater = 0.45`), fractional cut/fill mass truth, `1:2` aspect renderer.
-2. `0.2.0-plan.md` — `spline.js`, `hydro.js`, and Engine A (`channel-center.js`) with closed `sink -> source` sediment loop by default.
-3. `0.3.0-plan.md` — Engine B (`channel-banks.js`: independent bank splines + correspondence spine) and live Engine A/B conversion.
-4. `0.4.0-plan.md` — unified lake-node river graph (`graph.js`: multi-source, universal intersection -> circle lake node, conductance flow/load split, oxbow detachment).
-5. `gui.1-plan.md` — GUI controls, engine/boundary/tight-angle switches, clickable sources + floating `Q` slider, debug views.
-6. `exp.1-plan.md` — headless VM scenario suite and Engine A vs Engine B machine-log comparator.
+1. `0.3.0-plan.md` — Engine B (`channel-banks.js`: independent bank splines + correspondence spine) and live Engine A/B conversion.
+2. `0.4.0-plan.md` — unified lake-node river graph (`graph.js`: multi-source, universal intersection -> circle lake node, conductance flow/load split, oxbow detachment).
+3. `gui.1-plan.md` — GUI controls, engine/boundary/tight-angle switches, clickable sources + floating `Q` slider, debug views.
+4. `exp.1-plan.md` — headless VM scenario suite and Engine A vs Engine B machine-log comparator.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 
