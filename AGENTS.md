@@ -59,7 +59,7 @@ getObj().data().action()
 - refactor or dedup mixed into a move = defect. separate plan, record the idea as a finding.
 
 - findings-pitfalls.md — notes and pitfalls for LLM agents.
-- skills/ write here if found a good way to do something.
+- skills/ — write if found a good way to do something.
 - archive/ — implemented plans, worklogs.
 
 ## plans
@@ -90,30 +90,35 @@ getObj().data().action()
 
 ## experiments
 
-- experiments/ — node measurement scripts, never loaded by the page.
+- experiments/ — node measurement scripts.
 - logs are machine format: fixed keys, fixed units, one line per metric.
 	fps_pre=58 fps_post=61 step=2x plan=0.3
 	a log a human must parse is a defect.
 - comparison = a ~15-line node script: diff two logs by key, flag |delta| > 5%. conclusion (1 sentence + numbers) -> findings, raw stays in logs.
 - keep only runs that produced a decision. prune the rest when the plan closes.
 
-## validation
+## Validation
 
-- scope = blast radius of the change. never "run everything to be safe".
-	L0	node --check on touched files. every edit batch. seconds.
-	L1	targeted smoke of the touched area (dom_smoke etc.). after a behavior change or a code move.
-	L2	full suite + manual pass list. plan completion, handoff, or shared/boot files touched (index.html, load order, composer).
-- leaf file touched -> L1 max. shared/boot touched -> L2.
-- previous stage's validation stands until something it covers changes. no reruns to feel safe.
-- batch checks at checkpoints, never per file inside one move. full tests after every work = CPU defect.
-- manual pass list (what to verify by hand: look, sound, feel) lives in the plan.
-- one file per commit (bisectable).
+Scope = blast radius of the change. Never "run everything to be safe".
+
+| Level | What | When | Cost |
+|---|---|---|---|
+| L0 | `node --check` on changed scripts | Every edit batch | Seconds |
+| L1 | Targeted smoke of the touched area (e.g. `dom_smoke`) | After a behavior change or a code move | Short |
+| L2 | Full suite + manual pass list | Plan completion, handoff, or shared/boot files touched | Long |
+
+- Leaf file touched: run L1 at most.
+- Shared or boot file touched (`index.html`, script load order, global namespace, composer, event bus): run L2.
+- A previous stage's validation still stands until something it covers changes. Do not rerun to feel safe.
+- Batch checks at checkpoints. Never run per file inside one move. Running the full suite is wasted CPU.
+- Manual pass list (look, sound, feel, interaction) lives in the plan.
+- commit must be logical change that passes L0 and L1 on its own (keeps `git bisect` reliable).
 
 ## workflow
 
 - start work with review of the previous task: it was done by another agent and you can find a better way or real issues.
 - fix in place, one line in your own worklog. no test reruns: previous stage already validated it, rerun only your fix itself.
-- review the next step plan. improve it only with a concrete reason, then implement.
+- review next step plan. improve it if have a concrete reason, then implement.
 - write `archive/*-worklog.md`
 - end the job with a next step suggestion (prompt to next agent).
 
