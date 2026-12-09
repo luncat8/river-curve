@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>River — two-bank erosion / deposition sim</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#14181c;color:#cfd8e3;font:13px/1.4 system-ui,sans-serif}
+  #wrap{display:flex;gap:16px;padding:16px;align-items:flex-start;flex-wrap:wrap}
+  canvas{background:#0b0e11;border-radius:6px;display:block;cursor:crosshair;touch-action:none}
+  #ui{width:280px;display:flex;flex-direction:column;gap:10px}
+  .row{display:flex;flex-direction:column;gap:2px}
+  .row label{display:flex;justify-content:space-between;font-size:12px;color:#8fa2b5}
+  input[type=range]{width:100%;accent-color:#4a9edd}
+  select{width:100%;background:#1e252c;color:#cfd8e3;border:1px solid #2e3a45;border-radius:4px;padding:4px}
+  button{background:#26323d;color:#cfd8e3;border:1px solid #35434f;border-radius:4px;padding:7px;cursor:pointer}
+  button:hover{background:#31404d}
+  .note{font-size:11px;line-height:1.5;color:#6d7f91;border-top:1px solid #263039;padding-top:8px}
+  .note b{color:#8fa2b5}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="ui">
+    <div class="row"><label>Erosion threshold <span id="vEro">0.0002</span></label>
+      <input id="eroThr" type="range" min="0" max="0.02" step="0.0001" value="0.0002"></div>
+
+    <div class="row"><label>Deposition threshold <span id="vDep">0.0002</span></label>
+      <input id="depThr" type="range" min="0" max="0.02" step="0.0001" value="0.0002"></div>
+
+    <div class="row"><label>Simulation speed <span id="vSpd">1.0</span></label>
+      <input id="spd" type="range" min="0.1" max="4" step="0.1" value="1"></div>
+
+    <div class="row"><label>Water amount Q <span id="vQ">1.0</span></label>
+      <input id="q" type="range" min="0.1" max="4" step="0.1" value="1"></div>
+
+    <div class="row"><label>Map inclination (slope) <span id="vInc">0.050</span></label>
+      <input id="inc" type="range" min="0.005" max="0.12" step="0.005" value="0.05"></div>
+
+    <div class="row"><label>Tight-angle rule</label>
+      <select id="rule">
+        <option value="elastic" selected>Elastic banks</option>
+        <option value="sin">Sin law</option>
+        <option value="dampcut">Damp + cut</option>
+      </select></div>
+
+    <div class="row"><label>River bed</label>
+      <select id="bed">
+        <option value="fixed" selected>Fixed bed (global inclination)</option>
+        <option value="dyn">Dynamic heightmap (C1, experimental)</option>
+      </select></div>
+
+    <button id="reset">Reset river</button>
+
+    <div class="note">
+      <b>Click the map</b> to move the source.<br>
+      <b>Fix:</b> deposition now moves the inner bank <i>inward</i> (toward the
+      centreline), so outer-bank erosion and inner-bank deposition both shift the
+      centreline and amplify bends. The river can now meander.<br><br>
+      Erosion = κ · v (outer bank, widens) · Deposition = κ / v (inner bank,
+      narrows) → v settles at a constant ⇒ stable width, while bends migrate.<br><br>
+      <b>C1 (deferred):</b> centerline + per-segment width mode, per-segment
+      hydraulic geometry, elastic bending resistance as a bend's total turn nears
+      ~100°, intersection nodes (circles/lakes) with current splitting,
+      multi-source mass budget, and dynamic river-bed digging are planned
+      extensions. This build keeps the two-bank representation only.
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ------------------------------------------------------------------ config */
+const MW = 128, MH = 256;        // map units
+const N  = 64;                   // resampled points per bank curve
+const SCALE = 3;                 // screen px per map unit
+
+const SPEED_K = 320;             // v = SPEED_K * slope * Q / width
+const kE = 1.0, kD = 1.0;        // erosion / deposition gains (equal → v_eq = 1)
+const MAXW = 60, MINW = 2.5;     // width clamps (map units)
+const KSOFT = 0.02;              // soft curvature limit for elastic banks
+const MAX_STEP = 0.5;            // max bank movement per step
+
+const cv = document.getElementById('cv');
+cv.width  = MW * SCALE;
+cv.height = MH * SCALE;
+const ctx = cv.getContext('2d');
+
+/* ------------------------------------------------------------- primitives */
+const clamp = (v,a,b)=> v<a?a:(v>b?b:v);
+const dist  = (a,b)=> Math.hypot(a.x-b.x, a.y-b.y);
+
+/* ------------------------------------------------------------- heightmap */
+const hm = new Float32Array(MW*MH);
+let dirtyHM = true;
+
+const off = document.createElement('canvas');
+off.width = MW; off.height = MH;
+const offCtx = off.getContext('2d');
+const imgData = offCtx.createImageData(MW, MH);
+
+function initHM(){
+  for (let y=0; y<MH; y++){
+    for (let x=0; x<MW; x++){
+      hm[y*MW+x] = 0.5 + (Math.random()-0.5)*0.1 + 0.1*(y/MH);
+    }
+  }
+  dirtyHM = true;
+}
+function updateHMImage(){
+  const d = imgData.data;
+  for (let i=0; i<MW*MH; i++){
+    const v = clamp(hm[i],0,1);
+    const g = 30 + v*170;
+    d[i*4  ] = g*0.86;
+    d[i*4+1] = g*0.93;
+    d[i*4+2] = g;
+    d[i*4+3] = 255;
+  }
+  offCtx.putImageData(imgData, 0, 0);
+  dirtyHM = false;
+}
+const hidx = (x,y)=> clamp(y|0,0,MH-1)*MW + clamp(x|0,0,MW-1);
+
+/* ------------------------------------------------------------- parameters */
+let Q = 1.0;
+let inclination = 0.05;
+let simSpeed = 1.0;
+let eroThr = 0.0002, depThr = 0.0002;
+let rule = 'elastic';
+let dynamicBed = false;
+
+/* ------------------------------------------------------------- river state */
+let src = { x: MW*0.5, y: 24 };
+let L = [], R = [];             // left / right bank curves
+let sediment = 0;               // in-transit material (mass bookkeeping)
+
+const widthTarget = ()=> clamp(SPEED_K * inclination * Q, MINW, MAXW);
+
+function initRiver(){
+  L = []; R = [];
+  const w0 = widthTarget();
+  const A = 9.0;                // primary meander amplitude
+  const F = 1.5;                // 1.5 periods → 3 alternating bends
+  for (let i=0; i<N; i++){
+    const t = i/(N-1);
+    const y = src.y + t*(MH - 6 - src.y);
+    // main meander + small high-frequency seed + tiny jitter
+    const x = src.x
+            + A*Math.sin(2*Math.PI*F*t)
+            + 1.0*Math.sin(2*Math.PI*7.3*t + 1.7);
+    const jx = (Math.random()-0.5)*0.4;
+    L.push({ x: x - w0/2 + jx, y });
+    R.push({ x: x + w0/2 + jx, y });
+  }
+  sediment = 0;
+}
+
+/* ------------------------------------------------- resample by arc length */
+function resample(pts, n){
+  if (pts.length < 2) return;
+  const cum = [0];
+  for (let i=1; i<pts.length; i++) cum.push(cum[i-1] + dist(pts[i-1], pts[i]));
+  const total = cum[cum.length-1];
+  if (total < 1e-6) return;
+
+  const out = [];
+  let j = 0;
+  for (let k=0; k<n; k++){
+    const target = total * k / (n-1);
+    while (j < cum.length-2 && cum[j+1] < target) j++;
+    const seg = cum[j+1] - cum[j];
+    const u = seg > 1e-9 ? clamp((target - cum[j])/seg, 0, 1) : 0;
+    out.push({
+      x: pts[j].x + (pts[j+1].x - pts[j].x)*u,
+      y: pts[j].y + (pts[j+1].y - pts[j].y)*u
+    });
+  }
+  pts.length = 0;
+  for (const p of out) pts.push(p);
+}
+
+/* ------------------------------------------- elastic damping of one curve */
+/* Discrete Laplacian ≈ ½ κ ds²  → κ ≈ 2·|lap| / ds²  (true curvature).     */
+function dampCurve(pts, strength){
+  const n = pts.length;
+  if (n < 3) return;
+  let ds = 0;
+  for (let i=1; i<n; i++) ds += dist(pts[i-1], pts[i]);
+  ds /= (n-1);
+  if (ds < 1e-6) return;
+
+  const snap = pts.map(p => ({ x:p.x, y:p.y }));
+  for (let i=1; i<n-1; i++){
+    const a = snap[i-1], b = snap[i], c = snap[i+1];
+    const lx = (a.x + c.x)/2 - b.x;
+    const ly = (a.y + c.y)/2 - b.y;
+    const k  = 2*Math.hypot(lx, ly) / (ds*ds);   // true curvature estimate
+    if (k <= KSOFT) continue;
+    const excess = (k - KSOFT) / KSOFT;
+    // quadratic ramp: gentle just above KSOFT, strong at ~2×KSOFT
+    const wgt = Math.min(1, excess*excess) * strength;
+    pts[i].x = b.x + lx*wgt;
+    pts[i].y = b.y + ly*wgt;
+  }
+}
+
+/* -------------------------------------------------- hard per-point cut */
+function hardCut(pts, maxTurnDeg){
+  const n = pts.length;
+  const maxTurn = maxTurnDeg * Math.PI/180;
+  for (let i=1; i<n-1; i++){
+    const a = pts[i-1], b = pts[i], c = pts[i+1];
+    const a1 = Math.atan2(b.y-a.y, b.x-a.x);
+    const a2 = Math.atan2(c.y-b.y, c.x-b.x);
+    let d = a2 - a1;
+    while (d >  Math.PI) d -= 2*Math.PI;
+    while (d < -Math.PI) d += 2*Math.PI;
+    if (Math.abs(d) > maxTurn){
+      const target = a1 + Math.sign(d)*maxTurn;
+      const len = dist(b, c) || 1;
+      c.x = b.x + Math.cos(target)*len;
+      c.y = b.y + Math.sin(target)*len;
+    }
+  }
+}
+
+/* ------------------------------------------------------------ simulation */
+function step(){
+  if (L.length < 3 || R.length < 3) return;
+
+  resample(L, N);
+  resample(R, N);
+  const n = Math.min(L.length, R.length);
+
+  const mid = [], nrm = [], w = [], T = [];
+  for (let i=0; i<n; i++){
+    mid[i] = { x:(L[i].x + R[i].x)/2, y:(L[i].y + R[i].y)/2 };
+    const dx = R[i].x - L[i].x, dy = R[i].y - L[i].y;
+    w[i] = Math.hypot(dx, dy) || 1e-6;
+    nrm[i] = { x: dx/w[i], y: dy/w[i] };        // unit normal, L -> R
+  }
+  for (let i=0; i<n; i++){
+    const a = mid[Math.max(0,i-1)], b = mid[Math.min(n-1,i+1)];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l = Math.hypot(dx, dy) || 1e-6;
+    T[i] = { x: dx/l, y: dy/l };
+  }
+
+  let ds = 0;
+  for (let i=1; i<n; i++) ds += dist(mid[i-1], mid[i]);
+  ds = Math.max(1e-6, ds/(n-1));
+
+  const slope = inclination;
+  const wT = widthTarget();
+
+  for (let i=1; i<n-1; i++){
+    /* ---- local curvature using a wider stencil (less noise-sensitive) */
+    const i0 = Math.max(0, i-2), i1 = Math.min(n-1, i+2);
+    const dTx = T[i1].x - T[i0].x;
+    const dTy = T[i1].y - T[i0].y;
+    const span = Math.max(1e-6, (i1 - i0) * ds);
+    const kappa = Math.hypot(dTx, dTy) / span;
+    if (kappa < 1e-5) continue;
+
+    /* turn vector points toward the centre of curvature */
+    const towardR = (dTx*nrm[i].x + dTy*nrm[i].y) > 0;
+    const outerIsR = !towardR;                    // convex bank = outer
+
+    /* ---- hydraulics */
+    const v = SPEED_K * slope * Q / Math.max(w[i], 2);
+
+    let ero = kE * kappa * v;                     // outer bank, widens
+    const dep = kD * kappa / Math.max(v, 0.15);   // inner bank, narrows
+
+    /* ---- selectable tight-angle rule */
+    if (rule === 'sin'){
+      const bendAng = Math.min(Math.PI, kappa * 30);   // ~bend angle over 30u arc
+      ero *= clamp(Math.sin(1.5 * bendAng), 0, 1);     // peak near 60°
+    }
+
+    const soOut = outerIsR ? 1 : -1;              // outward normal sign
+    const soIn  = soOut;                          // <— FIX: inner moves inward
+    const O = outerIsR ? R[i] : L[i];
+    const I = outerIsR ? L[i] : R[i];
+
+    /* ---- erosion: outer bank moves away from the river */
+    if (ero > eroThr){
+      const e = Math.min(MAX_STEP, ero);
+      if (w[i] + e < MAXW){
+        O.x += nrm[i].x * soOut * e;
+        O.y += nrm[i].y * soOut * e;
+        const c = hidx(O.x, O.y);
+        if (dynamicBed) hm[c] = Math.max(0, hm[c] - e*0.1);
+        sediment += e*0.1;
+      }
+    }
+
+    /* ---- deposition: inner bank moves toward the river */
+    if (dep > depThr){
+      const d = Math.min(MAX_STEP, dep);
+      if (w[i] - d > MINW){
+        I.x += nrm[i].x * soIn * d;
+        I.y += nrm[i].y * soIn * d;
+        const c = hidx(I.x, I.y);
+        const dv = Math.min(sediment, d*0.1);
+        if (dynamicBed) hm[c] = Math.min(1, hm[c] + dv);
+        sediment -= dv;
+      }
+    }
+
+    /* ---- gentle width relaxation toward the hydraulic-geometry target
+            (keeps Q meaningful on straight reaches, where κ ≈ 0) */
+    const dw = clamp((wT - w[i]) * 0.01, -0.3, 0.3);
+    L[i].x -= nrm[i].x * dw * 0.5;  L[i].y -= nrm[i].y * dw * 0.5;
+    R[i].x += nrm[i].x * dw * 0.5;  R[i].y += nrm[i].y * dw * 0.5;
+  }
+
+  /* ---- runaway-bend control */
+  if (rule === 'elastic'){
+    dampCurve(L, 0.6); dampCurve(R, 0.6);
+  } else if (rule === 'dampcut'){
+    dampCurve(L, 1.2); dampCurve(R, 1.2);
+    hardCut(L, 20); hardCut(R, 20);
+  }
+
+  /* ---- width clamps, bounds, pinned source */
+  const wSrc = wT;
+  for (let i=0; i<n; i++){
+    const dx = R[i].x - L[i].x, dy = R[i].y - L[i].y;
+    const d = Math.hypot(dx, dy) || 1e-6;
+    if (d < MINW){
+      const k = (MINW - d)/2/d;
+      L[i].x -= dx*k; L[i].y -= dy*k;
+      R[i].x += dx*k; R[i].y += dy*k;
+    } else if (d > MAXW){
+      const k = (d - MAXW)/2/d;
+      L[i].x += dx*k; L[i].y += dy*k;
+      R[i].x -= dx*k; R[i].y -= dy*k;
+    }
+    L[i].x = clamp(L[i].x, 1, MW-1); L[i].y = clamp(L[i].y, 1, MH-1);
+    R[i].x = clamp(R[i].x, 1, MW-1); R[i].y = clamp(R[i].y, 1, MH-1);
+  }
+  L[0].x = clamp(src.x - wSrc/2, 1, MW-1); L[0].y = src.y;
+  R[0].x = clamp(src.x + wSrc/2, 1, MW-1); R[0].y = src.y;
+
+  /* ---- outflow: material leaves the map */
+  sediment *= 0.999;
+  if (sediment > 200) sediment = 200;
+  dirtyHM = true;
+}
+
+/* ---------------------------------------------------------------- render */
+function render(){
+  if (dirtyHM) updateHMImage();
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(off, 0, 0, cv.width, cv.height);
+
+  if (L.length < 2) return;
+  const S = SCALE;
+
+  /* water body */
+  ctx.beginPath();
+  ctx.moveTo(L[0].x*S, L[0].y*S);
+  for (let i=1; i<L.length; i++) ctx.lineTo(L[i].x*S, L[i].y*S);
+  for (let i=R.length-1; i>=0; i--) ctx.lineTo(R[i].x*S, R[i].y*S);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(66,146,224,0.82)';
+  ctx.fill();
+
+  /* banks */
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(18,30,42,0.85)';
+  ctx.beginPath();
+  ctx.moveTo(L[0].x*S, L[0].y*S);
+  for (let i=1; i<L.length; i++) ctx.lineTo(L[i].x*S, L[i].y*S);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(R[0].x*S, R[0].y*S);
+  for (let i=1; i<R.length; i++) ctx.lineTo(R[i].x*S, R[i].y*S);
+  ctx.stroke();
+
+  /* source marker */
+  ctx.beginPath();
+  ctx.arc(src.x*S, src.y*S, 4, 0, Math.PI*2);
+  ctx.fillStyle = '#7fe0a0';
+  ctx.fill();
+}
+
+/* ------------------------------------------------------------------ loop */
+let acc = 0, lastT = performance.now();
+function loop(now){
+  const dt = Math.min(0.1, (now - lastT)/1000);
+  lastT = now;
+
+  acc += simSpeed * dt * 60;                 // 1 step ≈ one 60 Hz frame
+  let guard = 0;
+  while (acc >= 1 && guard < 4){ step(); acc -= 1; guard++; }
+  if (acc > 8) acc = 0;
+
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* ------------------------------------------------------------------- GUI */
+const $ = id => document.getElementById(id);
+
+$('eroThr').oninput = e => { eroThr = +e.target.value; $('vEro').textContent = eroThr.toFixed(4); };
+$('depThr').oninput = e => { depThr = +e.target.value; $('vDep').textContent = depThr.toFixed(4); };
+$('spd').oninput    = e => { simSpeed = +e.target.value; $('vSpd').textContent = simSpeed.toFixed(1); };
+$('q').oninput      = e => { Q = +e.target.value; $('vQ').textContent = Q.toFixed(1); };
+$('inc').oninput    = e => { inclination = +e.target.value; $('vInc').textContent = inclination.toFixed(3); };
+$('rule').onchange  = e => { rule = e.target.value; };
+$('bed').onchange   = e => { dynamicBed = (e.target.value === 'dyn'); };
+$('reset').onclick  = () => { initHM(); initRiver(); };
+
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect();
+  src.x = clamp((e.clientX - r.left)/r.width  * MW, 4, MW-4);
+  src.y = clamp((e.clientY - r.top )/r.height * MH, 4, MH-4);
+  initRiver();
+});
+
+/* ---------------------------------------------------------------- start */
+initHM();
+initRiver();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

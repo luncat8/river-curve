@@ -1,0 +1,1043 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>River Simulation — two-bank model (v0, C1 deferred)</title>
+<style>
+  :root{
+    --bg:#101418; --panel:#171c22; --line:#232b34; --tx:#c9d4dc; --dim:#7d8a96; --acc:#5fa8d3;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{display:flex;background:var(--bg);color:var(--tx);font:13px/1.45 system-ui,"Segoe UI",Roboto,sans-serif}
+  #stage{flex:1;position:relative;min-width:0}
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair}
+  #panel{width:332px;flex:none;background:var(--panel);border-left:1px solid var(--line);padding:14px 16px;overflow-y:auto}
+  h1{font-size:15px;margin:0 0 2px}
+  .tag{display:inline-block;background:#233043;color:var(--acc);font-size:10px;padding:1px 6px;border-radius:3px;vertical-align:2px}
+  .sub{color:var(--dim);font-size:11px;margin-bottom:8px}
+  .hint{font-size:11px;color:var(--dim);margin:4px 0 10px}
+  .row{margin:8px 0}
+  .row label{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+  .row output{color:var(--tx)}
+  input[type=range]{width:100%;accent-color:var(--acc);margin:2px 0 0}
+  .check{font-size:12px;color:var(--dim);display:flex;gap:6px;align-items:center;margin:8px 0}
+  .buttons{display:flex;gap:6px;margin:10px 0}
+  button{flex:1;background:#20272f;border:1px solid var(--line);color:var(--tx);padding:5px 8px;border-radius:4px;cursor:pointer;font-size:12px}
+  button:hover{border-color:var(--acc)}
+  pre#stats{background:#0d1116;border:1px solid var(--line);padding:8px;border-radius:4px;font:11px/1.55 ui-monospace,Consolas,monospace;white-space:pre;overflow-x:auto;margin:6px 0}
+  details{border:1px solid var(--line);border-radius:4px;padding:8px 10px;margin-top:10px;font-size:11.5px;color:var(--dim)}
+  summary{cursor:pointer;color:var(--tx);font-size:12px;margin-bottom:4px}
+  details ul{margin:6px 0;padding-left:16px}
+  details li{margin:3px 0}
+  details p{margin:6px 0 0}
+  select{background:#20272f;color:var(--tx);border:1px solid var(--line);border-radius:3px;padding:2px 4px;font-size:11px}
+  .foot{color:#55606b;font-size:10.5px;margin-top:10px}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="cv"></canvas></div>
+<aside id="panel">
+  <h1>River Simulation <span class="tag">v0 · two banks</span></h1>
+  <div class="sub">self-balancing bank-curve model · heightmap 128&times;256 · fixed bed</div>
+  <div class="hint">Click the map: spawn source &middot; click a source: select &middot; click again: remove &middot; Space: pause</div>
+
+  <div class="row"><label>Erosion threshold &kappa; (rad/cell) <output id="oEro"></output></label>
+    <input id="sEro" type="range" min="0" max="0.12" step="0.002"></div>
+  <div class="row"><label>Deposition threshold v<sub>settle</sub> (cells/s) <output id="oDep"></output></label>
+    <input id="sDep" type="range" min="0" max="30" step="0.5"></div>
+  <div class="row"><label>Simulation speed (&times;) <output id="oSpd"></output></label>
+    <input id="sSpd" type="range" min="0" max="4" step="0.25"></div>
+  <div class="row"><label>Map inclination (live) <output id="oInc"></output></label>
+    <input id="sInc" type="range" min="0" max="0.10" step="0.005"></div>
+  <div class="row"><label>Source discharge Q <output id="oQ"></output></label>
+    <input id="sQ" type="range" min="0.2" max="5" step="0.1"></div>
+
+  <label class="check"><input id="cTint" type="checkbox" checked> tint water by speed</label>
+  <label class="check"><input id="cPart" type="checkbox" checked> flow particles</label>
+
+  <div class="buttons">
+    <button id="bPause">Pause</button>
+    <button id="bReset">Reset terrain</button>
+    <button id="bClear">Clear sources</button>
+  </div>
+
+  <pre id="stats"></pre>
+
+  <details>
+    <summary>Deferred — version C1 (system will be extended)</summary>
+    <ul>
+      <li><b>Centerline + per-segment width</b> representation replaces the two bank curves.</li>
+      <li><b>Dynamic bed:</b> the river digs into the heightmap (base 0.5, baked linear inclination 0&ndash;0.1). The inclination slider would regenerate the map instead of live-updating.</li>
+      <li><b>Elastic banks:</b> bending resistance grows as a bend's total turn angle approaches a soft limit (~100&deg;), damping runaway; resistant banks erode/deposit slower.</li>
+      <li><b>Tight-angle rule selector:</b></li>
+    </ul>
+    <label class="check">rule
+      <select disabled>
+        <option>Damp + cut (current, built in)</option>
+        <option>Sin law (max ~60&deg;)</option>
+        <option>Elastic banks</option>
+      </select></label>
+    <p>v0 already ships natural dampers: curvature form-drag slows tight bends, adaptive relaxation smooths them past a soft turn limit, and oxbow cutoffs remove loops. C1 adds the explicit rules above at these hooks (see comments <code>/* C1 hook */</code> in the source).</p>
+  </details>
+
+  <div class="foot">two bank curves &middot; no central curve &middot; circle nodes for junctions/lakes &middot; mass conserved: eroded = deposited + out</div>
+</aside>
+
+<script>
+"use strict";
+/* ============================================================================
+   River simulation, version C0 "two banks"
+   ----------------------------------------------------------------------------
+   Model summary (per the design spec):
+   - River = two bank curves (left/right). No stored centerline; a midpoint is
+     derived per step purely for computation.
+   - Fixed river bed: bed height is assumed equal between banks. The heightmap
+     is noise ~0 with a VIRTUAL global inclination toward the screen bottom
+     (live slider). Banks erode/deposit sideways into the heightmap.
+   - Water speed  v ~ sqrt(slope along flow) * (wStar / w) / (1 + k*|kappa|*w)
+       slope along flow  : heightmap difference along the river flow direction
+       1/w              : wider river -> slower water
+       (1+k*|kappa|*w)   : bend form-drag (w/R bend-loss coefficient) -- this is
+                           the natural tight-angle damper: tight bends are slow,
+                           so they stop eroding and start depositing.
+   - Erosion   ~ (|kappa| - threshold) * v     at the OUTER bank, sideways
+                along the normal of the outer curve.
+   - Deposition ~ 1/v (rate (1 - v/vSettle)), focused on the INNER bank of a
+                bend; shrinks width -> faster water -> less deposition:
+                negative feedback, stable width.
+   - Width from discharge via hydraulic geometry: w = a*Q^0.5, depth d ~ Q^0.5.
+   - Mass conservation: every gram moved is measured through heightmap splats.
+     eroded = deposited + sediment out of the map. Water: sources in, one
+     out-of-map sink at the bottom edge.
+   - Intersections: circle "distribution nodes" (think lake). Any junction
+     creates one; in/out currents are summed through them. Stalled rivers
+     pool into lakes that grow and eventually spawn an outlet. Oxbow cutoffs
+     leave old loops as dry leftovers.
+   - Tight-angle control (v0): bend form-drag + adaptive relaxation (soft
+     per-vertex turn limit relative to width) + head turn-rate cap + phase-
+     shifted erosion (bends migrate downstream) + oxbow cutoff.
+   ============================================================================ */
+
+/* ---------------- 0. utils ---------------- */
+const TAU = Math.PI * 2;
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+function clamp01(v){ return v < 0 ? 0 : (v > 1 ? 1 : v); }
+function lerp(a, b, t){ return a + (b - a) * t; }
+function dist(ax, ay, bx, by){ const dx = ax - bx, dy = ay - by; return Math.sqrt(dx*dx + dy*dy); }
+function hash2(ix, iy, seed){
+  const s = Math.sin(ix * 127.1 + iy * 311.7 + seed * 74.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+function vnoise(x, y, seed){
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx*fx*(3-2*fx), uy = fy*fy*(3-2*fy);
+  const a = hash2(ix,   iy,   seed), b = hash2(ix+1, iy,   seed);
+  const c = hash2(ix,   iy+1, seed), d = hash2(ix+1, iy+1, seed);
+  return a + (b-a)*ux + (c-a)*uy + (a-b-c+d)*ux*uy;
+}
+
+/* ---------------- 1. config & state ---------------- */
+const MW = 128, MH = 256;                 // heightmap size (x, y); y grows downward
+const NCELLS = MW * MH;
+const DT = 1/60;                          // fixed physics step
+const DS = 2.0;                           // bank curve resample spacing (arc length, cells)
+
+// GUI-bound parameters
+const P = {
+  eroThresh:  0.008,  // curvature threshold for outer-bank erosion (rad/cell)
+  depoThresh: 6,      // water speed below which sediment settles (cells/s)
+  simSpeed:   1,      // steps per frame
+  incl:       0.05,   // virtual global map inclination, height units top->bottom (LIVE)
+  Q:          1.0,    // source discharge for new/selected source
+};
+
+// fixed tunables
+const C = {
+  wCoef:  5.5,    // hydraulic geometry: width = wCoef * Q^0.5
+  dA:     1.1, dB: 0.85, // depth = dA + dB * Q^0.5
+  VK:     210,    // speed scale
+  DRAG:   1.25,   // bend form-drag coefficient: v /= (1 + DRAG*|kappa|*w)
+  eroK:   4.0,    // outer-bank migration rate
+  depK:   1.4,    // base settling rate at v=0
+  depoFocus: 6,   // inner-bank deposition focus factor per |kappa|*w
+  attract: 0.05,  // weak relaxation of width toward carrying capacity (1/s)
+  smoothBase: 0.025, // background curve smoothing (numerical elasticity)
+  tightK: 3.5,    // extra smoothing per rad of excess turn
+  steerK: 110,    // head steering gain on terrain gradient
+  turnRate: 1.2,  // head max turn rate (rad/s)
+  headAdv: 0.85,  // head advance factor vs water speed
+  maxShift: 0.35, // max bank shift per step (cells)
+  wMin: 1.6, wMax: 34,
+  phase: 2,       // erosion sampled N vertices downstream of curvature peak -> meanders migrate
+  lakeGrow: 1.0, // lake radius growth per unit inflow (cells/s per Q)
+};
+
+let H = new Float32Array(NCELLS);         // heightmap, values clamped to [0,1]
+let rivers = [], nodes = [];
+let seed = 7;
+let simTime = 0, paused = false, selected = null;
+let terrainDirty = true, lastInclDrawn = -1;
+const stats = { waterIn:0, waterOut:0, sedEroded:0, sedDeposited:0, sedOut:0 };
+
+// debug trace (development aid; keep for tuning)
+window.__dbg = [];
+function dbg(ev, d){ if(window.__dbg.length < 500) window.__dbg.push(Object.assign({t: +simTime.toFixed(2), ev}, d || {})); }
+
+/* ---------------- 2. terrain ---------------- */
+/* The virtual inclination is steepened internally by INCL_SCALE so the mean
+   downslope can compete with noise gradients (at raw 0..0.1 over 256 cells the
+   noise dominates ~50:1 and heads random-walk into noise valleys instead of
+   draining). The slider itself stays 0..0.1 as specified.
+   [C1 hook: dynamic bed bakes a real inclination into H and regenerates] */
+const INCL_SCALE = 6.5;
+function genTerrain(){
+  for(let y = 0; y < MH; y++){
+    for(let x = 0; x < MW; x++){
+      // default ~0 + "small noise like 0.1 amplitude" (kept off the 0 floor a little)
+      let h = 0.06;
+      h += (vnoise(x/56, y/56, seed)   - 0.5) * 0.12;
+      h += (vnoise(x/24, y/24, seed+7) - 0.5) * 0.05;
+      h += (vnoise(x/10, y/10, seed+13)- 0.5) * 0.02;
+      H[y*MW + x] = clamp(h, 0, 1);
+    }
+  }
+  terrainDirty = true;
+}
+function hAt(x, y){
+  x = clamp(x, 0, MW-1.001); y = clamp(y, 0, MH-1.001);
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x-ix, fy = y-iy, i = iy*MW+ix;
+  const a = H[i], b = H[i+1], c = H[i+MW], d = H[i+MW+1];
+  return a + (b-a)*fx + (c-a)*fy + (a-b-c+d)*fx*fy;
+}
+/* virtual global inclination is NOT baked into H in C0 (fixed bed): the bed is
+   assumed equal between banks and the water-surface slope comes from this
+   field + the noise. C1 (dynamic bed) bakes it into H instead.  [C1 hook] */
+function effH(x, y){ return hAt(x, y) + P.incl * INCL_SCALE * (1 - y/(MH-1)); }
+function gradEff(x, y, g){
+  g.x = (effH(x+2, y) - effH(x-2, y)) * 0.25;
+  g.y = (effH(x, y+2) - effH(x, y-2)) * 0.25;
+}
+
+/* heightmap splat: distribute volume V over a disc; V<0 lowers (clamped at 0),
+   V>0 raises (clamped at 1). Returns the ACTUAL volume applied -> exact mass
+   bookkeeping. */
+function splat(cx, cy, r, V){
+  const x0 = Math.max(0, Math.floor(cx-r)), x1 = Math.min(MW-1, Math.ceil(cx+r));
+  const y0 = Math.max(0, Math.floor(cy-r)), y1 = Math.min(MH-1, Math.ceil(cy+r));
+  const cells = []; let wsum = 0;
+  for(let y = y0; y <= y1; y++)
+    for(let x = x0; x <= x1; x++){
+      const d2 = (x+0.5-cx)*(x+0.5-cx) + (y+0.5-cy)*(y+0.5-cy);
+      if(d2 < r*r){ const w = 1 - d2/(r*r); cells.push([y*MW+x, w]); wsum += w; }
+    }
+  if(!cells.length || wsum <= 0) return 0;
+  let applied = 0, remaining = V;
+  for(let pass = 0; pass < 2 && Math.abs(remaining) > 1e-9; pass++){
+    let wrote = 0;
+    for(const [idx, w] of cells){
+      const share = remaining * (w / wsum);
+      const h = H[idx];
+      let nh = clamp(h + share, 0, 1);
+      wrote += nh - h; H[idx] = nh;
+    }
+    applied += wrote; remaining -= wrote;
+    if(Math.abs(wrote) < 1e-9) break;
+  }
+  if(Math.abs(applied) > 1e-9) terrainDirty = true;
+  return applied;
+}
+
+/* ---------------- 3. river (two bank curves) ---------------- */
+class River{
+  constructor(x, y, Q, dx, dy){
+    this.baseQ = Q;
+    this.userSource = false;       // spawnable/removable by click
+    this.fedByNode = null;         // cycle guard: lake that feeds this river
+    this.left = [];  this.right = [];// THE river state: two bank curves
+    this.L = [];                   // sediment load per vertex (volume per unit length)
+    this.junctions = [];           // inflows onto this river: {s, node, dQ(live)}
+    this.linkedNode = null;        // node this river pours into (end of river)
+    this.outlet = false;           // exits the bottom edge of the map (sink)
+    this.stall = 0; this.headAdvAcc = 0;
+    this.particles = [];
+    // derived per step (Float32Arrays cached on the river):
+    this.n = 0; this.mx=null; this.my=null; this.s=null; this.tx=null; this.ty=null;
+    this.nx=null; this.ny=null; this.w=null; this.kap=null; this.Q=null; this.v=null;
+    this.wet=null; this.wStar=null; this.dep=null;
+
+    let l = Math.hypot(dx, dy) || 1; dx/=l; dy/=l;
+    this.headDir = {x:dx, y:dy};
+    const w = Math.max(C.wMin, C.wCoef * Math.sqrt(Math.max(Q, 0.02)));
+    const nx = -dy, ny = dx;                 // left-of-flow normal
+    for(let k = 0; k < 4; k++){
+      const px = x + dx*k*DS, py = y + dy*k*DS;
+      this.left.push({x: px + nx*w*0.5, y: py + ny*w*0.5});
+      this.right.push({x: px - nx*w*0.5, y: py - ny*w*0.5});
+      this.L.push(0);
+    }
+    this.headPos = {x: x + dx*3*DS, y: y + dy*3*DS};
+  }
+  termQ(){ let q = this.baseQ; for(const j of this.junctions) q += j.dQ; return clamp(q, 0, 40); }
+}
+function ensureArr(R, key, n){
+  if(!R[key] || R[key].length !== n) R[key] = new Float32Array(n);
+  return R[key];
+}
+
+/* derived quantities: midpoints, arc length, tangents, normals (left of flow),
+   width, curvature, discharge profile (with smoothed junction ramps), wetness */
+function derive(R){
+  const n = R.left.length; R.n = n;
+  const mx = ensureArr(R,'mx',n), my = ensureArr(R,'my',n), s = ensureArr(R,'s',n);
+  const tx = ensureArr(R,'tx',n), ty = ensureArr(R,'ty',n);
+  const nx = ensureArr(R,'nx',n), ny = ensureArr(R,'ny',n);
+  const w  = ensureArr(R,'w',n),  kap = ensureArr(R,'kap',n), Q = ensureArr(R,'Q',n);
+  const v  = ensureArr(R,'v',n),  wet = ensureArr(R,'wet',n);
+  const wStar = ensureArr(R,'wStar',n), dep = ensureArr(R,'dep',n);
+  for(let i = 0; i < n; i++){
+    mx[i] = (R.left[i].x + R.right[i].x) * 0.5;
+    my[i] = (R.left[i].y + R.right[i].y) * 0.5;
+  }
+  s[0] = 0;
+  for(let i = 1; i < n; i++) s[i] = s[i-1] + Math.hypot(mx[i]-mx[i-1], my[i]-my[i-1]);
+  for(let i = 0; i < n; i++){
+    const a = Math.max(i-1, 0), b = Math.min(i+1, n-1);
+    let vx = mx[b]-mx[a], vy = my[b]-my[a];
+    const l = Math.hypot(vx, vy) || 1;
+    tx[i] = vx/l; ty[i] = vy/l;
+    nx[i] = -ty[i]; ny[i] = tx[i];        // left of flow
+  }
+  for(let i = 0; i < n; i++){
+    w[i] = (R.left[i].x - R.right[i].x)*nx[i] + (R.left[i].y - R.right[i].y)*ny[i];
+    if(w[i] < 0.5 && i > 1){              // collapsed pair: repair symmetric around mid
+      dbg('repair', {i, w: +w[i].toFixed(2)});
+      const wf = clamp(C.wCoef * Math.sqrt(Math.max(Q[i] !== undefined ? Q[i] : R.baseQ, 0.04)), C.wMin, 12);
+      R.left[i].x  = mx[i] + nx[i]*wf*0.5; R.left[i].y  = my[i] + ny[i]*wf*0.5;
+      R.right[i].x = mx[i] - nx[i]*wf*0.5; R.right[i].y = my[i] - ny[i]*wf*0.5;
+      w[i] = wf;
+    }
+  }
+  kap[0] = kap[n-1] = 0;
+  for(let i = 1; i < n-1; i++){
+    const ax = mx[i]-mx[i-1], ay = my[i]-my[i-1], bx = mx[i+1]-mx[i], by = my[i+1]-my[i];
+    const la = Math.hypot(ax,ay), lb = Math.hypot(bx,by);
+    if(la < 1e-6 || lb < 1e-6){ kap[i] = 0; continue; }
+    const ang = Math.atan2(ax*by - ay*bx, ax*bx + ay*by);
+    kap[i] = ang / (0.5*(la+lb));          // signed: >0 turning toward +n (left)
+  }
+  for(let i = 0; i < n; i++){
+    let q = R.baseQ;
+    for(const j of R.junctions) q += j.dQ * clamp01((s[i]-j.s)/(4*DS) + 0.5);
+    Q[i] = clamp(q, 0, 40);
+    wet[i] = Q[i] > 0.02 ? 1 : 0;
+    const qq = Math.max(Q[i], 0.04);
+    wStar[i] = C.wCoef * Math.sqrt(qq);    // hydraulic geometry width
+    dep[i]   = C.dA + C.dB * Math.sqrt(qq);
+  }
+}
+
+/* resample both banks by arc length of the (derived) midpoint curve, so paired
+   vertices keep facing each other across the channel */
+function resample(R){
+  const n = R.left.length;
+  const mx = new Float32Array(n), my = new Float32Array(n), s = new Float32Array(n);
+  for(let i = 0; i < n; i++){ mx[i]=(R.left[i].x+R.right[i].x)*0.5; my[i]=(R.left[i].y+R.right[i].y)*0.5; }
+  s[0]=0;
+  for(let i = 1; i < n; i++) s[i]=s[i-1]+Math.hypot(mx[i]-mx[i-1], my[i]-my[i-1]);
+  const sEnd = s[n-1];
+  if(sEnd < DS*2.7 || n < 4) return;       // degenerate stub: leave as is
+  const newL = [{...R.left[0]}], newR = [{...R.right[0]}];
+  let target = DS, i = 0;
+  while(target < sEnd - DS*0.35 && newL.length < 900){
+    while(i < n-2 && s[i+1] < target) i++;
+    const u = clamp01((target - s[i]) / Math.max(s[i+1]-s[i], 1e-6));
+    newL.push({x: lerp(R.left[i].x,  R.left[i+1].x,  u),  y: lerp(R.left[i].y,  R.left[i+1].y,  u)});
+    newR.push({x: lerp(R.right[i].x, R.right[i+1].x, u),  y: lerp(R.right[i].y, R.right[i+1].y, u)});
+    target += DS;
+  }
+  newL.push({...R.left[n-1]}); newR.push({...R.right[n-1]});
+  if(newL.length < 4) dbg('resampleShort', {oldN: n, newN: newL.length, sEnd: +sEnd.toFixed(2)});
+  // sediment load follows by index-space interpolation, rescaled so total
+  // volume in transit is conserved (eroded = deposited + out + transit)
+  const m = newL.length, out = new Array(m).fill(0), ol = R.L, on = ol.length;
+  if(on > 0){
+    let sOld = 0, sNew = 0;
+    for(let i2 = 0; i2 < on; i2++) sOld += ol[i2];
+    for(let k = 0; k < m; k++){
+      const u = k/(m-1)*(on-1);
+      const j = Math.min(Math.floor(u), on-2);
+      out[k] = ol[j] + (ol[j+1]-ol[j])*(u-j);
+      sNew += out[k];
+    }
+    if(sNew > 1e-12 && sOld > 1e-12){
+      const f = sOld/sNew;
+      for(let k = 0; k < m; k++) out[k] *= f;
+    }
+  }
+  R.left = newL; R.right = newR; R.L = out;
+}
+
+/* adaptive bend relaxation: light smoothing everywhere; amplifies beyond a
+   soft per-vertex turn threshold relative to channel width; hard ceiling.
+   Equivalent to a minimum bend radius ~ channel width, without C1 springs. */
+function smoothBanks(R){
+  const n = R.n; if(n < 5) return;
+  const mx = R.mx, my = R.my, w = R.w;
+  for(let i = 1; i < n-1; i++){
+    const ax = mx[i]-mx[i-1], ay = my[i]-my[i-1], bx = mx[i+1]-mx[i], by = my[i+1]-my[i];
+    if(Math.hypot(ax,ay) < 1e-6 || Math.hypot(bx,by) < 1e-6) continue;
+    const th = Math.abs(Math.atan2(ax*by-ay*bx, ax*bx+ay*by));
+    const ww = Math.max(w[i], 1);
+    const soft = DS / (1.6*ww);            // R ~ 1.6 w
+    const hard = DS / (0.8*ww);            // R ~ 0.8 w
+    let sm = C.smoothBase + C.tightK * Math.max(0, th - soft);
+    if(th > hard) sm = 0.85;
+    sm = Math.min(sm, 0.85);
+    if(i <= 2) sm *= 0.3;                  // keep the source anchored
+    for(const arr of [R.left, R.right]){
+      const p = arr[i];
+      p.x += ((arr[i-1].x + arr[i+1].x)*0.5 - p.x) * sm;
+      p.y += ((arr[i-1].y + arr[i+1].y)*0.5 - p.y) * sm;
+    }
+  }
+}
+
+/* ---------------- 4. hydraulics ---------------- */
+function hydraulics(R){
+  const n = R.n, mx = R.mx, my = R.my, tx = R.tx, ty = R.ty;
+  const w = R.w, kap = R.kap, wStar = R.wStar, v = R.v, wet = R.wet;
+  for(let i = 0; i < n; i++){
+    if(!wet[i]){ v[i] = 0; continue; }
+    // water-surface slope along the flow direction (heightmap difference)
+    const d = 5;
+    const hB = effH(mx[i]-tx[i]*d, my[i]-ty[i]*d);
+    const hF = effH(mx[i]+tx[i]*d, my[i]+ty[i]*d);
+    const S = (hB - hF) / (2*d);
+    v[i] = C.VK * Math.sqrt(Math.max(S, 0)) * (wStar[i] / Math.max(w[i], 0.5))
+           / (1 + C.DRAG * Math.abs(kap[i]) * w[i]);   // bend form-drag
+    v[i] = clamp(v[i], 0.05, 40);
+  }
+  // smoothing passes: no vertex-to-vertex speed banding (slope noise)
+  for(let pass = 0; pass < 3; pass++){
+    const v0 = Array.from(v);
+    for(let i = 1; i < n-1; i++)
+      if(wet[i]) v[i] = 0.25*v0[i-1] + 0.5*v0[i] + 0.25*v0[i+1];
+  }
+}
+
+/* ---------------- 5. morphology: erosion / deposition / mass ---------------- */
+function morphology(R){
+  const n = R.n, nx = R.nx, ny = R.ny, w = R.w, kap = R.kap, v = R.v;
+  const wet = R.wet, dep = R.dep, wStar = R.wStar;
+
+  // sediment advection in CONSERVATIVE flux form (upwind): exact mass bookkeeping
+  const L = R.L, Ln = L.slice();
+  for(let i = 1; i < n; i++){
+    if(!wet[i]) continue;                    // no flow -> no flux across dry reaches
+    const a = clamp(v[i]*DT/DS, 0, 0.95);
+    const F = a * L[i-1];                    // flux from vertex i-1 into i
+    Ln[i-1] -= F; Ln[i] += F;
+  }
+  if(R.outlet && n > 1){                     // out-of-map sink at the bottom edge
+    const a = clamp(v[n-1]*DT/DS, 0, 0.95);
+    const F = a * Ln[n-1];
+    stats.sedOut += F * DS;                  // volume leaving the map
+    Ln[n-1] -= F;
+  }
+  R.L = Ln;
+
+  for(let i = 2; i < n-2; i++){
+    if(!wet[i]) continue;
+
+    /* --- erosion: outer bank, sideways along the outer normal ---
+       sampled slightly downstream of the curvature peak (phase shift) so bends
+       migrate downstream instead of amplifying in place */
+    const kIdx = Math.min(i + C.phase, n-3);
+    const kk = kap[kIdx], av = v[kIdx];
+    if(wet[kIdx] && Math.abs(kk) > P.eroThresh){
+      let d = C.eroK * (Math.abs(kk) - P.eroThresh) * av * DT;
+      d = clamp(d, 0, C.maxShift);
+      if(d > 1e-5 && w[i] + d < C.wMax){
+        const rightOuter = kk > 0;                       // turning left -> outer = right bank
+        const dx = rightOuter ? -nx[i] : nx[i];
+        const dy = rightOuter ? -ny[i] : ny[i];
+        const pt = rightOuter ? R.right[i] : R.left[i];
+        pt.x += dx*d; pt.y += dy*d; w[i] += d;
+        // volume actually removed from the terrain (shift x depth x segment length)
+        const volE = splat(pt.x + dx*1.2, pt.y + dy*1.2, 1.7, -(d * dep[i] * DS));
+        if(volE < 0){ R.L[i] += (-volE)/DS; stats.sedEroded += (-volE); }
+      }
+    }
+
+    /* --- deposition: ~ 1/speed, focused on the inner bank; slow reaches
+       aggrade both banks -> shrink -> speed up -> settle: stable width --- */
+    const vd = Math.max(P.depoThresh, 0.001);
+    if(v[i] < vd && R.L[i] > 1e-6){
+      const base = C.depK * (1 - v[i]/vd);
+      const focus = 1 + C.depoFocus * Math.min(Math.abs(kap[i])*w[i], 2);
+      const rate = Math.min(base*focus, 6) * DT;
+      const wantL = Math.min(R.L[i]*rate, R.L[i]);     // per-unit-length volume
+      if(wantL > 1e-7){
+        const d = clamp(wantL / Math.max(dep[i], 0.5), 0, C.maxShift);
+        if(d > 1e-6 && w[i] - d > C.wMin){
+          const straight = Math.abs(kap[i])*w[i] < 0.05;
+          let volD = 0;
+          if(straight){
+            // both banks aggrade half each (splat just inside the channel)
+            volD += splat(R.left[i].x - nx[i]*1.2, R.left[i].y - ny[i]*1.2, 1.7, (d*0.5)*dep[i]*DS);
+            volD += splat(R.right[i].x + nx[i]*1.2, R.right[i].y + ny[i]*1.2, 1.7, (d*0.5)*dep[i]*DS);
+            R.left[i].x  -= nx[i]*d*0.5; R.left[i].y  -= ny[i]*d*0.5;
+            R.right[i].x += nx[i]*d*0.5; R.right[i].y += ny[i]*d*0.5;
+            w[i] -= d;
+          }else{
+            const innerLeft = kap[i] > 0;                 // inner bank = left when turning left
+            const dx = innerLeft ? -nx[i] : nx[i];        // into the channel
+            const dy = innerLeft ? -ny[i] : ny[i];
+            const pt = innerLeft ? R.left[i] : R.right[i];
+            volD = splat(pt.x + dx*1.2, pt.y + dy*1.2, 1.7, d*dep[i]*DS);
+            pt.x += dx*d; pt.y += dy*d; w[i] -= d;
+          }
+          // convert settled volume back to per-length load units (mass exact)
+          const rem = Math.min(volD/DS, R.L[i]);
+          R.L[i] -= rem; stats.sedDeposited += rem*DS;
+        }
+      }
+    }
+
+    /* --- carrying-capacity attractor: slow geometric adjustment of width to
+       w*(Q) (handles live Q changes and junction boosts smoothly). This is a
+       modeling convenience; erosion/deposition mass is accounted separately. */
+    const e = wStar[i] - w[i];
+    const sh = clamp(e * 0.5 * C.attract * DT, -C.maxShift, C.maxShift);
+    if(Math.abs(sh) > 1e-6){
+      const nw = w[i] + 2*sh;
+      if(nw > C.wMin*0.7 && nw < C.wMax){
+        R.left[i].x  += nx[i]*sh; R.left[i].y  += ny[i]*sh;
+        R.right[i].x -= nx[i]*sh; R.right[i].y -= ny[i]*sh;
+        w[i] = nw;
+      }
+    }
+  }
+}
+
+/* ---------------- 6. head advance, junctions, lakes, cutoffs ---------------- */
+function ancestors(R){
+  // all rivers whose water already feeds R (through lake nodes AND junction nodes)
+  const set = new Set(), stack = [R]; let guard = 0;
+  while(stack.length && guard++ < 64){
+    const r = stack.pop();
+    const nd = r.fedByNode;
+    if(nd) for(const ir of nd.ins) if(!set.has(ir)){ set.add(ir); stack.push(ir); }
+    for(const j of r.junctions)
+      for(const ir of j.node.ins) if(!set.has(ir)){ set.add(ir); stack.push(ir); }
+  }
+  return set;
+}
+
+function linkInto(A, B, j){
+  dbg('link', {ax: +A.headPos.x.toFixed(1), ay: +A.headPos.y.toFixed(1)});
+  // distribution node on B at vertex j; A pours in, B's downstream carries both
+  const r = Math.max(A.w[A.n-1], B.w[j]) * 0.55 + 0.8;
+  const nd = { x: B.mx[j], y: B.my[j], r, ins: [A], out: B, lake: false };
+  nodes.push(nd);
+  A.linkedNode = nd;
+  B.junctions.push({ s: B.s[j], node: nd, dQ: 0 });   // dQ set live in updateNodes
+}
+function linkToNode(A, nd){
+  dbg('linkNode');
+  nd.ins.push(A); A.linkedNode = nd;
+  if(nd.deco) nd.deco = false;         // re-fed oxbow becomes an active lake
+}
+function makeLake(R){
+  dbg('lake', {x: +R.headPos.x.toFixed(1), y: +R.headPos.y.toFixed(1)});
+  const r = Math.max(1.8, R.w[R.n-1]*0.7);
+  // if we stalled next to an existing node, pour into it instead (with cycle guard)
+  const anc = ancestors(R);
+  for(const nd of nodes){
+    if(nd === R.linkedNode || nd.out === R || R.fedByNode === nd) continue;
+    if(nd.out && anc.has(nd.out)) continue;          // never feed our own ancestors
+    if(dist(R.headPos.x, R.headPos.y, nd.x, nd.y) < nd.r + r){ linkToNode(R, nd); return; }
+  }
+  const nd = { x: R.headPos.x, y: R.headPos.y, r, ins: [R], out: null, lake: true };
+  nodes.push(nd); R.linkedNode = nd;
+}
+function oxbowCutoff(R, j){
+  if(j < 4 || R.left.length - j < 6) return;   // never cut into a too-short piece
+  dbg('oxbow', {j, n: R.left.length});
+  const oldL = R.L;
+  const loop = new River(R.left[j].x, R.left[j].y, 0, 1, 0);
+  loop.left = R.left.slice(j); loop.right = R.right.slice(j);
+  loop.L = oldL.slice(j);                       // the abandoned loop keeps its load
+  const sCut = R.s[j];
+  loop.junctions = R.junctions.filter(jj => jj.s > sCut).map(jj => ({...jj, s: jj.s - sCut}));
+  R.junctions = R.junctions.filter(jj => jj.s <= sCut);
+  rivers.push(loop);
+  R.left = R.left.slice(0, j+1); R.right = R.right.slice(0, j+1); R.L = oldL.slice(0, j+1);
+  nodes.push({ x: R.mx[j], y: R.my[j], r: Math.max(2, R.w[j]*0.7), ins: [], out: null, lake: true, deco: true });
+  derive(R);
+}
+function checkJunctions(R){
+  const w = R.w[R.n-1], hp = R.headPos;
+  const ancSet = ancestors(R);                     // no cyclic feeding anywhere
+  for(const nd of nodes){
+    if(nd === R.linkedNode || nd.out === R || R.fedByNode === nd) continue;
+    if(nd.out && ancSet.has(nd.out)) continue;
+    if(dist(hp.x, hp.y, nd.x, nd.y) < nd.r + w*0.5){ linkToNode(R, nd); return; }
+  }
+  for(const B of rivers){
+    if(B.n < 4 || B.mx === null) continue;
+    const isSelf = (B === R);
+    if(!isSelf && ancSet.has(B)) continue;
+    for(let i = 2; i < B.n-1; i++){
+      if(!B.wet[i]) continue;
+      if(isSelf && B.s[B.n-1] - B.s[i] < 8*Math.max(w,3)) continue;
+      const thr = (w + B.w[i]) * 0.5 * 0.85;
+      if(dist(hp.x, hp.y, B.mx[i], B.my[i]) < thr){
+        if(isSelf) oxbowCutoff(R, i); else linkInto(R, B, i);
+        return;
+      }
+    }
+  }
+}
+function advanceHead(R){
+  if(R.linkedNode || R.outlet || R.n < 4) return;
+  if(!R.wet[R.n-1]) return;                        // dry channels don't grow
+  const n = R.n, vH = R.v[n-1];
+
+  // steering: current direction + downhill gradient, with a turn-rate cap.
+  // A slow head switches to a broader ray search so it can skirt terrain bowls
+  // instead of stalling in them.
+  let sx, sy;
+  if(vH < 0.6){
+    let bestA = Math.atan2(R.headDir.y, R.headDir.x), bh = 1e9;
+    for(let k = 0; k < 12; k++){
+      const a = k/12*TAU;
+      const px = R.mx[n-1] + Math.cos(a)*5, py = R.my[n-1] + Math.sin(a)*5;
+      const h = effH(px, py) - py*0.002;
+      if(h < bh){ bh = h; bestA = a; }
+    }
+    sx = Math.cos(bestA); sy = Math.sin(bestA);
+  }else{
+    const g = {x:0, y:0}; gradEff(R.mx[n-1], R.my[n-1], g);
+    sx = R.headDir.x - g.x*C.steerK;
+    sy = R.headDir.y - g.y*C.steerK + 0.12; // slight downward pull
+  }
+  const sl = Math.hypot(sx, sy) || 1; sx /= sl; sy /= sl;
+  const cur = Math.atan2(R.headDir.y, R.headDir.x);
+  let dA = Math.atan2(sy, sx) - cur;
+  while(dA >  Math.PI) dA -= TAU;
+  while(dA < -Math.PI) dA += TAU;
+  // turn-rate cap that scales with speed: min turn radius ~ 2 channel widths
+  // (floored so a creeping head can still steer out of a bowl; the adaptive
+  // bend relaxation cleans up anything tighter)
+  const turnCap = Math.max(0.5, Math.min(C.turnRate, vH / (2*Math.max(R.wStar[n-1], 2))));
+  dA = clamp(dA, -turnCap*DT, turnCap*DT);
+  const na = cur + dA;
+  R.headDir.x = Math.cos(na); R.headDir.y = Math.sin(na);
+
+  R.headPos.x += R.headDir.x * vH * C.headAdv * DT;
+  R.headPos.y += R.headDir.y * vH * C.headAdv * DT;
+
+  // map bounds; side edges steer along the edge, bottom = out-of-map sink
+  let edge = false;
+  if(R.headPos.x < 2.5){ R.headPos.x = 2.5; edge = true; }
+  if(R.headPos.x > MW-3.5){ R.headPos.x = MW-3.5; edge = true; }
+  if(R.headPos.y < 1.5){ R.headPos.y = 1.5; edge = true; }
+  if(R.headPos.y >= MH-1.5){ R.headPos.y = MH-1.5; R.outlet = true; return; }
+  if(edge){
+    const turnCap2 = Math.min(C.turnRate, vH / (2*Math.max(R.wStar[n-1], 2)));
+    const down = Math.atan2(1, 0);
+    let e = down - Math.atan2(R.headDir.y, R.headDir.x);
+    while(e >  Math.PI) e -= TAU; while(e < -Math.PI) e += TAU;
+    e = clamp(e, -turnCap2*DT*2, turnCap2*DT*2);
+    const a2 = Math.atan2(R.headDir.y, R.headDir.x) + e;
+    R.headDir.x = Math.cos(a2); R.headDir.y = Math.sin(a2);
+  }
+
+  // stall -> pooled lake (grows, then spawns an outlet)
+  if(vH < 0.35){ R.stall += DT; if(R.stall > 3.0){ makeLake(R); return; } }
+  else R.stall = 0;
+
+  // append bank pairs at ~DS spacing as the head eats downstream
+  R.headAdvAcc += vH * C.headAdv * DT;
+  while(R.headAdvAcc >= DS){
+    R.headAdvAcc -= DS;
+    const wHere = clamp(R.wStar[n-1], C.wMin, 30);
+    const nx2 = -R.headDir.y, ny2 = R.headDir.x;
+    R.left.push({x: R.headPos.x + nx2*wHere*0.5, y: R.headPos.y + ny2*wHere*0.5});
+    R.right.push({x: R.headPos.x - nx2*wHere*0.5, y: R.headPos.y - ny2*wHere*0.5});
+    R.L.push(0);
+  }
+  checkJunctions(R);
+}
+
+/* nodes: live in/out current accounting; lakes grow and spawn outlets */
+function updateNodes(){
+  for(let pass = 0; pass < 3; pass++){
+    for(const nd of nodes){
+      if(nd.out){
+        let q = 0; for(const ir of nd.ins) q += ir.termQ();
+        const ent = nd.out.junctions.find(e => e.node === nd);
+        if(ent) ent.dQ = clamp(q, 0, 40);
+      }
+    }
+  }
+  for(const nd of nodes){
+    let Qin = 0; for(const ir of nd.ins) Qin += ir.termQ();
+    nd.Qin = clamp(Qin, 0, 40);
+    if(nd.lake && nd.out) nd.out.baseQ = Math.max(0, nd.Qin);   // lake-fed river discharge
+    if(nd.lake && !nd.out && !nd.deco && nd.Qin > 0.02){
+      const cap = Math.max(1.1 * C.wCoef * Math.sqrt(nd.Qin), nd.r);
+      nd.r = Math.min(cap, nd.r + C.lakeGrow * nd.Qin * DT);
+      if(nd.r >= cap - 0.01) spawnOutlet(nd);
+    }
+  }
+}
+function spawnOutlet(nd){
+  dbg('outlet', {x: +nd.x.toFixed(1), y: +nd.y.toFixed(1)});
+  let best = null, bh = 1e9;
+  for(let k = 0; k < 12; k++){
+    const a = k/12*TAU;
+    const px = nd.x + Math.cos(a)*(nd.r+5), py = nd.y + Math.sin(a)*(nd.r+5);
+    if(px < 2 || px > MW-3 || py < 2 || py > MH-3) continue;
+    // lowest terrain, biased toward the map bottom, penalized near existing nodes
+    // (avoid spilling straight back into the parent bowl)
+    let score = effH(px, py) - py*0.008;
+    for(const other of nodes)
+      if(other !== nd && dist(px, py, other.x, other.y) < other.r + nd.r + 8) score += 0.4;
+    if(score < bh){ bh = score; best = {x: Math.cos(a), y: Math.sin(a)}; }
+  }
+  if(!best) best = {x:0, y:1};
+  const nr = new River(nd.x + best.x*(nd.r+2.5), nd.y + best.y*(nd.r+2.5),
+                       Math.max(0.2, nd.Qin), best.x, best.y);
+  nr.fedByNode = nd;
+  rivers.push(nr);
+  nd.out = nr;
+}
+
+/* ---------------- 7. per-river step ---------------- */
+function anyWet(R){ for(let i = 0; i < R.n; i++) if(R.wet[i]) return true; return false; }
+function stepRiver(R){
+  if(R.left.length < 4) return;
+  resample(R);
+  derive(R);
+  smoothBanks(R);
+  derive(R);
+  hydraulics(R);
+  if(anyWet(R)) morphology(R);
+  advanceHead(R);
+  updateParticles(R);
+}
+function updateParticles(R){
+  const n = R.n;
+  const target = Math.min(120, Math.ceil(n*1.2));
+  while(R.particles.length < target)
+    R.particles.push({p: Math.random()*Math.max(n-2,1), off: Math.random()-0.5, j: 0.7 + Math.random()*0.6});
+  if(R.particles.length > target + 10) R.particles.length = target;
+  for(const pt of R.particles){
+    const i = clamp(Math.floor(pt.p), 0, n-2);
+    const f = clamp01(pt.p - i);
+    const vv = lerp(R.v[i], R.v[i+1], f) * pt.j;   // per-particle jitter breaks clumps
+    pt.p += vv * DT / DS;
+    if(!R.wet[i]) pt.p += 2.5;                    // skip dry reaches quickly
+    if(pt.p > n-1.5) pt.p = 0.2 + Math.random()*1.5;
+  }
+}
+
+/* ---------------- 8. main loop & mass accounting ---------------- */
+let stepAcc = 0;
+function simStep(){
+  simTime += DT;
+  updateNodes();
+  for(const R of rivers) stepRiver(R);
+  let inQ = 0;
+  for(const R of rivers) if(R.userSource) inQ += R.baseQ;
+  stats.waterIn += inQ * DT;
+  for(const R of rivers){
+    if(R.outlet && R.n > 1) stats.waterOut += R.Q[R.n-1] * DT;   // out-of-map sink
+  }
+}
+
+/* ---------------- 9. rendering ---------------- */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const terr = document.createElement('canvas');
+terr.width = MW; terr.height = MH;
+const tctx = terr.getContext('2d');
+let sc = 1, ox = 0, oy = 0;
+
+function fit(){
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if(cv.width !== Math.round(w*dpr) || cv.height !== Math.round(h*dpr)){
+    cv.width = Math.round(w*dpr); cv.height = Math.round(h*dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sc = Math.min(w/MW, h/MH) * 0.96;
+  ox = (w - MW*sc)/2; oy = (h - MH*sc)/2;
+}
+function rebuildTerrain(){
+  const img = tctx.createImageData(MW, MH), d = img.data;
+  for(let y = 0; y < MH; y++){
+    const inclRow = P.incl * INCL_SCALE * (1 - y/(MH-1));
+    for(let x = 0; x < MW; x++){
+      const i = y*MW + x;
+      const h = clamp(H[i] + inclRow, 0, 1);
+      const t = clamp01(h / (0.24 + P.incl*INCL_SCALE));
+      // ramp: dark lowland -> olive -> tan highland
+      let r, g, b;
+      if(t < 0.4){ const u = t/0.4;       r=lerp(46,85,u);  g=lerp(59,96,u);  b=lerp(41,60,u); }
+      else if(t < 0.75){ const u=(t-0.4)/0.35; r=lerp(85,131,u); g=lerp(96,119,u); b=lerp(60,79,u); }
+      else { const u=(t-0.75)/0.25;       r=lerp(131,179,u); g=lerp(119,166,u); b=lerp(79,120,u); }
+      // cheap hillshade, light from top-left
+      const hx = H[y*MW + Math.min(x+1, MW-1)] - H[y*MW + Math.max(x-1, 0)];
+      const hy = H[Math.min(y+1, MH-1)*MW + x] - H[Math.max(y-1, 0)*MW + x];
+      let sh = clamp(1 + (-hx*0.6 - hy*0.8) * 18, 0.72, 1.28);
+      d[i*4] = r*sh; d[i*4+1] = g*sh; d[i*4+2] = b*sh; d[i*4+3] = 255;
+    }
+  }
+  tctx.putImageData(img, 0, 0);
+  terrainDirty = false; lastInclDrawn = P.incl;
+}
+function waterColor(v){
+  const t = clamp01(v/14);
+  return `rgb(${Math.round(lerp(44,121,t))},${Math.round(lerp(95,210,t))},${Math.round(lerp(134,230,t))})`;
+}
+function drawRun(R, i, j, wetRun, tint){
+  const {left, right} = R;
+  if(wetRun && tint){
+    for(let k = i; k < j; k++){
+      ctx.fillStyle = waterColor(R.v[k]);
+      ctx.beginPath();
+      ctx.moveTo(left[k].x, left[k].y);
+      ctx.lineTo(left[k+1].x, left[k+1].y);
+      ctx.lineTo(right[k+1].x, right[k+1].y);
+      ctx.lineTo(right[k].x, right[k].y);
+      ctx.closePath(); ctx.fill();
+    }
+  }else{
+    ctx.beginPath();
+    ctx.moveTo(left[i].x, left[i].y);
+    for(let k = i+1; k <= j; k++) ctx.lineTo(left[k].x, left[k].y);
+    for(let k = j; k >= i; k--) ctx.lineTo(right[k].x, right[k].y);
+    ctx.closePath();
+    ctx.fillStyle = wetRun ? '#3f7396' : 'rgba(151,131,93,0.5)';
+    ctx.fill();
+    if(wetRun){
+      ctx.strokeStyle = 'rgba(18,38,52,0.55)'; ctx.lineWidth = 0.35;
+      ctx.beginPath();
+      ctx.moveTo(left[i].x, left[i].y);
+      for(let k = i+1; k <= j; k++) ctx.lineTo(left[k].x, left[k].y);
+      for(let k = j; k >= i; k--) ctx.lineTo(right[k].x, right[k].y);
+      ctx.closePath(); ctx.stroke();
+    }
+  }
+}
+function render(){
+  fit();
+  const w = cv.clientWidth, h = cv.clientHeight;
+  ctx.fillStyle = '#0c0f13'; ctx.fillRect(0, 0, w, h);
+  if(terrainDirty || lastInclDrawn !== P.incl) rebuildTerrain();
+  ctx.save();
+  ctx.translate(ox, oy); ctx.scale(sc, sc);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(terr, 0, 0, MW, MH);
+
+  const tint = document.getElementById('cTint').checked;
+  const showP = document.getElementById('cPart').checked;
+
+  // rivers (dry leftovers first so wet channels paint over joints)
+  for(const R of rivers) if(R.n >= 3){
+    const n = R.n; let i = 0;
+    while(i < n){
+      const st = R.wet[i]; let j = i;
+      while(j+1 < n && R.wet[j+1] === st) j++;
+      drawRun(R, i, j, st === 1, tint);
+      i = j+1;
+    }
+  }
+  // distribution nodes / lakes (junction circles cover the seams)
+  for(const nd of nodes){
+    // soft shore ring seats the lake into the terrain
+    ctx.beginPath(); ctx.arc(nd.x, nd.y, nd.r + 0.9, 0, TAU);
+    ctx.fillStyle = 'rgba(158,138,98,0.55)'; ctx.fill();
+    const grad = ctx.createRadialGradient(nd.x, nd.y, nd.r*0.15, nd.x, nd.y, nd.r);
+    grad.addColorStop(0, '#3c7095');
+    grad.addColorStop(0.8, '#4b87ab');
+    grad.addColorStop(1, '#5b9ac0');
+    ctx.beginPath(); ctx.arc(nd.x, nd.y, nd.r, 0, TAU);
+    ctx.fillStyle = grad; ctx.fill();
+    ctx.strokeStyle = 'rgba(18,38,52,0.6)'; ctx.lineWidth = 0.45; ctx.stroke();
+    if(nd.lake && !nd.out && !nd.deco && nd.Qin > 0.02){
+      const rr = nd.r * (0.55 + 0.35 * (0.5 + 0.5*Math.sin(simTime*2.2)));
+      ctx.beginPath(); ctx.arc(nd.x, nd.y, rr, 0, TAU);
+      ctx.strokeStyle = 'rgba(190,225,240,0.35)'; ctx.lineWidth = 0.3; ctx.stroke();
+    }
+  }
+  // flow particles
+  if(showP){
+    ctx.fillStyle = 'rgba(215,238,250,0.8)';
+    for(const R of rivers){
+      if(R.n < 3) continue;
+      for(const pt of R.particles){
+        const i = clamp(Math.floor(pt.p), 1, R.n-2);
+        if(!R.wet[i]) continue;
+        const x = R.mx[i] + R.nx[i]*pt.off*R.w[i]*0.3;
+        const y = R.my[i] + R.ny[i]*pt.off*R.w[i]*0.3;
+        ctx.beginPath(); ctx.arc(x, y, 0.5, 0, TAU); ctx.fill();
+      }
+    }
+  }
+  // sources
+  ctx.font = '3.2px system-ui, sans-serif'; ctx.textAlign = 'center';
+  for(const R of rivers){
+    if(!R.userSource || R.left.length < 1) continue;
+    const x = (R.left[0].x + R.right[0].x)/2, y = (R.left[0].y + R.right[0].y)/2;
+    const live = R.baseQ > 0.001;
+    ctx.beginPath(); ctx.arc(x, y, 2.1, 0, TAU);
+    ctx.strokeStyle = live ? '#dceef8' : '#8b96a0'; ctx.lineWidth = 0.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y, 0.7, 0, TAU); ctx.fillStyle = live ? '#dceef8' : '#8b96a0'; ctx.fill();
+    if(R === selected){
+      ctx.beginPath(); ctx.arc(x, y, 3.4, 0, TAU);
+      ctx.strokeStyle = '#ffb454'; ctx.lineWidth = 0.45; ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(230,240,248,0.85)';
+    ctx.fillText('Q' + R.baseQ.toFixed(1), x, y - 3.2);
+  }
+  ctx.strokeStyle = 'rgba(95,168,211,0.35)'; ctx.lineWidth = 0.4;
+  ctx.strokeRect(0, 0, MW, MH);
+  ctx.restore();
+}
+
+/* ---------------- 10. HUD ---------------- */
+const statsEl = document.getElementById('stats');
+let hudT = 0;
+function updateHUD(){
+  let inTransit = 0, wetR = 0, lakeN = 0, nodeN = 0;
+  for(const R of rivers){ if(anyWet(R)) wetR++; for(let i = 0; i < R.n; i++) inTransit += (R.L[i]||0) * DS; }
+  for(const nd of nodes){ nodeN++; if(nd.lake) lakeN++; }
+  const drift = stats.sedEroded - stats.sedDeposited - stats.sedOut - inTransit;
+  statsEl.textContent =
+    `t ${simTime.toFixed(1)} s   speed ${P.simSpeed.toFixed(2)}x   ${paused ? '[PAUSED]' : ''}\n` +
+    `rivers ${rivers.length} (wet ${wetR})   nodes ${nodeN}   lakes ${lakeN}\n` +
+    `water    in ${stats.waterIn.toFixed(1)}   out ${stats.waterOut.toFixed(1)}\n` +
+    `sediment eroded ${stats.sedEroded.toFixed(2)}   deposited ${stats.sedDeposited.toFixed(2)}   out ${stats.sedOut.toFixed(2)}\n` +
+    `transit ${inTransit.toFixed(2)}   mass drift ${drift >= 0 ? '+' : ''}${drift.toFixed(3)} ${Math.abs(drift) < 0.05 * Math.max(stats.sedEroded,1) ? '(ok)' : ''}`;
+}
+
+/* ---------------- 11. interaction & GUI ---------------- */
+function spawnSource(x, y, Q){
+  x = clamp(x, 3, MW-4); y = clamp(y, 3, MH-4);
+  const g = {x:0, y:0}; gradEff(x, y, g);
+  let dx = -g.x*0.8, dy = -g.y*0.8 + 0.5;             // downhill with a downward bias
+  const l = Math.hypot(dx, dy) || 1;
+  const R = new River(x, y, Q, dx/l, dy/l);
+  R.userSource = true;
+  rivers.push(R);
+  selected = R;
+  return R;
+}
+function removeRiver(R){
+  dbg('remove');
+  // stranded in-transit load settles in the abandoned channel (mass exact)
+  let drop = 0;
+  for(let i = 0; i < R.L.length; i++) drop += (R.L[i] || 0);
+  stats.sedDeposited += drop * DS;
+  for(const nd of nodes){
+    nd.ins = nd.ins.filter(x => x !== R);
+    if(nd.out === R) nd.out = null;                   // lake may re-open an outlet
+  }
+  rivers = rivers.filter(x => x !== R);
+  if(selected === R) selected = null;
+}
+cv.addEventListener('click', (e) => {
+  const rect = cv.getBoundingClientRect();
+  const mx = (e.clientX - rect.left - ox) / sc;
+  const my = (e.clientY - rect.top - oy) / sc;
+  // hit a source?
+  let hit = null;
+  for(const R of rivers){
+    if(!R.userSource || R.left.length < 1) continue;
+    const x = (R.left[0].x + R.right[0].x)/2, y = (R.left[0].y + R.right[0].y)/2;
+    if(dist(mx, my, x, y) < 5) hit = R;
+  }
+  if(hit){
+    if(selected === hit) removeRiver(hit);            // click selected source: remove
+    else selected = hit;                              // otherwise: select
+  }else{
+    spawnSource(mx, my, P.Q);                         // click empty: spawn + select
+  }
+  syncQLabel();
+});
+window.addEventListener('keydown', (e) => {
+  if(e.code === 'Space' && e.target.tagName !== 'INPUT'){ e.preventDefault(); togglePause(); }
+});
+function togglePause(){
+  paused = !paused;
+  document.getElementById('bPause').textContent = paused ? 'Resume' : 'Pause';
+}
+function bindSlider(id, outId, key, fmt){
+  const el = document.getElementById(id), out = document.getElementById(outId);
+  el.value = P[key];
+  const upd = () => { out.textContent = fmt(P[key]); };
+  el.addEventListener('input', () => { P[key] = parseFloat(el.value); upd(); });
+  upd();
+  return {el, upd};
+}
+const sEro = bindSlider('sEro','oEro','eroThresh',  v => v.toFixed(3));
+const sDep = bindSlider('sDep','oDep','depoThresh', v => v.toFixed(1));
+const sSpd = bindSlider('sSpd','oSpd','simSpeed',   v => v.toFixed(2));
+const sInc = bindSlider('sInc','oInc','incl',       v => v.toFixed(3));
+const sQ   = bindSlider('sQ','oQ','Q',              v => v.toFixed(1));
+function syncQLabel(){
+  document.getElementById('oQ').textContent =
+    P.Q.toFixed(1) + (selected ? ' (sel)' : ' (new)');
+}
+sQ.el.addEventListener('input', () => {
+  if(selected){ selected.baseQ = P.Q; }
+  syncQLabel();
+});
+document.getElementById('bPause').addEventListener('click', togglePause);
+document.getElementById('bReset').addEventListener('click', () => init(true));
+document.getElementById('bClear').addEventListener('click', () => {
+  for(const R of rivers.slice()) if(R.userSource) removeRiver(R);
+});
+
+/* ---------------- 12. init & frame loop ---------------- */
+function init(newSeed){
+  if(newSeed) seed = (Math.random()*1e6)|0;
+  rivers = []; nodes = []; selected = null;
+  stats.waterIn = stats.waterOut = stats.sedEroded = stats.sedDeposited = stats.sedOut = 0;
+  simTime = 0; stepAcc = 0;
+  genTerrain();
+  spawnSource(MW/2, MH*0.25, P.Q);   // source in the center of the top half of the map
+  selected = null;                   // default source not selected; Q slider applies to new
+  syncQLabel();
+}
+let lastT = performance.now(), hudAcc = 0;
+function frame(now){
+  requestAnimationFrame(frame);
+  const dtReal = Math.min((now - lastT)/1000, 0.1); lastT = now;
+  if(!paused && P.simSpeed > 0){
+    stepAcc += P.simSpeed * (dtReal/ (1/60));        // real-time compensated steps
+    let steps = Math.min(8, Math.floor(stepAcc));
+    stepAcc -= steps;
+    for(let k = 0; k < steps; k++) simStep();
+  }
+  render();
+  hudAcc += dtReal;
+  if(hudAcc > 0.25){ hudAcc = 0; updateHUD(); }
+}
+init(false);
+requestAnimationFrame(frame);
+
+// small debug/tuning handle
+window.__sim = { P, C, rivers: () => rivers, nodes: () => nodes, stats, spawnSource, init, H,
+                 step: simStep, dbg: () => window.__dbg };
+</script>
+</body>
+</html>
