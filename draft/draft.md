@@ -52,6 +52,8 @@ make source loop with out of map sink to keep mass.
 
 ## implementation sketch
 
+- both models share code when possible
+
 ### heightmap
 
 - heightmap 128×256, typed array (Float32Array), values 0...1
@@ -68,11 +70,10 @@ render scale to screen, keep aspect
 - simulation speed
 - click to spawn/remove water source. slider near it to set Q
 - map inclination slope angle (in version C1 it regenerate map), with global map inclination is live change
-
+- generation noise hightmap amplitude
+- debug, view modes speed/dissolved material/ other useful
   (plan extends with: Q, slope S, roughness n, capacity exponent k, migration rate,
-  elastic limit, debug views, reset)
-
-- both models share code when possible
+  elastic limit, , reset)
 
 
 =======================
