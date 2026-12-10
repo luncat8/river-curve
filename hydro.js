@@ -17,6 +17,9 @@ const hydro = {
 		sourceFeed: 'loop',
 		morphScale: 3,
 	},
+	// The graph owns source/sink sediment routing while active; the standalone
+	// boundary feed inside advectLoad would double-count its loop.
+	ownsFeed: false,
 	updateHydraulics,
 	beginStep,
 	rebalanceLoad,
@@ -51,7 +54,25 @@ function rebalanceLoad(values, count, target) {
 		sum = next;
 	}
 	const correction = (target - sum) / count;
-	for (let i = 0; i < count; i++) values[i] += correction;
+	let clamped = 0;
+	for (let i = 0; i < count; i++) {
+		// Resample interpolation undershoots below zero; a negative station would
+		// emit a negative outflow and silently kill the sediment loop.
+		const value = values[i] + correction;
+		if (value < 0) {
+			clamped -= value;
+			values[i] = 0;
+		} else {
+			values[i] = value;
+		}
+	}
+	if (clamped <= 0) return;
+	// Zeroing instead of going negative creates mass; rescale the survivors so
+	// the total still lands exactly on target.
+	let kept = 0;
+	for (let i = 0; i < count; i++) kept += values[i];
+	const scale = kept > 0 ? Math.max(0, target) / kept : 0;
+	for (let i = 0; i < count; i++) values[i] *= scale;
 }
 
 function equilibriumWidth(discharge, slope) {
@@ -157,26 +178,33 @@ function transportCapacity(velocity) {
 
 function advectLoad(state, dt) {
 	const n = state.n;
-	const last = n - 1;
 	const before = sumLoad(state.load, n);
+	// A station's departure is what its downstream neighbour receives, so a speed
+	// change between stations can no longer create or lose sediment.
+	let depart = 0;
 	for (let i = 0; i < n; i++) {
 		const cfl = Math.min(0.8, Math.max(0, state.v[i] * dt / spline.DS));
-		const upstream = i === 0 ? 0 : state.load[i - 1];
-		state.loadNext[i] = state.load[i] * (1 - cfl) + upstream * cfl;
+		state.loadNext[i] = state.load[i] * (1 - cfl) + depart;
+		depart = state.load[i] * cfl;
 	}
-	const sinkCfl = Math.min(0.8, Math.max(0, state.v[last] * dt / spline.DS));
-	const out = state.load[last] * sinkCfl;
+	const out = depart;
 	let incoming = 0;
-	if (hydro.params.sourceFeed === 'loop') incoming = out;
-	else if (hydro.params.sourceFeed === 'graded') {
-		const sourceCfl = Math.min(0.8, Math.max(0, state.v[0] * dt / spline.DS));
-		incoming = hydro.equilibriumLoad(state.Q) * sourceCfl;
+	if (!hydro.ownsFeed) {
+		if (hydro.params.sourceFeed === 'loop') incoming = out;
+		else if (hydro.params.sourceFeed === 'graded') {
+			const sourceCfl = Math.min(0.8, Math.max(0, state.v[0] * dt / spline.DS));
+			incoming = hydro.equilibriumLoad(state.Q) * sourceCfl;
+		}
 	}
-	state.loadNext[0] += incoming;
+	// Sediment an owning graph hands over this step; injected at the head inside
+	// the advection rebalance, exactly where a standalone loop feed lands it.
+	const external = state.externalInflow > 0 ? state.externalInflow : 0;
+	state.externalInflow = 0;
+	state.loadNext[0] += incoming + external;
 	for (let i = 0; i < n; i++) state.load[i] = state.loadNext[i];
 	state.loadOut = out;
-	state.loadIn = incoming;
-	rebalanceLoad(state.load, n, before - out + incoming);
+	state.loadIn = incoming + external;
+	rebalanceLoad(state.load, n, before - out + incoming + external);
 }
 
 function sumLoad(values, count) {

@@ -48,11 +48,11 @@ function setGraphMode(on) {
 	sim.graphMode = on === undefined ? !sim.graphMode : !!on;
 	if (sim.graphMode) {
 		graph.initReach(sim.engine);
-		hydro.params.sourceFeed = 'loop';
 		sim.channel = graph.reaches[0].channel;
 		render.overlayGraph = true;
 	} else {
 		render.overlayGraph = false;
+		hydro.ownsFeed = false;
 		const mode = sim.engine;
 		sim.channel = mode === 'banks' ? channelBanks : channelCenter;
 	}

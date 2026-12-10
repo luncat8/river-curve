@@ -28,6 +28,14 @@
 - **Float32 waterline rounding:** `Math.fround(0.45)` is below `0.45`, so a fill that mathematically reaches `hWater` can still satisfy `h < hWater` and render as water. Store the next float at or above the waterline (or compare with a tolerance), while accounting mass from the stored cell delta.
 - **Self-intersection cutoff in lake-node graph:** when a reach pinches its own neck and merges at a single `lake` node `P`, the detached loop connects `P -> P` (`Delta H = 0`, slope `S_loop = 0`, conductance `G_loop = 0`). Retire `G == 0` / `Q < Q_min` edges immediately so topological sort remains a strict DAG with no zero-drop self-edges.
 
+## Graph Sediment Loop (0.4.0)
+
+- **Receiver-CFL upwind transfer is not conservative:** `loadNext[i] = load[i]*(1-cfl_i) + load[i-1]*cfl_i` makes the receiver's rate govern what the sender already removed at its own rate; wherever velocity varies between stations the step creates or loses sediment. The departure amount (`load[i-1]*cfl_{i-1}`) must be computed once at the sender and handed to the neighbour — then `Σ loadNext = before − out` telescopes exactly.
+- **Clamping negative load without rescaling creates mass:** `rebalanceLoad` corrections go uniformly negative whenever resample output overshoots the target; zeroing the stations that would go below 0 keeps the rest above target by exactly the clamped amount. Zero the negatives, then scale the survivors so the total still lands on target.
+- **A "reset to 0" feed line kills the closed loop:** `loopSediment` stages the sink reservoir into `node.loadIn` at the end of step N; any `feedSources`-style wipe at the start of step N+1 erases it before `solveFlow` ever distributes it. Feed code may only add; `solveFlow` already clears node load after distributing.
+- **A mid-map sink hijacks the network:** conductance ∝ 1/length, so a short interior branch to a test/target sink wins the split from a long map-edge outlet, and starved-branch retirement then drops the map-edge reach entirely. Per plan §2 the pioneer march stops at the first existing reach (join via lake node) or the map boundary — never an interior sink.
+- **One `sourceFeed` flag, two loop implementations:** the standalone engine recirculates inside `advectLoad` while the graph recirculates map-wide; both reading the same flag double-counts the outflow. While the graph is active set `hydro.ownsFeed` and let the graph own routing; release it on toggle-back.
+
 ## Engine B Morphology (0.4.0 pre-work)
 
 - **A Taubin pass with a negative beta is an unsharp mask, not a smoother.** Engine B's "spine smoothing" ran `x + a*(lap) - b*(lap*lap)` with `b=0.34` for two passes. Net DC gain ~1, but the high-frequency gain exceeded 1, so the pinned terminal station (and any clamped overflow) rang out as off-curve spikes up to 120 px. Use a plain low-pass (`x + a*(prev+next-2x)`, one pass) for scaffold geometry.

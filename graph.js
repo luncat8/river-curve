@@ -115,7 +115,9 @@
 		node.active = true;
 		node.kind = kind;
 		node.x = clampX(x);
-		node.y = clampY(y);
+		// Edge sinks live on the boundary row so the reach spans the full map like
+		// the standalone runner — one cell short flips the meander phase.
+		node.y = kind === 'sink' ? Math.max(1, Math.min(terrain.H - 1, y)) : clampY(y);
 		node.r = 2.5;
 		node.qSrc = qSrc;
 		node.qTotal = 0;
@@ -282,11 +284,11 @@
 	function initReach(engine) {
 		graph.engine = engine || graph.engine;
 		resetGraph();
-		hydro.params.sourceFeed = 'clear';
+		hydro.ownsFeed = true;
 		const source = addNode('source', 64, 24, 1.0);
 		source.r = 2.5;
 		stampLake(source);
-		const sink = addNode('sink', 64, terrain.H - 2, 0);
+		const sink = addNode('sink', 64, terrain.H - 1, 0);
 		sink.r = 2.5;
 		stampLake(sink);
 		const reach = addReach(source, sink);
@@ -403,19 +405,22 @@
 		source.r = 2.5;
 		stampLake(source);
 		const tx = targetX === undefined ? x : targetX;
-		const ty = targetY === undefined ? terrain.H - 2 : targetY;
-		const sink = sinkAt(clampX(tx), clampY(ty));
-		if (!sink) {
+		const ty = targetY === undefined ? terrain.H - 1 : targetY;
+		const ex = clampX(tx);
+		const ey = Math.max(1, Math.min(terrain.H - 1, ty));
+		const joined = findPathHit(source.x, source.y, ex, ey, qSrc, source);
+		const end = joined || sinkAt(ex, ey);
+		if (!end) {
 			dropNode(source);
 			return null;
 		}
-		const reach = addReach(source, sink);
+		const reach = addReach(source, end);
 		if (!reach) {
 			dropNode(source);
 			return null;
 		}
 		reach.pioneer = true;
-		reach.channel.initReach(source.x, source.y, sink.x, sink.y, Math.max(0.05, qSrc), 0.15);
+		reach.channel.initReach(source.x, source.y, end.x, end.y, Math.max(0.05, qSrc), 0.15);
 		reach.Q = Math.max(0.05, qSrc);
 		// Carving the pioneer reach moved bed material into the channel; re-baseline so
 		// the drift metric measures the simulation, not the initial excavation.
@@ -423,16 +428,74 @@
 		return source;
 	}
 
+	// Plan 2: the pioneer march ends at the first existing reach — joined through a
+	// lake node — before it ever considers an interior sink.
+	function findPathHit(sx, sy, ex, ey, qSrc, source) {
+		const wPath = hydro.equilibriumWidth(Math.max(0.05, qSrc));
+		const dx = ex - sx;
+		const dy = ey - sy;
+		const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / spline.DS));
+		for (let s = 0; s < steps; s++) {
+			const t0 = s / steps;
+			const t1 = (s + 1) / steps;
+			const ax = sx + dx * t0;
+			const ay = sy + dy * t0;
+			const bx = sx + dx * t1;
+			const by = sy + dy * t1;
+			for (let r = 0; r < graph.reaches.length; r++) {
+				const reach = graph.reaches[r];
+				if (!reach.active) continue;
+				const limit = 0.45 * (wPath + reachWidth(reach));
+				const view = reach.channel.view;
+				const n = channelN(reach);
+				for (let j = 0; j + 1 < n; j++) {
+					const d = segSegDistance(ax, ay, bx, by,
+						view.x[j], view.y[j], view.x[j + 1], view.y[j + 1]);
+					if (d > limit) continue;
+					const node = joinAt(reach, j,
+						0.5 * (0.5 * (ax + bx) + 0.5 * (view.x[j] + view.x[j + 1])),
+						0.5 * (0.5 * (ay + by) + 0.5 * (view.y[j] + view.y[j + 1])),
+						source);
+					if (node) return node;
+				}
+			}
+		}
+		return null;
+	}
+
+	// Reuse whatever node already sits at the contact, else insert a lake and split
+	// the crossed reach through it.
+	function joinAt(reach, seg, px, py, source) {
+		const a = nodePool[reach.nodeIn];
+		const b = nodePool[reach.nodeOut];
+		if (withinNode(a, px, py)) return a;
+		if (withinNode(b, px, py)) return b;
+		const w = reachWidth(reach);
+		const reused = findNode(px, py, NODE_REUSE_FACTOR * Math.max(2.5, 0.65 * w));
+		if (reused && reused !== source) return reused;
+		const lake = addNode('lake', px, py, 0);
+		if (!lake) return null;
+		lake.r = Math.max(2.5, 0.65 * w);
+		stampLake(lake);
+		if (!splitReach(reach, seg + 1, lake)) {
+			dropNode(lake);
+			return null;
+		}
+		return lake;
+	}
+
 	// --------------------------------------------------------------- flow
 
+	// Feed only adds: the previous step's loopSediment reservoir sits in node.loadIn
+	// until solveFlow distributes and clears it, so never zero it here.
 	function feedSources() {
+		if (hydro.params.sourceFeed !== 'graded') return;
 		const totalSrc = sumSourceQ();
 		for (let i = 0; i < graph.nodes.length; i++) {
 			const node = graph.nodes[i];
 			if (node.kind !== 'source') continue;
 			const share = totalSrc > 1e-9 ? node.qSrc / totalSrc : 0;
-			if (hydro.params.sourceFeed === 'graded') node.loadIn = hydro.equilibriumLoad(node.qSrc) * share;
-			else node.loadIn = 0;
+			node.loadIn += hydro.equilibriumLoad(node.qSrc) * share;
 		}
 	}
 
@@ -524,13 +587,10 @@
 		feedSources();
 		solveFlow();
 		stepReaches(dt);
-		collectSinkOutflow();
-		loopSediment(sinkOutStep);
+		collectOutflow();
 		if (graph.stepCount % CONTACT_INTERVAL === 0) sweepContacts();
 		enforceFlow();
 	}
-
-	let sinkOutStep = 0;
 
 	function isSinkTerminated(reach) {
 		const to = nodePool[reach.nodeOut];
@@ -539,35 +599,42 @@
 
 	function stepReaches(dt) {
 		const reaches = graph.reaches;
-		sinkOutStep = 0;
 		for (let i = 0; i < reaches.length; i++) {
 			const reach = reaches[i];
 			if (!reach.active) continue;
 			reach.channel.Q = Math.max(0.05, reach.Q);
-			const loadArray = reach.channel.view.load;
-			if (reach.loadIn > 0 && loadArray) loadArray[0] += reach.loadIn;
+			if (reach.loadIn > 0) {
+				const state = reach.channel.spineState || reach.channel;
+				state.externalInflow = (state.externalInflow || 0) + reach.loadIn;
+			}
 			reach.loadIn = 0;
 			reach.channel.stepReach(dt);
 			reach.engineOut = reach.channel.loadOut || 0;
-			if (isSinkTerminated(reach)) sinkOutStep += reach.engineOut;
 		}
 	}
 
-	function collectSinkOutflow() {
+	// Every engine's boundary outflow leaves its channel in the same step: sink
+	// outflow goes through the closed loop back to the sources, the rest waits on
+	// its out node for the next solveFlow pass.
+	function collectOutflow() {
 		let q = 0;
-		let load = 0;
+		let sinkLoad = 0;
 		for (let i = 0; i < graph.reaches.length; i++) {
 			const reach = graph.reaches[i];
 			if (!reach.active) continue;
-			const to = nodePool[reach.nodeOut];
-			if (!to || to.kind !== 'sink') continue;
-			q += reach.Q;
-			load += reach.engineOut;
+			const out = reach.engineOut;
 			reach.engineOut = 0;
+			if (isSinkTerminated(reach)) {
+				q += reach.Q;
+				sinkLoad += out;
+				continue;
+			}
+			reach.loadOut = out;
 		}
 		graph.lastSinkQ = q;
-		graph.lastSinkLoad = load;
-		graph.reservoirLoad = load;
+		graph.lastSinkLoad = sinkLoad;
+		graph.reservoirLoad = sinkLoad;
+		loopSediment(sinkLoad);
 	}
 
 	function enforceFlow() {
@@ -871,6 +938,7 @@
 	function fromState(state) {
 		if (!state) return graph;
 		graph.engine = state.engine || graph.engine;
+		hydro.ownsFeed = true;
 		refreshPotentials();
 		return graph;
 	}
@@ -882,6 +950,9 @@
 			if (!reach.active) continue;
 			sum += reach.channel.totalLoad() + reach.loadOut;
 		}
+		// Staged node reservoir counts as in-transit sediment; findings-pitfalls.md
+		// (closed-loop accounting) requires it in the mass total.
+		for (let i = 0; i < graph.nodes.length; i++) sum += graph.nodes[i].loadIn;
 		return sum;
 	}
 
