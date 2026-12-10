@@ -43,6 +43,9 @@
 		oxbowCount: 0,
 		initReach,
 		spawnSource,
+		removeSource,
+		setEngine,
+		refreshPotentials,
 		step,
 		solveFlow,
 		exportState,
@@ -367,6 +370,28 @@
 		view.sourceY = view.y[0];
 		view.sinkX = view.x[n - 1];
 		view.sinkY = view.y[n - 1];
+		return true;
+	}
+
+	function setEngine(engine) {
+		if (engine !== 'centerline' && engine !== 'banks') return false;
+		if (engine === graph.engine) return true;
+		for (let i = 0; i < graph.reaches.length; i++) {
+			const reach = graph.reaches[i];
+			if (!reach.active) continue;
+			const state = reach.channel.exportState();
+			reach.channel = engine === 'banks' ? createBankChannel() : createCenterChannel();
+			reach.channel.fromState(state);
+		}
+		graph.engine = engine;
+		return true;
+	}
+
+	function removeSource(node) {
+		if (!node || !node.active || node.kind !== 'source') return false;
+		node.qSrc = 0;
+		node.kind = 'lake';
+		node.pot = potential(node.x, node.y);
 		return true;
 	}
 
@@ -924,7 +949,6 @@
 	function refreshPotentials() {
 		for (let i = 0; i < graph.nodes.length; i++) {
 			const node = graph.nodes[i];
-			if (node.kind === 'sink') continue;
 			node.pot = potential(node.x, node.y);
 		}
 	}

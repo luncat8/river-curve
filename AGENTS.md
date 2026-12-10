@@ -51,14 +51,14 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	terrain.js — owns 128x256 heightmap, noise, slope hook, fractional cut/fill, mass sum.
+	terrain.js — owns 128x256 heightmap, deterministic noise amplitude, slope hook, fractional cut/fill, mass sum.
 	spline.js — owns Catmull-Rom resampling, Frenet normals/kappa, causal kappaLag, 128x256 spatial hash.
 	hydro.js — owns continuity, Manning init, kappa-saturation, tight-angle modes, capacity/threshold bank solver.
 	channel-center.js — owns Engine A (centerline + per-point segments) behind Channel contract.
 	channel-banks.js — owns Engine B (independent L/R bank splines + correspondence spine) behind Channel contract.
-	graph.js — owns unified lake-node river DAG (sources, sinks, universal intersections, conductance split, oxbows).
-	render.js — owns 1:2 aspect canvas fit, Uint32Array terrain/water blitting, vector/debug overlays.
-	gui.js — owns sidebar controls, mode switches, click-to-spawn source + floating Q slider.
+	graph.js — owns unified lake-node river DAG (sources, sinks, join-on-hit, conductance split, oxbows, engine conversion).
+	render.js — owns stage-fitted 1:2 canvas, viewport/map transforms, terrain pixels, vector/diagnostic overlays.
+	gui.js — owns sidebar controls, mode switches, click-to-spawn source + floating Q slider, source retirement.
 	main.js — owns $, root sim namespace, fixed-dt loop, and boot/wiring only.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason

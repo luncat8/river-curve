@@ -35,6 +35,7 @@ function frame(now) {
 		steps++;
 	}
 	sim.render.draw();
+	gui.update();
 	requestAnimationFrame(frame);
 }
 
@@ -62,6 +63,12 @@ function setGraphMode(on) {
 function setEngine(mode) {
 	if (mode !== 'centerline' && mode !== 'banks') return sim.channel;
 	if (mode === sim.engine && sim.channel) return sim.channel;
+	if (sim.graphMode) {
+		graph.setEngine(mode);
+		sim.engine = mode;
+		sim.channel = graph.reaches.length ? graph.reaches[0].channel : null;
+		return sim.channel;
+	}
 	const next = mode === 'banks' ? channelBanks : channelCenter;
 	if (sim.channel) {
 		const state = sim.channel.exportState();
@@ -75,10 +82,9 @@ function setEngine(mode) {
 }
 
 function onKey(event) {
+	if (event.target && /INPUT|SELECT|BUTTON/.test(event.target.tagName)) return;
 	if (event.key === 'e' || event.key === 'E') {
-		const wasGraph = sim.graphMode;
 		setEngine(sim.engine === 'centerline' ? 'banks' : 'centerline');
-		if (wasGraph) setGraphMode(true);
 	}
 	if (event.key === 'b' || event.key === 'B') sim.debugBanks = !sim.debugBanks;
 	if (event.key === 'g' || event.key === 'G') setGraphMode();
@@ -93,8 +99,9 @@ function boot() {
 	sim.setEngine = setEngine;
 	sim.setGraphMode = setGraphMode;
 	terrain.reset(42);
-	channelCenter.initReach(64, 24, 64, 255, 1, 0.15);
 	render.init($('canv'));
+	setGraphMode(true);
+	gui.init();
 	if (typeof window !== 'undefined') {
 		window.sim = sim;
 		window.addEventListener('keydown', onKey);

@@ -6,27 +6,121 @@
 <meta name="color-scheme" content="dark">
 <title>River Curve</title>
 <style>
-	html, body {
+	:root {
+		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+		color: #e5e8dc;
+		background: #101510;
+		font-synthesis: none;
+		font-optical-sizing: auto;
+	}
+
+	* { box-sizing: border-box; }
+	html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+	body { display: grid; grid-template-columns: minmax(250px, 290px) 1fr; }
+	aside {
+		z-index: 2;
+		display: flex;
+		flex-direction: column;
+		gap: 18px;
+		padding: 22px 18px;
+		overflow-y: auto;
+		background: #171d18;
+		border-right: 1px solid #303a30;
+		box-shadow: 8px 0 28px #0004;
+	}
+	header { display: grid; gap: 5px; }
+	h1 { margin: 0; font-size: 20px; letter-spacing: -.04em; }
+	header p, .hint, .muted { margin: 0; color: #98a394; font-size: 12px; line-height: 1.45; }
+	fieldset { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+	legend { margin-bottom: 3px; color: #c0c8bc; font-size: 11px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+	.control { display: grid; gap: 6px; }
+	.control label, .control-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; }
+	output { color: #a5d6a0; font-variant-numeric: tabular-nums; }
+	select, input[type="number"], button {
 		width: 100%;
-		height: 100%;
-		margin: 0;
-		overflow: hidden;
-		background: #101510;
+		min-height: 36px;
+		padding: 7px 10px;
+		border: 1px solid #3b473b;
+		border-radius: 7px;
+		color: #edf1e8;
+		background: #202820;
+		font: inherit;
+		font-size: 12px;
 	}
-
-	body {
-		display: grid;
-		place-items: center;
+	select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid #9bd18f; outline-offset: 2px; }
+	input[type="range"] { width: 100%; accent-color: #9bd18f; }
+	button { cursor: pointer; font-weight: 650; }
+	button:hover { background: #2a362b; }
+	.primary { border-color: #668961; color: #e7f3e1; background: #344632; }
+	.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+	.seed-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+	.seed-row button { width: auto; white-space: nowrap; }
+	.stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #101510; }
+	canvas { display: block; width: 100%; height: 100%; touch-action: manipulation; cursor: crosshair; }
+	#ui-src-pop {
+		position: fixed;
+		z-index: 4;
+		width: 190px;
+		padding: 12px;
+		border: 1px solid #576650;
+		border-radius: 10px;
+		background: #1b241dea;
+		box-shadow: 0 10px 30px #0008;
+		backdrop-filter: blur(10px);
 	}
-
-	canvas {
-		display: block;
-		background: #101510;
+	#ui-src-pop[hidden] { display: none; }
+	.pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; font-size: 12px; font-weight: 700; }
+	.pop-head output { font-size: 12px; }
+	#ui-src-remove { margin-top: 8px; color: #e4ad9e; }
+	#ui-status { min-height: 30px; color: #a5b19f; font-size: 11px; line-height: 1.4; }
+	@media (max-width: 680px) {
+		body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+		.stage { grid-row: 1; }
+		aside { grid-row: 2; max-height: 43vh; padding: 14px; gap: 12px; border-top: 1px solid #303a30; border-right: 0; }
+		aside header { display: none; }
+		fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+		fieldset legend { grid-column: 1 / -1; }
+		#ui-status { display: none; }
 	}
 </style>
 </head>
 <body>
-<canvas id="canv" aria-label="River curve terrain simulation">River Curve requires canvas support.</canvas>
+<aside aria-label="Simulation controls">
+	<header>
+		<h1>River Curve</h1>
+		<p>Shape a watershed. Click the map to add a source; click a source to tune or retire it.</p>
+	</header>
+	<fieldset>
+		<legend>Simulation</legend>
+		<div class="control"><label for="ui-engine">Channel model</label><select id="ui-engine"><option value="centerline">Centerline segments</option><option value="banks">Two bank curves</option></select></div>
+		<div class="control"><label for="ui-feed">Sediment boundary</label><select id="ui-feed"><option value="loop">Closed sediment loop</option><option value="graded">Graded equilibrium</option><option value="clear">Clear water</option></select></div>
+		<div class="control"><label for="ui-tight">Tight-bend response</label><select id="ui-tight"><option value="dampCut">Damp and cut</option><option value="elastic">Elastic banks</option><option value="sinLaw">Sine law</option></select></div>
+		<div class="control"><label for="ui-view">Map view</label><select id="ui-view"><option value="natural">Natural terrain</option><option value="elevation">Elevation</option><option value="speed">Water speed</option><option value="sediment">Suspended sediment</option><option value="depth">Water depth</option><option value="curvature">Channel curvature</option></select></div>
+		<div class="control"><label for="ui-speed">Simulation speed <output id="ui-speed-out">1.0×</output></label><input id="ui-speed" type="range" min="0" max="8" step="0.1" value="1"></div>
+	</fieldset>
+	<fieldset>
+		<legend>Terrain generation</legend>
+		<div class="control"><label for="ui-slope">Map inclination <output id="ui-slope-out">0.020</output></label><input id="ui-slope" type="range" min="0.002" max="0.10" step="0.001" value="0.020"></div>
+		<div class="control"><label for="ui-noise">Heightmap noise amplitude <output id="ui-noise-out">1.00×</output></label><input id="ui-noise" type="range" min="0" max="3" step="0.05" value="1"></div>
+		<p class="hint">Noise amplitude is applied when generating a new map.</p>
+		<div class="control"><label for="ui-seed">Random seed</label><div class="seed-row"><input id="ui-seed" type="number" min="0" max="4294967295" step="1" value="42"><button class="primary" id="ui-reset" type="button">Generate map</button></div></div>
+	</fieldset>
+	<fieldset>
+		<legend>Hydraulics</legend>
+		<div class="control"><label for="ui-erode">Erosion onset <output id="ui-erode-out">0.75</output></label><input id="ui-erode" type="range" min="0.2" max="2" step="0.01" value="0.75"></div>
+		<div class="control"><label for="ui-deposit">Deposition onset <output id="ui-deposit-out">0.55</output></label><input id="ui-deposit" type="range" min="0.1" max="1.8" step="0.01" value="0.55"></div>
+	</fieldset>
+	<p class="hint">Click an empty point to create a spring. New channels stop at their first river contact and merge at a shared lake node. Right-click a spring to retire it.</p>
+	<div id="ui-status" aria-live="polite">Starting watershed…</div>
+</aside>
+<main class="stage" id="ui-stage">
+	<canvas id="canv" aria-label="River curve terrain simulation">River Curve requires canvas support.</canvas>
+	<div id="ui-src-pop" hidden>
+		<div class="pop-head"><span>Spring discharge Q</span><output id="ui-src-q">1.0</output></div>
+		<input id="ui-src-slider" type="range" min="0.1" max="5" step="0.1" value="1" aria-label="Spring discharge">
+		<button id="ui-src-remove" type="button">Retire this spring</button>
+	</div>
+</main>
 <script src="terrain.js"></script>
 <script src="spline.js"></script>
 <script src="hydro.js"></script>
@@ -34,6 +128,7 @@
 <script src="channel-banks.js"></script>
 <script src="graph.js"></script>
 <script src="render.js"></script>
+<script src="gui.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

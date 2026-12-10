@@ -1,71 +1,57 @@
-# Plan gui.1 — Interactive GUI, Clickable Water Sources & Debug Overlays
+# Plan gui.1 — Watershed Controls, Click-to-Spawn & Diagnostic Views
 
 ## Goal
 
-Build the interactive control panel, live mode switches (`Engine`, `Source Feed`, `Tight-Angle Rule`, `Debug View`), canvas click-to-spawn/remove water sources with an anchored `Q` popup slider near the active source, and zero-alloc vector/pixel debug overlays.
+Provide a compact browser control panel for the graph-based watershed simulation. Users can switch channel engines, sediment boundary behavior, tight-bend response, and diagnostic views; tune terrain-generation parameters; and add, inspect, or retire water sources directly on the map. New source channels use the graph's join-on-hit pioneer routing and stop at the first existing reach or the downstream map edge.
 
-## File Ownership
+## Ownership and Files
 
-- `gui.js` — owns sidebar controls, source-popup DOM (`Q` slider + remove action), canvas pointer mapping (`screen -> 128×256 map coords`), and event-driven parameter mutation. Never read DOM inside `step` or `render`.
-- `render.js` — add `debugMode` rendering (`'normal'` | `'speed'` | `'sediment'` | `'curvature'`) and source/selection indicators.
-- `index.html` — add clean semantic control container and embedded `<style>` (no external CSS/fonts, check every element `id` for zero global-name collisions).
+- `gui.js` owns sidebar handlers, source selection and the floating discharge widget, canvas pointer actions, and the throttled simulation status line.
+- `render.js` owns the stage-fitted 128×256 terrain canvas, viewport-to-map transforms, terrain/elevation pixels, and flow diagnostic overlays.
+- `terrain.js` owns deterministic heightmap generation, its noise-amplitude multiplier, virtual map inclination, and terrain mass.
+- `graph.js` owns graph source creation/retirement, join-on-hit, grade-potential refresh, and in-place channel-engine conversion for active reaches.
+- `main.js` owns only boot, simulation timing, and control wiring. `index.html` owns semantic UI markup and embedded styles.
 
-## UI Controls & Behavior (`gui.js`)
+## Controls
 
-All controls write directly into `sim`, `terrain`, `hydro.params`, and `render` on `input`/`change`.
+### Simulation
 
-### 1. Mode Selectors
+- **Channel model:** `Centerline segments` or `Two bank curves`. Convert every active graph reach in place; preserve source/lake/sink nodes, terrain, and discharge state.
+- **Sediment boundary:** `Closed sediment loop` (`loop`), `Graded equilibrium` (`graded`), or `Clear water` (`clear`). Graph feed remains graph-owned while graph mode is active.
+- **Tight-bend response:** `Damp and cut` (`dampCut`), `Elastic banks` (`elastic`), or `Sine law` (`sinLaw`).
+- **Map view:** `Natural terrain`, `Elevation`, `Water speed`, `Suspended sediment`, `Water depth`, or `Channel curvature`.
+- **Simulation speed:** `0–8×`, where zero pauses the fixed-step simulation.
+- Erosion and deposition onset thresholds are adjustable. Keep `vDeposit <= vErode - 0.05` when either slider changes.
 
-- **Channel Engine (`ui-engine`):** `Centerline (Segments)` | `Two Bank Curves` -> calls `sim.setEngine(val)` in place without resetting terrain.
-- **Source Boundary (`ui-feed`):** `Sink → Source Loop` (default) | `Graded Equilibrium` | `Clear Water` -> sets `hydro.params.sourceFeed`.
-- **Tight-Angle Rule (`ui-tight`):** `Damp + Cut` (default) | `Elastic Banks` | `Sin Law` -> sets `hydro.params.tightMode`.
-- **View Mode (`ui-view`):** `Natural` | `Flow Speed` | `Sediment Load` | `Curvature & Normals` -> sets `render.viewMode`.
+### Terrain generation
 
-### 2. Primary Sliders
+- **Map inclination:** `terrain.slope`, range `0.002–0.10`, default `0.020`. Recompute graph node potentials immediately so routing follows the new grade.
+- **Heightmap noise amplitude:** multiplier `0–3×`, default `1×`. Apply the multiplier to each deterministic noise octave when generating terrain; changing it alone does not overwrite the current heightmap.
+- **Seed / Generate map:** reset terrain from the selected unsigned seed and create a fresh default source-to-sink graph using the current terrain and engine settings.
 
-| Label | Target | Range | Default |
-|---|---|---|---|
-| Simulation Speed | `sim.speed` | `0 .. 8` (`0` = paused) | `1.0` |
-| Map Slope `S` | `terrain.slope` | `0.002 .. 0.10` | `0.020` |
-| Erosion Threshold | `hydro.params.vErode` | `0.20 .. 2.00` | `0.75` |
-| Deposition Threshold | `hydro.params.vDeposit` | `0.10 .. 1.80` | `0.55` |
+## Source Interaction
 
-### 3. Advanced Hydraulics Group
+- The graph is active at startup. Left-click an existing source to select it and place the floating `Q` widget beside it. Its `0.1–5.0` slider updates `qSrc` immediately.
+- Left-click elsewhere inside the map to create a source with `Q=1.0`. Its pioneer path aims downstream and terminates at the first existing reach contact (joined through a shared lake node), otherwise at the map boundary. Select the new source immediately.
+- Right-click a source or press **Retire this spring** to set its discharge to zero and turn its node into a non-source lake node. This leaves the carved channel and any shared downstream network intact.
+- Dismiss the widget with Escape. Pointer conversion must account for the responsive stage bounds, letterboxing, and device pixel ratio; outside-map clicks do nothing.
+- Draw source markers and the selected state in the map overlay. Display current engine, active source count, total discharge, and terrain-plus-sediment mass drift, refreshed every 15 animation frames.
 
-| Label | Target | Range | Default |
-|---|---|---|---|
-| Roughness `n` | `hydro.params.manningN` | `0.012 .. 0.060` | `0.025` |
-| Capacity Exp `k_exp` | `hydro.params.capExp` | `1.5 .. 3.5` | `2.5` |
-| Migration Rate | `hydro.params.migRate` | `0.05 .. 1.00` | `0.35` |
-| Elastic Limit (°) | `hydro.params.thetaMax` | `45° .. 160°` | `100°` |
+## Diagnostic Rendering
 
-Coupling guard: when `vDeposit` is dragged above `vErode - 0.05`, clamp or nudge so `vDeposit < vErode` (prevents simultaneous erode+deposit thrashing on the same threshold).
-
-### 4. Click-to-Spawn / Remove Water Source + Floating `Q` Slider
-
-- Map pointer conversion: convert `(clientX, clientY)` through `render.screenToMap(x, y)` into `(mx, my) ∈ [0..128, 0..256]`.
-- **Click on existing `'source'` node (`dist <= Math.max(4, node.r + 2)`):**
-	- Selects the source and anchors the floating source widget (`#ui-src-pop`) 14px beside the node in viewport space.
-	- Widget contains:
-		- `Q` range slider (`0.1 .. 5.0`, step `0.1`, live numeric badge) updating `node.qSrc` immediately.
-		- `Remove` button (also triggered by right-click / `Shift+Click` on the source node): retires the source node (`qSrc = 0`, detaches outgoing pioneer reach if unshared, letting downstream channel drain/abandon cleanly).
-- **Click on empty map (`my < H - 8`):**
-	- Calls `graph.addSource(mx, my, defaultQ = 1.0)`, selects it, and opens `#ui-src-pop` right next to it for immediate `Q` tuning.
-- **Seed & Reset:** numeric seed input + `Reset Map` button calling `sim.reset(seed)` (restores default source at `(64, 24, Q = 1.0)`).
-
-### 5. Debug Overlays (`render.js`)
-
-- `'speed'`: colors wet channel ribbons by `v / vEq` (blue slow `< vDeposit`, green balanced, orange-red fast `> vErode`).
-- `'sediment'`: colors reaches by `load / (C + 1e-6)` (cyan hungry/eroding `< 1`, yellow equilibrium `≈ 1`, magenta overloaded/depositing `> 1`).
-- `'curvature'`: draws spine/bank vertices, cross-section pairing ticks (in Engine B), normal vectors scaled by `kappaEff`, and bend turn `theta` heat near `thetaMax`.
-- Throttled status readout (updated every 15 frames via `textContent`, outside inner loop): active engine, total `Q`, mass balance drift `%`.
+- `Elevation` uses a shaded height ramp independent of the natural water/soil palette.
+- `Water speed` colors channel centerlines relative to the erosion-onset velocity.
+- `Suspended sediment` colors channel centerlines by load-to-capacity ratio.
+- `Water depth` colors channel centerlines by depth; `Channel curvature` colors by absolute effective curvature.
+- Diagnostic modes retain the channel banks and source/node overlays. Rendering reads preallocated channel arrays and does not allocate per channel station.
 
 ## Validation
 
-- **L0:** `node --check gui.js render.js main.js` and scan all `id="..."` in `index.html` against top-level identifiers across `*.js` (zero `window[id]` collisions).
-- **L1:** DOM smoke script in Node (stubbing minimal element table or jsdom-free mock) verifying slider handlers mutate `hydro.params`, `sim.setEngine` toggles cleanly, and `screenToMap` round-trips `mapToScreen` within `1e-5`.
-- **L2 (Manual Pass List):**
-	- Click empty upper map -> new source spawns, pioneer river carves downhill and joins existing river at a circle lake node; floating `Q` slider appears beside source.
-	- Drag floating `Q` slider from `0.5` to `4.0` -> river smoothly widens and accelerates downstream without width pop.
-	- Remove source -> branch loses `Q` and retires cleanly; remaining source keeps flowing.
-	- Switch `Centerline` ↔ `Two Bank Curves`, `Loop` ↔ `Graded` ↔ `Clear`, `Damp+Cut` ↔ `Elastic` ↔ `Sin Law`, and all 4 debug views while running at `4x` speed.
+- **L0:** Run `node --check` on changed JavaScript files. Confirm every HTML `id` is unique and does not shadow a top-level JavaScript binding.
+- **L1:** Run a Node VM DOM smoke with canvas and controls stubbed. Verify startup in graph mode, map/screen transform round-trip, click-to-spawn and source selection, `Q` mutation, source retirement, grade/feed/view controls, noise regeneration, and engine conversion without losing graph nodes.
+- **L2 manual pass:**
+  1. Generate the same seed twice at the same noise amplitude and confirm matching terrain; change the amplitude and confirm a visibly different generated terrain. Adjust inclination while running and confirm graph routing remains downhill.
+  2. Click clear map: a new source appears with a `Q` popup; its channel joins the first river reached. Click the source and drag Q; verify only that source's discharge changes.
+  3. Retire one source and confirm its carved channel remains while other sources continue to flow.
+  4. Switch both engines while a multi-source graph exists; verify existing nodes and reaches remain and keep flowing.
+  5. Cycle each sediment boundary, tight-bend rule, and all six views at normal and accelerated speed. Verify resize, narrow/mobile layout, and clicks in the map's letterboxed margins.

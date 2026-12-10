@@ -16,8 +16,11 @@ const render = {
 	oy: 0,
 	viewW: 128,
 	viewH: 256,
+	viewMode: 'natural',
 	init,
 	resize,
+	screenToMap,
+	mapToScreen,
 	draw,
 	drawOverlay,
 };
@@ -41,8 +44,9 @@ function init(canvas) {
 
 function resize() {
 	if (!render.canvas) return;
-	const vw = window.innerWidth;
-	const vh = window.innerHeight;
+	const bounds = render.canvas.getBoundingClientRect();
+	const vw = bounds.width;
+	const vh = bounds.height;
 	render.scale = Math.min(vw / render.W, vh / render.H);
 	render.viewW = render.W * render.scale;
 	render.viewH = render.H * render.scale;
@@ -51,10 +55,21 @@ function resize() {
 	render.dpr = window.devicePixelRatio || 1;
 	render.canvas.width = Math.max(1, Math.round(vw * render.dpr));
 	render.canvas.height = Math.max(1, Math.round(vh * render.dpr));
-	render.canvas.style.width = vw + 'px';
-	render.canvas.style.height = vh + 'px';
 	render.ctx.setTransform(render.dpr, 0, 0, render.dpr, 0, 0);
 	render.ctx.imageSmoothingEnabled = false;
+}
+
+function screenToMap(clientX, clientY) {
+	const bounds = render.canvas.getBoundingClientRect();
+	const x = (clientX - bounds.left - render.ox) / render.scale;
+	const y = (clientY - bounds.top - render.oy) / render.scale;
+	if (x < 0 || y < 0 || x >= render.W || y >= render.H) return null;
+	return { x, y };
+}
+
+function mapToScreen(x, y) {
+	const bounds = render.canvas.getBoundingClientRect();
+	return { x: bounds.left + render.ox + x * render.scale, y: bounds.top + render.oy + y * render.scale };
 }
 
 function draw() {
@@ -63,13 +78,17 @@ function draw() {
 	render.surfaceCtx.putImageData(render.imgData, 0, 0);
 	render.ctx.setTransform(render.dpr, 0, 0, render.dpr, 0, 0);
 	render.ctx.fillStyle = '#101510';
-	render.ctx.fillRect(0, 0, render.ox, window.innerHeight);
-	render.ctx.fillRect(render.ox + render.viewW, 0, window.innerWidth - render.ox - render.viewW, window.innerHeight);
-	render.ctx.fillRect(render.ox, 0, render.viewW, render.oy);
-	render.ctx.fillRect(render.ox, render.oy + render.viewH, render.viewW, window.innerHeight - render.oy - render.viewH);
+	render.ctx.fillRect(0, 0, render.canvas.clientWidth, render.canvas.clientHeight);
 	render.ctx.imageSmoothingEnabled = false;
 	render.ctx.drawImage(render.surface, render.ox, render.oy, render.viewW, render.viewH);
 	render.drawOverlay(render.ctx, render.scale, render.ox, render.oy);
+}
+
+function terrainLocalRelief(index) {
+	const x = index % render.W;
+	const left = x === 0 ? terrain.heights[index] : terrain.heights[index - 1];
+	const below = index >= terrain.SIZE - render.W ? terrain.heights[index] : terrain.heights[index + render.W];
+	return left - below;
 }
 
 function blitTerrain() {
@@ -78,6 +97,12 @@ function blitTerrain() {
 	const hWater = terrain.hWater;
 	for (let k = 0; k < terrain.SIZE; k++) {
 		const h = heights[k];
+		if (render.viewMode === 'elevation') {
+			const t = renderClamp((h - 0.30) / 0.25, 0, 1);
+			const shade = renderClamp(0.78 + terrainLocalRelief(k) * 7, 0.45, 1.15);
+			pixels[k] = packColor(28 + 180 * t * shade, 36 + 165 * t * shade, 45 + 132 * t * shade);
+			continue;
+		}
 		if (h < hWater) {
 			const t = renderClamp((h - 0.30) / (hWater - 0.30), 0, 1);
 			pixels[k] = packColor(20 + 25 * t, 70 + 90 * t, 90 + 80 * t);
@@ -111,7 +136,7 @@ function drawOverlay(ctx, scale, ox, oy) {
 	ctx.scale(scale, scale);
 	ctx.lineJoin = 'round';
 	ctx.lineCap = 'round';
-	const activeGraph = typeof graph !== 'undefined' && graph && graph.reaches && graph.reaches.length > 0 && sim.engine === 'graph';
+	const activeGraph = typeof graph !== 'undefined' && graph && graph.reaches && graph.reaches.length > 0 && sim.graphMode;
 	if (activeGraph) {
 		for (const reach of graph.reaches) {
 			if (!reach.active) continue;
@@ -121,13 +146,20 @@ function drawOverlay(ctx, scale, ox, oy) {
 			if (!reach.active) continue;
 			drawReachBanks(ctx, reach.channel.view);
 		}
+		if (render.viewMode === 'speed' || render.viewMode === 'sediment' || render.viewMode === 'depth' || render.viewMode === 'curvature') {
+			for (const reach of graph.reaches) {
+				if (reach.active) drawReachMetric(ctx, reach.channel.view);
+			}
+		}
 		drawLakeNodes(ctx);
 	} else {
 		const state = sim.channel.exportState();
 		drawReachFill(ctx, state);
 		drawReachBanks(ctx, state);
-		if (sim.debugBanks) drawBankVertices(ctx, state, state.nLeft || state.n || 0, state.nRight || state.n || 0);
+		if (render.viewMode === 'speed' || render.viewMode === 'sediment' || render.viewMode === 'depth' || render.viewMode === 'curvature') drawReachMetric(ctx, state);
+		if (sim.debugBanks && typeof drawBankVertices === 'function') drawBankVertices(ctx, state, state.nLeft || state.n || 0, state.nRight || state.n || 0);
 	}
+	if (typeof gui !== 'undefined') gui.drawOverlay(ctx);
 	ctx.restore();
 }
 
@@ -172,6 +204,35 @@ function drawLakeNodes(ctx) {
 		ctx.fill();
 		ctx.strokeStyle = 'rgba(224, 205, 148, 0.55)';
 		ctx.lineWidth = 0.35;
+		ctx.stroke();
+	}
+}
+
+const metricSpeedColors = ['#2878a0', '#37b987', '#e4bb45', '#ec693f', '#bd424f'];
+const metricSedimentColors = ['#31a9bd', '#54c990', '#e8d34e', '#ed8a43', '#d452be'];
+const metricDepthColors = ['#4a8dd0', '#29b8bc', '#45ca86', '#d5d35a', '#f08f4b'];
+const metricCurvatureColors = ['#4b7cb8', '#59bca2', '#e1cd55', '#f28d43', '#d84d52'];
+
+function drawReachMetric(ctx, state) {
+	const n = state.nSpine || state.n || 0;
+	if (n < 2) return;
+	const colors = render.viewMode === 'speed' ? metricSpeedColors :
+		render.viewMode === 'sediment' ? metricSedimentColors :
+		render.viewMode === 'depth' ? metricDepthColors : metricCurvatureColors;
+	for (let i = 0; i < n - 1; i++) {
+		const value = render.viewMode === 'speed' ?
+			(state.v ? state.v[i] / Math.max(0.05, hydro.params.vErode) : 0) :
+			render.viewMode === 'sediment' ?
+				(state.load ? state.load[i] / Math.max(1e-5, state.capacity ? state.capacity[i] : 0.05) : 0) :
+			render.viewMode === 'depth' ?
+				(state.d ? state.d[i] / 0.20 : 0) :
+				(state.kappa ? Math.abs(state.kappa[i]) * 8 : 0);
+		let band = value < 0.25 ? 0 : value < 0.75 ? 1 : value < 1.25 ? 2 : value < 2.5 ? 3 : 4;
+		ctx.beginPath();
+		ctx.moveTo(state.x[i], state.y[i]);
+		ctx.lineTo(state.x[i + 1], state.y[i + 1]);
+		ctx.strokeStyle = colors[band];
+		ctx.lineWidth = Math.max(1.2, ((state.w[i] + state.w[i + 1]) * 0.5) * 0.72);
 		ctx.stroke();
 	}
 }

@@ -10,6 +10,7 @@ const terrain = {
 	hWaterFill: 0,
 	depthScale: 0.10,
 	slope: 0.02,
+	noiseAmplitude: 1,
 	bedMode: 'fixed',
 	heights: new Float32Array(128 * 256),
 	waterSurface: new Float32Array(128 * 256),
@@ -29,10 +30,11 @@ const noiseGrid = new Float32Array(33 * 65);
 function reset(seed) {
 	terrain._rngState = seed >>> 0;
 	terrain.heights.fill(terrain.hPlain);
-	addNoiseOctave(4, 8, 0.030);
-	addNoiseOctave(8, 16, 0.012);
-	addNoiseOctave(16, 32, 0.005);
-	addNoiseOctave(32, 64, 0.003);
+	const amplitude = terrain.noiseAmplitude;
+	addNoiseOctave(4, 8, 0.030 * amplitude);
+	addNoiseOctave(8, 16, 0.012 * amplitude);
+	addNoiseOctave(16, 32, 0.005 * amplitude);
+	addNoiseOctave(32, 64, 0.003 * amplitude);
 	for (let k = 0; k < terrain.SIZE; k++) {
 		terrain.heights[k] = Math.fround(terrainClamp(terrain.heights[k], 0.46, 0.55));
 	}
