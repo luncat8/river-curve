@@ -84,7 +84,7 @@ function setEngine(mode) {
 function onKey(event) {
 	if (event.target && /INPUT|SELECT|BUTTON/.test(event.target.tagName)) return;
 	if (event.key === 'e' || event.key === 'E') {
-		setEngine(sim.engine === 'centerline' ? 'banks' : 'centerline');
+		gui.setParam('engine', sim.engine === 'centerline' ? 'banks' : 'centerline');
 	}
 	if (event.key === 'b' || event.key === 'B') sim.debugBanks = !sim.debugBanks;
 	if (event.key === 'g' || event.key === 'G') setGraphMode();
@@ -102,6 +102,7 @@ function boot() {
 	render.init($('canv'));
 	setGraphMode(true);
 	gui.init();
+	share.init();
 	if (typeof window !== 'undefined') {
 		window.sim = sim;
 		window.addEventListener('keydown', onKey);

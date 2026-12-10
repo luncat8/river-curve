@@ -58,7 +58,8 @@ getObj().data().action()
 	channel-banks.js — owns Engine B (independent L/R bank splines + correspondence spine) behind Channel contract.
 	graph.js — owns unified lake-node river DAG (sources, sinks, join-on-hit, conductance split, oxbows, engine conversion).
 	render.js — owns stage-fitted 1:2 canvas, viewport/map transforms, terrain pixels, vector/diagnostic overlays.
-	gui.js — owns sidebar controls, mode switches, click-to-spawn source + floating Q slider, source retirement.
+	gui.js — owns sidebar controls, the parameter registry (id/get/set/format/default), mode switches, click-to-spawn source + floating Q slider, source retirement.
+	share.js — owns parameter checkpoint/diff, URL settings hash, clipboard exports, and the rc1 river serialization format.
 	main.js — owns $, root sim namespace, fixed-dt loop, and boot/wiring only.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason

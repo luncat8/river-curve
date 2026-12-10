@@ -1,46 +1,76 @@
-// owns: sidebar controls, source selection/popup, and canvas pointer interactions.
-// edit for: control ranges, source actions, and status text.
+// owns: sidebar controls, parameter registry, source selection/popup, and canvas pointer interactions.
+// edit for: control ranges/defaults/formats, source actions, and status text.
+
+const guiParams = [
+	{ id: 'engine', el: 'ui-engine', evt: 'change', fmt: String,
+		get: () => sim.engine,
+		set: v => setSelect('ui-engine', v, sim.setEngine) },
+	{ id: 'feed', el: 'ui-feed', evt: 'change', fmt: String,
+		get: () => hydro.params.sourceFeed,
+		set: v => setSelect('ui-feed', v, value => { hydro.params.sourceFeed = value; }) },
+	{ id: 'tight', el: 'ui-tight', evt: 'change', fmt: String,
+		get: () => hydro.params.tightMode,
+		set: v => setSelect('ui-tight', v, value => { hydro.params.tightMode = value; }) },
+	{ id: 'view', el: 'ui-view', evt: 'change', fmt: String,
+		get: () => render.viewMode,
+		set: v => setSelect('ui-view', v, value => { render.viewMode = value; }) },
+	{ id: 'speed', el: 'ui-speed', evt: 'input', fmt: v => v.toFixed(1),
+		get: () => sim.speed,
+		set: v => { sim.speed = setRange('ui-speed', 'ui-speed-out', v, 1, '×'); } },
+	{ id: 'slope', el: 'ui-slope', evt: 'input', fmt: v => v.toFixed(3),
+		get: () => terrain.slope,
+		set: v => {
+			terrain.slope = setRange('ui-slope', 'ui-slope-out', v, 3);
+			graph.refreshPotentials();
+		} },
+	{ id: 'noise', el: 'ui-noise', evt: 'input', fmt: v => v.toFixed(2),
+		get: () => terrain.noiseAmplitude,
+		set: v => { terrain.noiseAmplitude = setRange('ui-noise', 'ui-noise-out', v, 2, '×'); } },
+	{ id: 'seed', el: 'ui-seed', evt: 'change', fmt: v => String(v),
+		get: () => Number($('ui-seed').value) >>> 0,
+		set: v => { $('ui-seed').value = Math.min(4294967295, Math.max(0, Math.floor(Number(v) || 0))); } },
+	{ id: 'erode', el: 'ui-erode', evt: 'input', fmt: v => v.toFixed(2),
+		get: () => hydro.params.vErode,
+		set: v => {
+			const value = setRange('ui-erode', 'ui-erode-out', v, 2);
+			hydro.params.vErode = value;
+			if (hydro.params.vDeposit >= value - 0.05) {
+				hydro.params.vDeposit = Math.max(0.1, value - 0.05);
+				$('ui-deposit').value = hydro.params.vDeposit;
+				$('ui-deposit-out').textContent = hydro.params.vDeposit.toFixed(2);
+			}
+		} },
+	{ id: 'deposit', el: 'ui-deposit', evt: 'input', fmt: v => v.toFixed(2),
+		get: () => hydro.params.vDeposit,
+		set: v => {
+			const input = $('ui-deposit');
+			input.value = v;
+			const shown = Number(input.value);
+			const value = Math.min(shown, hydro.params.vErode - 0.05);
+			if (value !== shown) input.value = value;
+			hydro.params.vDeposit = value;
+			$('ui-deposit-out').textContent = value.toFixed(2);
+		} },
+];
 
 const gui = {
 	selectedSource: null,
 	statusFrame: 0,
+	params: guiParams,
 	init,
 	update,
 	drawOverlay,
+	setParam,
+	setStatus,
+	resetMap,
 };
 
 function init() {
-	$('ui-engine').value = sim.engine;
-	$('ui-feed').value = hydro.params.sourceFeed;
-	$('ui-tight').value = hydro.params.tightMode;
-	$('ui-speed').addEventListener('input', () => {
-		sim.speed = Number($('ui-speed').value);
-		$('ui-speed-out').textContent = sim.speed.toFixed(1) + '×';
-	});
-	$('ui-engine').addEventListener('change', () => sim.setEngine($('ui-engine').value));
-	$('ui-feed').addEventListener('change', () => { hydro.params.sourceFeed = $('ui-feed').value; });
-	$('ui-tight').addEventListener('change', () => { hydro.params.tightMode = $('ui-tight').value; });
-	$('ui-view').addEventListener('change', () => { render.viewMode = $('ui-view').value; });
-	bindSlider('ui-slope', 'ui-slope-out', value => {
-		terrain.slope = value;
-		graph.refreshPotentials();
-	}, 3);
-	bindSlider('ui-noise', 'ui-noise-out', value => { terrain.noiseAmplitude = value; }, 2, '×');
-	bindSlider('ui-erode', 'ui-erode-out', value => {
-		hydro.params.vErode = value;
-		if (hydro.params.vDeposit >= value - 0.05) {
-			hydro.params.vDeposit = Math.max(0.1, value - 0.05);
-			$('ui-deposit').value = hydro.params.vDeposit;
-			$('ui-deposit-out').textContent = hydro.params.vDeposit.toFixed(2);
-		}
-	}, 2);
-	bindSlider('ui-deposit', 'ui-deposit-out', value => {
-		hydro.params.vDeposit = Math.min(value, hydro.params.vErode - 0.05);
-		if (hydro.params.vDeposit !== value) {
-			$('ui-deposit').value = hydro.params.vDeposit;
-			$('ui-deposit-out').textContent = hydro.params.vDeposit.toFixed(2);
-		}
-	}, 2);
+	for (const param of guiParams) {
+		param.set(param.get());
+		param.def = param.fmt(param.get());
+		$(param.el).addEventListener(param.evt, () => param.set($(param.el).value));
+	}
 	$('ui-reset').addEventListener('click', resetMap);
 	$('canv').addEventListener('click', onMapClick);
 	$('canv').addEventListener('contextmenu', onMapContextMenu);
@@ -51,14 +81,25 @@ function init() {
 	setStatus('Click the map to add a spring.');
 }
 
-function bindSlider(inputId, outputId, apply, decimals, suffix) {
-	const input = $(inputId);
-	const output = $(outputId);
-	input.addEventListener('input', () => {
-		const value = Number(input.value);
-		apply(value);
-		output.textContent = Number(input.value).toFixed(decimals) + (suffix || '');
-	});
+function setSelect(id, value, apply) {
+	const input = $(id);
+	input.value = value;
+	if (input.value === value) apply(value);
+}
+
+function setRange(id, outputId, value, decimals, suffix) {
+	const input = $(id);
+	input.value = value;
+	const number = Number(input.value);
+	$(outputId).textContent = number.toFixed(decimals) + (suffix || '');
+	return number;
+}
+
+function setParam(id, value) {
+	const param = guiParams.find(item => item.id === id);
+	if (!param) return false;
+	param.set(value);
+	return true;
 }
 
 function resetMap() {
