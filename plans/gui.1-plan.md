@@ -6,25 +6,25 @@ the draft's control list, plus the four showings it asks for. every entry is one
 
 | group | setting | range | default | owner |
 |---|---|---|---|---|
-| motion | simSpeed | 0.25-8 | 1 | main (substeps) |
+| motion | simSpeed (step size, dt = simSpeed/60) | 0.25-8 | 1 | main |
 | motion | pause / step / reset | - | - | main |
 | source | click: add or remove a water source | - | one at the top | main |
 | source | Q near the source (slider) | 0.5-64 | 3 | river |
 | terrain | tilt (global map inclination, live 3-D rotation) | 0-4x `S_ref` | 1x | map + render |
-| terrain | slope angle as a drawn editable triangle under the heightmap, may rise with Y | - | - | map |
+| terrain | slope profile: editable ramp under the heightmap, may rise with Y | - | linear | map |
 | terrain | noise amplitude | 0-0.1 of a cell | 0.05 | map |
-| law | erosion threshold: `v/v_eq` must exceed it before a shore erodes | 0-1 | 0 | solver |
-| law | deposition threshold: `v/v_eq` must drop below it before a shore deposits | 0-1 | 1 | solver |
-| law | load scale `c_ref` | 0.2-5 | 1 | solver |
-| law | migration gain `k_m` | 0-2 | 0.5 | solver |
-| law | elastic limit: turn angle where `g_turn` starts to fall | 60-150 deg | 100 | solver |
-| law | tight-angle rule: `damp+cut` / `elastic banks` / `sin law` | - | damp+cut | solver |
-| law | shore erosion: `k_e`, `k_d` | 0-0.2 | 0.05 / 0.1 | solver |
-| law | bed erosion: `k_e_bed`, `k_d_bed` (inert until `0.4`) | 0-0.2 | 0.02 | solver |
-| physics | `n`, `a`, `b` of the speed/depth law | - | table | solver |
-| mass | massMode: loop / graded / clear | - | loop | hydro |
-| mass | clear water source (source injects `c = 0`) | on/off | off | hydro |
+| law | erosion threshold `thr_e`: `v/v_eq` must exceed it before a shore erodes | 0-2 | 1 | law |
+| law | deposition threshold `thr_d`: `v/v_eq` must drop below it before a shore deposits | 0-2 | 1 | law |
+| law | load scale `c_ref` | 0.2-5 | 1 | law |
+| law | migration gain `k_m` | 0-2 | 0.5 | law |
+| law | turn angle `theta_max` where `g_turn` halves | 60-150 deg | 100 | law |
+| law | tight-angle rule: `damp+cut` / `elastic banks` / `sin law` | - | damp+cut | law |
+| law | shore erosion: `k_e`, `k_d` | 0-0.2 | 0.05 / 0.1 | law |
+| physics | depth factor `d0` | 0.2-1 | 0.5 | law |
+| mass | sourceFeed: loop / graded / clear | - | loop | river |
 | mode | water solver: central line / 2 shores / P1 gas / wet region | - | central line | main |
+
+the thresholds sit in `[0, 2]` because `thr_e = thr_d = 1` is the plain law that settles at `w_eq`: `thr_e` down or `thr_d` up shifts the settled width, `thr_e` above `thr_d` opens the hysteresis dead band (`index.md`'s calibration). bed erosion (`k_e_bed`, `k_d_bed`) joins the table with `0.4`, when the bed starts to carve.
 
 the tilt slider is the draft's "global map inclination tilt is live change - work like rotate map in 3d space to increase angle without need to rebuild heightmap": one slider, one render transform, no heightmap rebuild.
 
