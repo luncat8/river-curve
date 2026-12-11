@@ -71,7 +71,7 @@
 	#ui-src-pop[hidden] { display: none; }
 	.pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; font-size: 12px; font-weight: 700; }
 	.pop-head output { font-size: 12px; }
-	#ui-src-remove { margin-top: 8px; color: #e4ad9e; }
+	#ui-src-stop { margin-top: 8px; color: #e4ad9e; }
 	#ui-status { min-height: 30px; color: #a5b19f; font-size: 11px; line-height: 1.4; }
 	@media (max-width: 680px) {
 		body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
@@ -89,7 +89,7 @@
 <aside aria-label="Simulation controls">
 	<header>
 		<h1>River Curve</h1>
-		<p>Shape a watershed. Click the map to add a source; click a source to tune or retire it.</p>
+		<p>Shape a watershed. Click the map to add water; click a source to change its discharge.</p>
 	</header>
 	<fieldset>
 		<legend>Simulation</legend>
@@ -132,15 +132,15 @@
 		</div>
 		<p class="hint">Compact node and reach lines sized for pasting into a chat; the flow variant adds discharge and sediment.</p>
 	</fieldset>
-	<p class="hint">Click an empty point to create a spring. New channels stop at their first river contact and merge at a shared lake node. Right-click a spring to retire it.</p>
+		<p class="hint">Click an empty point to create a water source. New channels join at river contact. Right-click a source to stop its discharge; its shores remain and settle as flow drains away.</p>
 	<div id="ui-status" aria-live="polite">Starting watershed…</div>
 </aside>
 <main class="stage" id="ui-stage">
 	<canvas id="canv" aria-label="River curve terrain simulation">River Curve requires canvas support.</canvas>
 	<div id="ui-src-pop" hidden>
-		<div class="pop-head"><span>Spring discharge Q</span><output id="ui-src-q">1.0</output></div>
-		<input id="ui-src-slider" type="range" min="0.1" max="5" step="0.1" value="1" aria-label="Spring discharge">
-		<button id="ui-src-remove" type="button">Retire this spring</button>
+		<div class="pop-head"><span>Water discharge Q</span><output id="ui-src-q">1.0</output></div>
+		<input id="ui-src-slider" type="range" min="0" max="5" step="0.1" value="1" aria-label="Water source discharge">
+		<button id="ui-src-stop" type="button">Stop water</button>
 	</div>
 </main>
 <script src="terrain.js"></script>

@@ -94,10 +94,10 @@ function init() {
 	$('canv').addEventListener('click', onMapClick);
 	$('canv').addEventListener('contextmenu', onMapContextMenu);
 	$('ui-src-slider').addEventListener('input', updateSourceQ);
-	$('ui-src-remove').addEventListener('click', retireSelected);
+	$('ui-src-stop').addEventListener('click', stopSelected);
 	window.addEventListener('resize', positionSelected);
 	window.addEventListener('keydown', onGuiKey);
-	setStatus('Click the map to add a spring.');
+	setStatus('Click the map to add a water source.');
 }
 
 function setSelect(id, value, apply) {
@@ -146,11 +146,11 @@ function onMapClick(event) {
 	if (!sim.graphMode) setGraphMode(true);
 	const source = graph.spawnSource(point.x, point.y, 1);
 	if (!source) {
-		setStatus('Unable to add a spring: the graph has reached its node or reach limit.');
+		setStatus('Unable to add a water source: the graph has reached its node or reach limit.');
 		return;
 	}
 	selectSource(source);
-	setStatus('Spring added. Its channel joins the first river it reaches.');
+	setStatus('Water source added. Its channel joins the first river it reaches.');
 }
 
 function onMapContextMenu(event) {
@@ -160,7 +160,7 @@ function onMapContextMenu(event) {
 	const hit = graph.findNode(point.x, point.y, 8);
 	if (hit && hit.kind === 'source') {
 		gui.selectedSource = hit;
-		retireSelected();
+		stopSelected();
 	}
 }
 
@@ -175,16 +175,16 @@ function selectSource(node) {
 function updateSourceQ() {
 	const node = gui.selectedSource;
 	if (!node || !node.active || node.kind !== 'source') return hideSourcePopup();
-	node.qSrc = Number($('ui-src-slider').value);
+	graph.setSourceDischarge(node, Number($('ui-src-slider').value));
 	$('ui-src-q').textContent = node.qSrc.toFixed(1);
 }
 
-function retireSelected() {
+function stopSelected() {
 	const node = gui.selectedSource;
-	if (!graph.removeSource(node)) return hideSourcePopup();
-	gui.selectedSource = null;
-	hideSourcePopup();
-	setStatus('Spring retired. Its carved channel remains in the terrain.');
+	if (!graph.setSourceDischarge(node, 0)) return hideSourcePopup();
+	$('ui-src-slider').value = '0';
+	$('ui-src-q').textContent = '0.0';
+	setStatus('Water stopped. The connected shores will settle as flow drains away.');
 }
 
 function positionSelected() {
@@ -218,7 +218,7 @@ function update() {
 	for (let i = 0; i < graph.nodes.length; i++) {
 		const node = graph.nodes[i];
 		if (node.kind !== 'source') continue;
-		sources++;
+		if (node.qSrc > 0) sources++;
 		discharge += node.qSrc;
 	}
 	const drift = graph.systemMass() - graph.initialMass;

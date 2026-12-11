@@ -141,36 +141,54 @@ function check(name, ok, detail) {
 		drift = Math.max(drift, Math.abs(graph.systemMass() - graph.initialMass) / Math.abs(graph.initialMass));
 	}
 	let selfEdges = 0;
-	for (const reach of graph.reaches) if (reach.nodeIn === reach.nodeOut) selfEdges++;
+	let drySelfEdges = 0;
+	for (const reach of graph.reaches) {
+		if (reach.nodeIn !== reach.nodeOut) continue;
+		selfEdges++;
+		if (reach.Q === 0) drySelfEdges++;
+	}
 	const lakes = graph.nodes.filter((n) => n.kind === 'lake');
-	check('oxbow: loop detaches into an oxbow', oxbowPeak >= 1, `oxbows=${oxbowPeak}`);
+	check('oxbow: loop remains as a lake curve', oxbowPeak >= 1 && selfEdges === 1,
+		`oxbows=${oxbowPeak} selfEdges=${selfEdges}`);
+	check('oxbow: retained loop carries no through-flow', drySelfEdges === 1, `dryLoops=${drySelfEdges}`);
 	check('oxbow: bridged by exactly one lake node', lakes.length === 1, `lakes=${lakes.length} reaches=${maxReaches}`);
-	check('oxbow: no A -> A self edges', selfEdges === 0, `selfEdges=${selfEdges}`);
 	check('oxbow: closed-loop mass drift < 1e-4', drift < 1e-4, `drift=${drift.toExponential(2)}`);
 }
 
-// ---------------------------------------------------------------- retirement
+// ----------------------------------------------------------- live discharge
 {
 	const api = loadApp('centerline');
 	const { graph, terrain, hydro } = api;
 	terrain.reset(11);
 	graph.initReach('centerline');
 	hydro.params.sourceFeed = 'loop';
-	const second = graph.spawnSource(40, 30, 1.0, 40, 200);
-	check('retire: second source spawned', !!second, `reaches=${graph.reachCount}`);
+	const source = graph.nodes.find((node) => node.kind === 'source');
+	const reach = graph.reaches[0];
+	const widthAtOne = reach.channel.view.w.reduce((sum, width, i) => sum + width, 0) /
+		Math.max(1, reach.channel.view.n);
+	check('discharge: source control updates graph state', graph.setSourceDischarge(source, 0.25));
+	graph.step(1 / 60);
+	check('discharge: flow reaches the channel immediately', Math.abs(reach.Q - 0.25) < 1e-6,
+		`Q=${reach.Q}`);
+	for (let s = 0; s < 300; s++) graph.step(1 / 60);
+	const widthAtQuarter = reach.channel.view.w.reduce((sum, width) => sum + width, 0) /
+		Math.max(1, reach.channel.view.n);
+	check('discharge: lower Q contracts the water curve', widthAtQuarter < widthAtOne,
+		`width=${widthAtOne.toFixed(2)}->${widthAtQuarter.toFixed(2)}`);
 	const reachesBefore = graph.reachCount;
-	check('retire: removeSource succeeds', graph.removeSource(second) === true);
-	for (let s = 0; s < 120; s++) graph.step(1 / 60);
-	const lingering = graph.reaches.some((r) => graph.nodeAt(r.nodeIn) === second);
-	check('retire: dry reach reaped, not left at Q=0', !lingering && graph.reachCount === reachesBefore - 1,
-		`reaches=${graph.reachCount}/${reachesBefore}`);
-	check('retire: orphan node removed from graph', !second.active && !graph.nodes.includes(second),
-		`active=${second.active}`);
-	const mainOut = graph.reaches.some((r) => {
-		const to = graph.nodeAt(r.nodeOut);
-		return to && to.kind === 'sink' && r.Q > 0.5;
-	});
-	check('retire: main river keeps flowing', mainOut);
+	check('discharge: zero water keeps the source and curve', graph.setSourceDischarge(source, 0));
+	for (let s = 0; s < 300; s++) graph.step(1 / 60);
+	const widthDry = reach.channel.view.w.reduce((sum, width) => sum + width, 0) /
+		Math.max(1, reach.channel.view.n);
+	check('discharge: dry curve collapses without retirement', source.active && reach.active &&
+		graph.reachCount === reachesBefore && widthDry < widthAtQuarter,
+		`width=${widthAtQuarter.toFixed(2)}->${widthDry.toFixed(2)} reaches=${graph.reachCount}`);
+	graph.setSourceDischarge(source, 0.8);
+	for (let s = 0; s < 180; s++) graph.step(1 / 60);
+	const widthRestarted = reach.channel.view.w.reduce((sum, width) => sum + width, 0) /
+		Math.max(1, reach.channel.view.n);
+	check('discharge: same persistent curve widens when water returns', reach.active && widthRestarted > widthDry,
+		`width=${widthDry.toFixed(2)}->${widthRestarted.toFixed(2)}`);
 }
 
 // ---------------------------------------------------------------- downhill only

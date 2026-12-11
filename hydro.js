@@ -1,4 +1,4 @@
-// owns: Manning-scaled flow, projected-width bank balance, bend response, load advection.
+// owns: shared flow, bank/sediment balance, bend response and live discharge-to-width relaxation.
 // edit for: normalized thresholds, migration response, capacity law, source boundary modes.
 
 const hydro = {
@@ -11,6 +11,7 @@ const hydro = {
 		vDeposit: 0.65,
 		migRate: 5,
 		widenRate: 0.15,
+		waterWidthRate: 0.9,
 		thetaMax: 100 * Math.PI / 180,
 		tightMode: 'sinLaw',
 		sourceFeed: 'loop',
@@ -146,6 +147,7 @@ function solveCrossSection(state, i, dt) {
 	if (cutDemand < 1e-6 && fillDemand < 1e-6) {
 		state.dnLeft[i] = 0;
 		state.dnRight[i] = 0;
+		applyWaterWidthResponse(state, i, dt, width);
 		return;
 	}
 	const half = width * 0.5;
@@ -162,6 +164,15 @@ function solveCrossSection(state, i, dt) {
 	else if (state.dnLeft[i] < 0) state.dnLeft[i] *= fillRatio;
 	if (state.dnRight[i] > 0) state.dnRight[i] *= cutRatio;
 	else if (state.dnRight[i] < 0) state.dnRight[i] *= fillRatio;
+	applyWaterWidthResponse(state, i, dt, width);
+}
+
+function applyWaterWidthResponse(state, i, dt, width) {
+	const target = hydro.equilibriumWidth(state.Q, terrain.slope);
+	const blend = 1 - Math.exp(-hydro.params.waterWidthRate * dt);
+	const change = Math.max(-0.25 * spline.DS, Math.min(0.25 * spline.DS, (target - width) * blend));
+	state.dnLeft[i] += 0.5 * change;
+	state.dnRight[i] += 0.5 * change;
 }
 
 function clampDisplacements(state, i, width, dnLeft, dnRight) {

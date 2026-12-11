@@ -2,14 +2,14 @@
 
 ## Goal
 
-Provide a compact browser control panel for the graph-based watershed simulation. Users can switch channel engines, sediment boundary behavior, tight-bend response, and diagnostic views; tune terrain-generation parameters; and add, inspect, or retire water sources directly on the map. New source channels use the graph's join-on-hit pioneer routing and stop at the first existing reach or the downstream map edge.
+Provide a compact browser control panel for the graph-based watershed simulation. Users can switch channel engines, sediment boundary behavior, tight-bend response, and diagnostic views; tune terrain-generation parameters; and add, inspect, or stop water sources directly on the map. New source channels use the graph's join-on-hit pioneer routing and stop at the first existing reach or the downstream map edge.
 
 ## Ownership and Files
 
 - `gui.js` owns sidebar handlers, source selection and the floating discharge widget, canvas pointer actions, and the throttled simulation status line.
 - `render.js` owns the stage-fitted 128×256 terrain canvas, viewport-to-map transforms, terrain/elevation pixels, and flow diagnostic overlays.
 - `terrain.js` owns deterministic heightmap generation, its noise-amplitude multiplier, virtual map inclination, and terrain mass.
-- `graph.js` owns graph source creation/retirement, join-on-hit, grade-potential refresh, and in-place channel-engine conversion for active reaches.
+- `graph.js` owns persistent graph source creation and live discharge, join-on-hit, grade-potential refresh, and in-place channel-engine conversion for reaches.
 - `main.js` owns only boot, simulation timing, and control wiring. `index.html` owns semantic UI markup and embedded styles.
 
 ## Controls
@@ -31,9 +31,9 @@ Provide a compact browser control panel for the graph-based watershed simulation
 
 ## Source Interaction
 
-- The graph is active at startup. Left-click an existing source to select it and place the floating `Q` widget beside it. Its `0.1–5.0` slider updates `qSrc` immediately.
+- The graph is active at startup. Left-click an existing source to select it and place the floating `Q` widget beside it. Its `0–5.0` slider updates `qSrc` immediately; zero stops water without removing the source or curve.
 - Left-click elsewhere inside the map to create a source with `Q=1.0`. Its pioneer path aims downstream and terminates at the first existing reach contact (joined through a shared lake node), otherwise at the map boundary. Select the new source immediately.
-- Right-click a source or press **Retire this spring** to set its discharge to zero and turn its node into a non-source lake node. This leaves the carved channel and any shared downstream network intact.
+- Right-click a source or press **Stop water** to set its discharge to zero. Keep its source node, reach, and shores active so the channel contracts gradually and can be restarted.
 - Dismiss the widget with Escape. Pointer conversion must account for the responsive stage bounds, letterboxing, and device pixel ratio; outside-map clicks do nothing.
 - Draw source markers and the selected state in the map overlay. Display current engine, active source count, total discharge, and terrain-plus-sediment mass drift, refreshed every 15 animation frames.
 
@@ -48,10 +48,10 @@ Provide a compact browser control panel for the graph-based watershed simulation
 ## Validation
 
 - **L0:** Run `node --check` on changed JavaScript files. Confirm every HTML `id` is unique and does not shadow a top-level JavaScript binding.
-- **L1:** Run a Node VM DOM smoke with canvas and controls stubbed. Verify startup in graph mode, map/screen transform round-trip, click-to-spawn and source selection, `Q` mutation, source retirement, grade/feed/view controls, noise regeneration, and engine conversion without losing graph nodes.
+- **L1:** Run a Node VM DOM smoke with canvas and controls stubbed. Verify startup in graph mode, map/screen transform round-trip, click-to-spawn and source selection, live `Q` mutation including zero, persistent curves, grade/feed/view controls, noise regeneration, and engine conversion without losing graph nodes.
 - **L2 manual pass:**
   1. Generate the same seed twice at the same noise amplitude and confirm matching terrain; change the amplitude and confirm a visibly different generated terrain. Adjust inclination while running and confirm graph routing remains downhill.
   2. Click clear map: a new source appears with a `Q` popup; its channel joins the first river reached. Click the source and drag Q; verify only that source's discharge changes.
-  3. Retire one source and confirm its carved channel remains while other sources continue to flow.
+  3. Stop one source and confirm its channel contracts without disappearing while other sources continue to flow.
   4. Switch both engines while a multi-source graph exists; verify existing nodes and reaches remain and keep flowing.
   5. Cycle each sediment boundary, tight-bend rule, and all six views at normal and accelerated speed. Verify resize, narrow/mobile layout, and clicks in the map's letterboxed margins.

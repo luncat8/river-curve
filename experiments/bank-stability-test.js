@@ -82,6 +82,23 @@ for (let batch = 0; batch < 6; batch++) {
 }
 console.log('PASS Engine B 3000 steps: finite shores, no width floor, no jumps >6 cells, conserved mass');
 
+terrain.reset(23);
+graph.initReach('banks');
+const liveSource = graph.nodes.find((node) => node.kind === 'source');
+const liveReach = graph.reaches[0];
+for (let i = 0; i < 90; i++) graph.step(1 / 60);
+const widthBeforeQ = liveReach.channel.view.w.reduce((sum, width) => sum + width, 0) /
+	Math.max(1, liveReach.channel.view.nSpine);
+graph.setSourceDischarge(liveSource, 0.1);
+for (let i = 0; i < 120; i++) graph.step(1 / 60);
+const widthAfterQ = liveReach.channel.view.w.reduce((sum, width) => sum + width, 0) /
+	Math.max(1, liveReach.channel.view.nSpine);
+assert(widthAfterQ < widthBeforeQ, `Engine B live discharge did not contract shores: ${widthBeforeQ} -> ${widthAfterQ}`);
+graph.setSourceDischarge(liveSource, 0);
+for (let i = 0; i < 120; i++) graph.step(1 / 60);
+assert(liveSource.active && liveReach.active, 'Engine B removed a zero-discharge water curve');
+console.log(`PASS Engine B live Q contracts shores without retiring curves (${widthBeforeQ.toFixed(2)}->${widthAfterQ.toFixed(2)})`);
+
 terrain.reset(101);
 graph.initReach('banks');
 hydro.params.sourceFeed = 'loop';

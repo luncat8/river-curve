@@ -1,6 +1,5 @@
-// owns: lake-node river graph — node/reach pools, pioneer sources, universal intersection
-//        -> lake node, conductance flow/sediment split, oxbow retirement.
-// edit for: node caps and radii, contact thresholds, conductance law, flow minimums.
+// owns: persistent source/reach/lake network, live discharge routing, contacts and sediment flow.
+// edit for: node caps and radii, contact thresholds, conductance law, junction routing.
 
 (function () {
 	const MAX_NODES = 64;
@@ -15,8 +14,6 @@
 	const CONTACT_INTERVAL = 4;       // steps between intersection sweeps
 	const MERGES_PER_SWEEP = 4;
 	const SINK_REUSE_DIST = 10;
-	const Q_MIN = 0.03;               // starved branch floor
-	const STARVE_SHARE = 0.35;        // a starved branch survives only above this share
 	const POT_EPS = 1e-5;
 
 	// Segment grid: 8-cell buckets over the 128 x 256 map.
@@ -42,7 +39,7 @@
 		oxbowCount: 0,
 		initReach,
 		spawnSource,
-		removeSource,
+		setSourceDischarge,
 		setEngine,
 		refreshPotentials,
 		step,
@@ -389,11 +386,9 @@
 		return true;
 	}
 
-	function removeSource(node) {
+	function setSourceDischarge(node, discharge) {
 		if (!node || !node.active || node.kind !== 'source') return false;
-		node.qSrc = 0;
-		node.kind = 'lake';
-		node.pot = potential(node.x, node.y);
+		node.qSrc = Math.max(0, Number(discharge) || 0);
 		return true;
 	}
 
@@ -473,7 +468,7 @@
 			const by = sy + dy * t1;
 			for (let r = 0; r < graph.reaches.length; r++) {
 				const reach = graph.reaches[r];
-				if (!reach.active) continue;
+				if (!reach.active || reach.nodeIn === reach.nodeOut) continue;
 				const limit = 0.45 * (wPath + reachWidth(reach));
 				const view = reach.channel.view;
 				const n = channelN(reach);
@@ -576,6 +571,7 @@
 			let load = node.loadIn;
 			for (let k = 0; k < node.inCount; k++) {
 				const reach = reachPool[node.inReaches[k]];
+				if (reach.nodeIn === node.index) continue;
 				q += reach.Q;
 				load += reach.loadOut;
 			}
@@ -616,10 +612,12 @@
 		const to = nodePool[reach.nodeOut];
 		const length = reachLength(reach);
 		const drop = from.pot - to.pot;
-		const width = reachWidth(reach);
-		if (drop <= POT_EPS || width <= 0) return 0;
+		if (drop <= POT_EPS) return 0;
+		const seedQ = Math.max(reach.Q, from.qTotal);
+		const width = Math.max(reachWidth(reach), Math.min(0.5, hydro.equilibriumWidth(seedQ)));
 		const slope = drop / length;
-		const depth = reachDepth(reach);
+		const depth = terrain.depthForDischarge(seedQ);
+		if (width <= 0 || depth <= 0) return 0;
 		return width * depth * Math.sqrt(slope) / Math.max(length, width);
 	}
 
@@ -632,7 +630,6 @@
 		stepReaches(dt);
 		collectOutflow();
 		if (graph.stepCount % CONTACT_INTERVAL === 0) sweepContacts();
-		enforceFlow();
 	}
 
 	function isSinkTerminated(reach) {
@@ -680,62 +677,6 @@
 		loopSediment(sinkLoad);
 	}
 
-	function enforceFlow() {
-		const reaches = graph.reaches;
-		for (let i = 0; i < reaches.length; i++) {
-			const reach = reaches[i];
-			if (!reach.active) continue;
-			const from = nodePool[reach.nodeIn];
-			if (!from) continue;
-			if (reach.Q >= Q_MIN) continue;
-			// A single-outflow branch carries share 1 and survives any positive Q;
-			// only a fully dry branch (retired source, zero-drop uphill stub) falls below.
-			if (reach.Q / Math.max(1e-9, from.qTotal) >= STARVE_SHARE) continue;
-			flushLoadToTerrain(reach);
-			dropReach(reach);
-			i--;
-		}
-		// Retired sources leave a link-less lake node once its reach dries up; the
-		// carved basin stays in the terrain, the node itself should not linger.
-		for (let i = graph.nodes.length - 1; i >= 0; i--) {
-			const node = graph.nodes[i];
-			if (node.kind !== 'source' && node.inCount === 0 && node.outCount === 0) dropNode(node);
-		}
-	}
-
-	// Release a retired reach's sediment into the bed so mass is not lost.
-	function flushLoadToTerrain(reach) {
-		const view = reach.channel.view;
-		const n = channelN(reach);
-		if (n < 2) return;
-		for (let i = 0; i < n; i++) {
-			let amount = view.load[i];
-			if (!(amount > 0)) continue;
-			const cx = view.x[i];
-			const cy = view.y[i];
-			for (let py = -1; py <= 1 && amount > 1e-9; py++) {
-				for (let px = -1; px <= 1 && amount > 1e-9; px++) {
-					const x = Math.round(cx) + px;
-					const y = Math.round(cy) + py;
-					if (x < 0 || y < 0 || x >= terrain.W || y >= terrain.H) continue;
-					const idx = y * terrain.W + x;
-					const room = Math.max(0, terrain.hPlain - terrain.heights[idx]);
-					if (room <= 0) continue;
-					const add = Math.min(room, amount * 0.25);
-					terrain.heights[idx] = Math.fround(terrain.heights[idx] + add);
-					amount -= add;
-				}
-			}
-			if (amount > 1e-9) {
-				const x = Math.max(0, Math.min(terrain.W - 1, Math.round(cx)));
-				const y = Math.max(0, Math.min(terrain.H - 1, Math.round(cy)));
-				const idx = y * terrain.W + x;
-				terrain.heights[idx] = Math.fround(terrain.heights[idx] + amount);
-			}
-			view.load[i] = 0;
-		}
-	}
-
 	// ----------------------------------------------------------- contacts
 
 	function buildGrid() {
@@ -744,7 +685,7 @@
 		let widest = 0;
 		for (let i = 0; i < graph.reaches.length; i++) {
 			const reach = graph.reaches[i];
-			if (!reach.active) continue;
+			if (!reach.active || reach.nodeIn === reach.nodeOut) continue;
 			const view = reach.channel.view;
 			const n = channelN(reach);
 			for (let k = 0; k < n; k++) widest = Math.max(widest, view.w[k]);
@@ -891,8 +832,6 @@
 		if (!loop) return false;
 		const oxbow = loop.upstream;
 		if (oxbow && oxbow.active && oxbow.nodeIn === oxbow.nodeOut) {
-			flushLoadToTerrain(oxbow);
-			dropReach(oxbow);
 			graph.oxbowCount++;
 		}
 		return true;
