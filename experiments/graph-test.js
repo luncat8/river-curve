@@ -83,7 +83,7 @@ function check(name, ok, detail) {
 	const { terrain, graph } = load();
 	terrain.reset(101);
 	graph.initReach();
-	const second = graph.spawnSource(84, 24, 1.5, 64, 100);
+	const second = graph.spawnSource(84, 24, 1.5, 64);
 	check('confluence: second source spawned', !!second, `nodes=${graph.nodeCount}`);
 	let merged = false;
 	let drift = 0;
@@ -98,7 +98,7 @@ function check(name, ok, detail) {
 		const to = graph.nodeAt(reach.nodeOut);
 		if (to && to.outCount === 0) sinkQ += reach.Q;
 	}
-	const lakes = graph.nodes.filter(node => node.kind === 'lake');
+	const lakes = graph.nodes.filter(node => node.kind === 'lake' && !node.growing);
 	check('confluence: one shared lake with two inflows', merged && lakes.length === 1 &&
 		lakes[0].inCount === 2 && lakes[0].outCount === 1,
 		`lakes=${lakes.length} reaches=${graph.reachCount}`);
@@ -111,8 +111,8 @@ function check(name, ok, detail) {
 	const { terrain, graph } = load();
 	terrain.reset(7);
 	graph.initReach();
-	graph.spawnSource(40, 30, 0.8, 30, 120);
-	graph.spawnSource(100, 40, 1.2, 110, 150);
+	graph.spawnSource(40, 30, 0.8, 30);
+	graph.spawnSource(100, 40, 1.2, 110);
 	let maxErr = 0;
 	let drift = 0;
 	for (let s = 0; s < 900; s++) {
@@ -141,7 +141,8 @@ function check(name, ok, detail) {
 	for (let s = 0; s < 6000; s++) {
 		graph.step(1 / 60);
 		if (s % 10) continue;
-		lakes = Math.max(lakes, graph.nodes.filter(node => node.kind === 'lake').length);
+		// A growing head is a terminal lake by construction, not a bend closure.
+		lakes = Math.max(lakes, graph.nodes.filter(node => node.kind === 'lake' && !node.growing).length);
 	}
 	const metrics = reachMetrics(graph);
 	const reach = graph.reaches[0];
@@ -163,10 +164,12 @@ function check(name, ok, detail) {
 	let lakes = 0;
 	let maxReaches = 0;
 	let drift = 0;
-	for (let s = 0; s < 5000; s++) {
+	// The growth phase delays meander development by ~1800 steps against the
+	// old full-length line, so the pinch lands later than it used to.
+	for (let s = 0; s < 6200; s++) {
 		graph.step(1 / 60);
 		if (s % 5) continue;
-		lakes = Math.max(lakes, graph.nodes.filter(node => node.kind === 'lake').length);
+		lakes = Math.max(lakes, graph.nodes.filter(node => node.kind === 'lake' && !node.growing).length);
 		maxReaches = Math.max(maxReaches, graph.reachCount);
 		drift = Math.max(drift, Math.abs(graph.systemMass() - graph.initialMass) / Math.abs(graph.initialMass));
 	}
@@ -230,16 +233,55 @@ function nearCurve(view, n, x, y, radius) {
 	return false;
 }
 
-// ------------------------------------------------------------ downhill only
+// ------------------------------------------------------------ downhill growth
 {
 	const { terrain, graph } = load();
 	terrain.reset(5);
 	graph.initReach();
-	const up = graph.spawnSource(30, 120, 1.0, 30, 60);
-	check('downhill: uphill pioneer spawned', !!up, `reaches=${graph.reachCount}`);
-	for (let s = 0; s < 60; s++) graph.step(1 / 60);
-	const alive = graph.reaches.some(reach => graph.nodeAt(reach.nodeIn) === up && reach.Q > 0);
-	check('downhill: uphill reach never carries flow', !alive, `reaches=${graph.reachCount}`);
+	// The boot river starts as a source and a short head, never a drawn line.
+	const boot = graph.reaches[0];
+	const bootLength = Math.hypot(
+		boot.channel.x[boot.channel.n - 1] - boot.channel.x[0],
+		boot.channel.y[boot.channel.n - 1] - boot.channel.y[0]);
+	check('growth: the boot river starts as a source and a short head',
+		bootLength < 30 && graph.nodes.length === 2 && graph.nodes.some(n => n.growing),
+		`len=${bootLength.toFixed(1)} nodes=${graph.nodes.length}`);
+	let reachedEdge = false;
+	let minWet = 1;
+	for (let s = 0; s < 2600; s++) {
+		graph.step(1 / 60);
+		const sink = graph.nodes.find(node => node.kind === 'sink');
+		if (sink) reachedEdge = true;
+		if (s % 25 !== 0) continue;
+		const view = boot.channel.view;
+		let dry = 0;
+		for (let i = 1; i < boot.channel.n - 1; i++) {
+			if (terrain.sampleHeight(view.x[i], view.y[i]) >= terrain.hWater) dry++;
+		}
+		minWet = Math.min(minWet, 1 - dry / Math.max(1, boot.channel.n - 2));
+	}
+	check('growth: the head reaches the map edge and becomes a sink', reachedEdge,
+		`nodes=${graph.nodes.map(n => n.kind).join(',')}`);
+	check('growth: the channel stays carved behind the head', minWet > 0.97,
+		`minWet=${minWet.toFixed(3)}`);
+
+	// A source with an uphill-aimed column still only ever descends.
+	const tributary = graph.spawnSource(30, 120, 1.0, 30);
+	check('downhill: source spawns a growing reach', !!tributary, `reaches=${graph.reachCount}`);
+	const reach = graph.reaches.find(item => item.nodeIn === tributary.index);
+	const head = graph.nodeAt(reach.nodeOut);
+	const startY = head.y;
+	let climbed = false;
+	let flowed = false;
+	for (let s = 0; s < 600; s++) {
+		graph.step(1 / 60);
+		if (head.y < startY - 1e-9) climbed = true;
+		if (reach.Q > 0) flowed = true;
+	}
+	check('downhill: the head never climbs the map', !climbed,
+		`startY=${startY} endY=${head.y.toFixed(1)}`);
+	check('downhill: the descending reach carries flow', flowed && head.y > startY,
+		`endY=${head.y.toFixed(1)} Q=${reach.Q.toFixed(2)}`);
 }
 
 console.log(failures.length === 0 ? 'ALL PASS' : `${failures.length} FAILED`);

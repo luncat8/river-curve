@@ -1,6 +1,9 @@
 // owns: 128x256 heightmap, deterministic noise, slope hook, fractional cut/fill, mass sum.
 // edit for: elevation constants, noise octaves, virtual slope, stamping budgets.
 
+// Heights are detrended: they hold elevation relative to the tilted plane, so
+// carving constants and color bands stay in one small band. The tilt itself is
+// terrain.slope and the true elevation is E = height - slope * y everywhere.
 const terrain = {
 	W: 128,
 	H: 256,
@@ -8,18 +11,20 @@ const terrain = {
 	hPlain: 0.50,
 	hWater: 0.45,
 	hWaterFill: 0,
+	bandMin: 0.46,
+	bandMax: 0.55,
 	depthScale: 0.10,
 	slope: 0.081,
 	noiseAmplitude: 2.30,
 	bedMode: 'dynamic',
 	heights: new Float32Array(128 * 256),
-	waterSurface: new Float32Array(128 * 256),
 	stampResult: { cut: 0, fill: 0 },
 	initialMass: 0,
 	_rngState: 0,
 	reset,
 	totalMass,
 	localSlope,
+	elevationRange,
 	carveCrossSection,
 	sampleHeight,
 	depthForDischarge,
@@ -36,9 +41,8 @@ function reset(seed) {
 	addNoiseOctave(16, 32, 0.005 * amplitude);
 	addNoiseOctave(32, 64, 0.003 * amplitude);
 	for (let k = 0; k < terrain.SIZE; k++) {
-		terrain.heights[k] = Math.fround(terrainClamp(terrain.heights[k], 0.46, 0.55));
+		terrain.heights[k] = Math.fround(terrainClamp(terrain.heights[k], terrain.bandMin, terrain.bandMax));
 	}
-	terrain.waterSurface.fill(0);
 	terrain.hWaterFill = Math.fround(terrain.hWater + 2 ** -24);
 	terrain.initialMass = terrain.totalMass();
 	return terrain;
@@ -94,17 +98,26 @@ function totalMass() {
 	return sum;
 }
 
+// Along-flow grade of E = h - slope*y: positive when the flow descends. The
+// noise term is the negated height gradient so it agrees with graph.potential.
 function localSlope(x, y, tx, ty) {
 	if (terrain.bedMode === 'fixed') return Math.max(1e-4, terrain.slope * ty);
 	const forward = sampleHeight(x + tx, y + ty);
 	const backward = sampleHeight(x - tx, y - ty);
-	return (forward - backward) * 0.5 + terrain.slope * ty;
+	return (backward - forward) * 0.5 + terrain.slope * ty;
+}
+
+// The full span of E over the generated band, for tinting the elevation view.
+const elevationBounds = { min: 0, max: 0 };
+function elevationRange() {
+	elevationBounds.min = terrain.bandMin - terrain.slope * (terrain.H - 1);
+	elevationBounds.max = terrain.bandMax;
+	return elevationBounds;
 }
 
 function carveCrossSection(cx, cy, nx, ny, wLeft, wRight, hBed, erodeBudget, depositLoad) {
 	const result = terrain.stampResult;
 	const heights = terrain.heights;
-	const waterSurface = terrain.waterSurface;
 	const hWater = terrain.hWater;
 	const width = terrain.W;
 	let cut = 0;
@@ -142,7 +155,6 @@ function carveCrossSection(cx, cy, nx, ny, wLeft, wRight, hBed, erodeBudget, dep
 				if (dh > 0) {
 					heights[idx] = oldHeight - dh;
 					cut += oldHeight - heights[idx];
-					waterSurface[idx] = Math.max(0, hWater - heights[idx]);
 				}
 				continue;
 			}
@@ -153,7 +165,6 @@ function carveCrossSection(cx, cy, nx, ny, wLeft, wRight, hBed, erodeBudget, dep
 					const target = Math.min(hWater, oldHeight + dh);
 					heights[idx] = target === hWater ? terrain.hWaterFill : target;
 					fill += heights[idx] - oldHeight;
-					waterSurface[idx] = Math.max(0, hWater - heights[idx]);
 				}
 			}
 		}

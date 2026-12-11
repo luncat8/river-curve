@@ -28,6 +28,7 @@ const hydro = {
 	equilibriumWidth,
 	equilibriumLoad,
 	solveCrossSection,
+	applyWaterWidthResponse,
 	advectLoad,
 	effectiveCurvature,
 	bendScales,
@@ -168,7 +169,12 @@ function solveCrossSection(state, i, dt) {
 		dnRight -= deposit * scales[0];
 	}
 	clampDisplacements(state, i, width, dnLeft, dnRight);
-	const cutDemand = (Math.max(0, state.dnLeft[i]) + Math.max(0, state.dnRight[i])) *
+	// A station can arrive on uncarved plain through displacement smoothing or
+	// resampling with no morphological demand of its own; guaranteeing the bed
+	// keeps the channel wet, and the cut is booked to the load like any other.
+	const hBed = terrain.hWater - state.d[i];
+	const bedNeed = state.Q > 0 ? Math.max(0, terrain.sampleHeight(state.x[i], state.y[i]) - hBed) : 0;
+	const cutDemand = bedNeed + (Math.max(0, state.dnLeft[i]) + Math.max(0, state.dnRight[i])) *
 		spline.DS * Math.max(0.02, terrain.hPlain - terrain.hWater + state.d[i]);
 	const fillDemand = Math.min(state.load[i],
 		(-Math.min(0, state.dnLeft[i]) - Math.min(0, state.dnRight[i])) * spline.DS * state.d[i]);
@@ -180,7 +186,7 @@ function solveCrossSection(state, i, dt) {
 	}
 	const half = width * 0.5;
 	terrain.carveCrossSection(state.x[i], state.y[i], state.nx[i], state.ny[i],
-		half + state.dnLeft[i], half + state.dnRight[i], terrain.hWater - state.d[i],
+		half + state.dnLeft[i], half + state.dnRight[i], hBed,
 		cutDemand, fillDemand);
 	const result = terrain.stampResult;
 	state.load[i] += result.cut - result.fill;

@@ -96,10 +96,15 @@ function blitTerrain() {
 	const pixels = render.pixels32;
 	const heights = terrain.heights;
 	const hWater = terrain.hWater;
+	const slope = terrain.slope;
+	const range = terrain.elevationRange();
+	const span = Math.max(1e-6, range.max - range.min);
 	for (let k = 0; k < terrain.SIZE; k++) {
 		const h = heights[k];
 		if (render.viewMode === 'elevation') {
-			const t = renderClamp((h - 0.30) / 0.25, 0, 1);
+			// Tint by E so the map inclination and the river's descent are visible;
+			// the detrended relief keeps the noise texture and the carved gorge.
+			const t = renderClamp((h - slope * ((k / render.W) | 0) - range.min) / span, 0, 1);
 			const shade = renderClamp(0.78 + terrainLocalRelief(k) * 7, 0.45, 1.15);
 			pixels[k] = packColor(28 + 180 * t * shade, 36 + 165 * t * shade, 45 + 132 * t * shade);
 			continue;

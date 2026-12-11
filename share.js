@@ -105,7 +105,9 @@
 			if (!param) continue;
 			param.set(pair.slice(eq + 1));
 			applied++;
-			if (id === 'seed' || id === 'noise') rebuild = true;
+			// Noise is live now: its setter regenerates the heightmap under the
+			// river, so only a seed change still needs the full map rebuild.
+			if (id === 'seed') rebuild = true;
 		}
 		syncUrl();
 		if (rebuild) gui.resetMap();

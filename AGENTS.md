@@ -52,12 +52,12 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	terrain.js — owns 128x256 heightmap, deterministic noise amplitude, global inclination, slope hook, fractional cut/fill, mass sum.
+	terrain.js — owns 128x256 heightmap, deterministic noise amplitude, global inclination, the detrended E = h − slope·y convention, slope hook, fractional cut/fill, mass sum.
 	spline.js — owns arc-length resampling, Frenet frames, signed curvature + causal kappaLag, bend runs (theta, runLen).
 	hydro.js — owns the Manning depth/width law, cross-section balance, scale-aware bend gain, bounded width response, sediment advection.
-	channel.js — owns the channel model: one water curve per reach, derived L/R shores, Channel contract, map re-stamp.
+	channel.js — owns the channel model: one water curve per reach, derived L/R shores, head growth (growHead), Channel contract, map re-stamp.
 	contacts.js — owns reach geometry queries, the contact sweep and its grid, junction splitting, the curve buffers a split is cut from.
-	graph.js — owns persistent source/reach/lake network, live discharge routing, junction placement, sediment feed loop, map regeneration; flow never retires curves.
+	graph.js — owns persistent source/reach/lake network, head growth from a placed source (rivers are never pre-drawn as lines), live discharge routing, junction placement, sediment feed loop, map regeneration; flow never retires curves.
 	render.js — owns stage-fitted 1:2 canvas, viewport/map transforms, terrain pixels, vector/diagnostic overlays.
 	gui.js — owns sidebar controls, the parameter registry (id/get/set/format/default), click-to-spawn source + floating Q slider, stop-water action.
 	share.js — owns parameter checkpoint/diff, URL settings hash, clipboard exports, and the rc1 river serialization format.
@@ -140,8 +140,9 @@ Scope = blast radius of the change. Never "run everything to be safe".
 Active plan roadmap (implement in order, archive each completed plan + worklog to `archive/`):
 1. `archive/0.3.0-plan.md` — Engine B bank splines + live A/B conversion. done; superseded by 0.5.0.
 2. `0.5.0-plan.md` — one water curve with derived shores (`channel.js`), scale-aware bend response, map regeneration under a live river. done (see `archive/0.5.0-worklog.md`).
-3. `gui.1-plan.md` — GUI controls, clickable sources + floating `Q` slider, debug views.
-4. `exp.1-plan.md` — headless scenario suite. Bootstrapped by `experiments/harness.js`; the rest of exp.1 is optional polish.
+3. `0.6.0-plan.md` — rivers grow downhill from a placed source (no seeded lines), consistent E convention so inclination drives flow, live noise amplitude. done (see `archive/0.6.0-worklog.md`).
+4. `gui.1-plan.md` — GUI controls, clickable sources + floating `Q` slider, debug views.
+5. `exp.1-plan.md` — headless scenario suite. Bootstrapped by `experiments/harness.js`; the rest of exp.1 is optional polish.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

@@ -58,6 +58,7 @@ function createChannel() {
 		initialMass: 0,
 	};
 	inst.initReach = (x0, y0, x1, y1, q, amp) => initReach(inst, x0, y0, x1, y1, q, amp);
+	inst.growHead = (x, y) => growHead(inst, x, y);
 	inst.restamp = () => restamp(inst);
 	inst.stepReach = dt => stepReach(inst, dt);
 	inst.exportState = () => inst.view;
@@ -125,6 +126,24 @@ function initReach(inst, sourceX, sourceY, sinkX, sinkY, discharge, amplitude) {
 	return inst;
 }
 
+// Advance a growing reach: pin the tail at the new head, then cut the fresh bed
+// down over several passes and book the removed mass to the tail's load, so the
+// water front always sits on wet ground without drifting the system mass.
+function growHead(inst, headX, headY) {
+	inst.sinkX = headX;
+	inst.sinkY = headY;
+	const last = inst.n - 1;
+	inst.x[last] = headX;
+	inst.y[last] = headY;
+	let cut = 0;
+	for (let pass = 0; pass < 10; pass++) {
+		stampSection(inst, last, 0, 0);
+		cut += terrain.stampResult.cut;
+		if (terrain.stampResult.cut < 1e-6) break;
+	}
+	inst.load[last] += cut;
+}
+
 // A regenerated heightmap is plain again; carving the existing water curve into
 // it is what lets terrain generation change under a live river.
 function restamp(inst) {
@@ -158,6 +177,10 @@ function stepReach(inst, dt) {
 	inst.dnLeft.fill(0);
 	inst.dnRight.fill(0);
 	for (let i = 1; i < inst.n - 1; i++) hydro.solveCrossSection(inst, i, dt);
+	// The pinned source and head stations carry no cross-section solve, but their
+	// water still drains and returns with the discharge.
+	hydro.applyWaterWidthResponse(inst, 0, dt, inst.w[0]);
+	hydro.applyWaterWidthResponse(inst, inst.n - 1, dt, inst.w[inst.n - 1]);
 	hydro.rebalanceLoad(inst.load, inst.n,
 		loadBeforeSolve + inst.cutTotal - inst.fillTotal);
 	smoothDisplacements(inst);
@@ -208,6 +231,8 @@ function applyDisplacements(inst) {
 	inst.y[0] = inst.sourceY;
 	inst.x[last] = inst.sinkX;
 	inst.y[last] = inst.sinkY;
+	inst.w[0] = Math.max(0, inst.w[0] + inst.dnLeft[0] + inst.dnRight[0]);
+	inst.w[last] = Math.max(0, inst.w[last] + inst.dnLeft[last] + inst.dnRight[last]);
 }
 
 function resampleReach(inst) {

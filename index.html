@@ -102,7 +102,7 @@
 		<legend>Terrain generation</legend>
 		<div class="control"><label for="ui-slope">Map inclination <output id="ui-slope-out">0.081</output></label><input id="ui-slope" type="range" min="0.002" max="0.10" step="0.001" value="0.081"></div>
 		<div class="control"><label for="ui-noise">Heightmap noise amplitude <output id="ui-noise-out">2.30×</output></label><input id="ui-noise" type="range" min="0" max="3" step="0.05" value="2.30"></div>
-		<p class="hint">Generating a new map keeps the live river and carves it into the new terrain.</p>
+		<p class="hint">Noise applies immediately: the heightmap rebuilds under the live river. Generate map reseeds the same way.</p>
 		<div class="control"><label for="ui-seed">Random seed</label><div class="seed-row"><input id="ui-seed" type="number" min="0" max="4294967295" step="1" value="3"><button class="primary" id="ui-reset" type="button">Generate map</button></div></div>
 	</fieldset>
 	<fieldset>
@@ -130,7 +130,7 @@
 		</div>
 		<p class="hint">Compact node and reach lines sized for pasting into a chat; the flow variant adds discharge and sediment.</p>
 	</fieldset>
-		<p class="hint">Click an empty point to create a water source. New channels join at river contact. Right-click a source to stop its discharge; its shores remain and settle as flow drains away.</p>
+		<p class="hint">Click an empty point to create a water source; its channel flows downhill and joins the rivers it meets. Right-click a source to stop its discharge; its shores remain and settle as flow drains away.</p>
 	<div id="ui-status" aria-live="polite">Starting watershed…</div>
 </aside>
 <main class="stage" id="ui-stage">

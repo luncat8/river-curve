@@ -30,7 +30,14 @@ const guiParams = [
 		} },
 	{ id: 'noise', el: 'ui-noise', evt: 'input', fmt: v => v.toFixed(2),
 		get: () => terrain.noiseAmplitude,
-		set: v => { terrain.noiseAmplitude = setRange('ui-noise', 'ui-noise-out', v, 2, '×'); } },
+		// Amplitude is live: the heightmap rebuilds under the running river, so the
+		// slider works during the simulation instead of arming the next rebuild.
+		set: v => {
+			const value = setRange('ui-noise', 'ui-noise-out', v, 2, '×');
+			if (value === terrain.noiseAmplitude) return;
+			terrain.noiseAmplitude = value;
+			graph.regenerate(Number($('ui-seed').value) >>> 0);
+		} },
 	{ id: 'seed', el: 'ui-seed', evt: 'change', fmt: v => String(v),
 		get: () => Number($('ui-seed').value) >>> 0,
 		set: v => { $('ui-seed').value = Math.min(4294967295, Math.max(0, Math.floor(Number(v) || 0))); } },
@@ -142,7 +149,7 @@ function onMapClick(event) {
 		return;
 	}
 	selectSource(source);
-	setStatus('Water source added. Its channel joins the first river it reaches.');
+	setStatus('Water source added. Its channel flows downhill until it meets another river or the map edge.');
 }
 
 function onMapContextMenu(event) {

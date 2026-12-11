@@ -258,6 +258,10 @@
 		downstream.sibling = upstream.id;
 		upstream.generation = reach.generation + 1;
 		downstream.generation = reach.generation + 1;
+		// The staged boundary outflow still travels to the old out node; it
+		// moves to the downstream piece or systemMass drops at every split.
+		downstream.loadOut = reach.loadOut;
+		reach.loadOut = 0;
 		graph.dropReach(reach);
 		return { upstream, downstream };
 	}

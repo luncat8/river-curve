@@ -226,9 +226,15 @@ check('source_stop_keeps_curve', sourceNode.qSrc === 0 && sourceNode.active &&
 // ------------------------------------------------------------ regeneration
 
 const beforeSeed = 3;
+const heightsBeforeNoise = checksum(app.terrain.heights);
 app.elements['ui-seed'].value = '123';
 app.elements['ui-noise'].value = '1.10';
 app.elements['ui-noise'].fire('input');
+// Amplitude is live: the heightmap rebuilds the moment the slider moves, and
+// the running river survives the swap.
+check('noise_live_regenerates', checksum(app.terrain.heights) !== heightsBeforeNoise &&
+	app.graph.reachCount === 1 && app.graph.nodes.length === 2,
+	'reaches=' + app.graph.reachCount + ' nodes=' + app.graph.nodes.length);
 app.elements['ui-reset'].fire('click');
 const regenerated = app.graph.systemMass() - app.graph.initialMass;
 check('regenerate_keeps_watershed', app.graph.reachCount === 1 && app.graph.nodes.length === 2 &&

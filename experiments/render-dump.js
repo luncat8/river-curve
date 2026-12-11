@@ -115,7 +115,7 @@ api.graph.initReach();
 const source = api.graph.nodes.find(node => node.kind === 'source');
 const t0 = Date.now();
 if (scenario === 'confluence') {
-	api.graph.spawnSource(84, 24, 1.5, 64, 100);
+	api.graph.spawnSource(84, 24, 1.5, 64);
 } else if (scenario === 'flood') {
 	source.qSrc = 6;
 }

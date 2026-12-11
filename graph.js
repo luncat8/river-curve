@@ -1,5 +1,5 @@
-// owns: persistent source/reach/lake network, live discharge routing, junction policy, map regeneration.
-// edit for: node caps, junction placement, conductance law, sediment feed.
+// owns: persistent source/reach/lake network, head growth, live discharge routing, junction policy, map regeneration.
+// edit for: node caps, growth rate/steering, junction placement, conductance law, sediment feed.
 (function () {
 	const MAX_NODES = 64;
 	const MAX_REACHES = 96;
@@ -8,8 +8,32 @@
 	// Junction tuning, in map cells. A contact becomes a lake whose radius covers
 	// roughly two thirds of a channel width.
 	const NODE_REUSE_FACTOR = 1.5;
-	const SINK_REUSE_DIST = 10;
 	const POT_EPS = 1e-5;
+
+	// Head growth: how far a source is seeded from its head, how fast the head
+	// advances per step, and the candidate turn/steering trade in potential units.
+	const GROW_SEED = 14;
+	const GROW_RATE = 0.12;
+	const GROW_TURN = 0.0015;
+	// The head slips laterally toward its target column (and the wave seed) at a
+	// bounded rate; descent candidates stay pure slope, so the grown course is a
+	// smooth sine instead of a turn-penalty zigzag.
+	const GROW_SLIP = 0.06;
+	const GROW_ATTACH = 1.5;
+	// A sine on the grown course is the meander seed: a dead-straight line has
+	// zero curvature and migration has nothing to amplify. The amplitude has to
+	// dominate the grid-scale zigzag from birth or the bend budget reads the
+	// zigzag's sign flips as short runs and tapers migration to a stall.
+	const GROW_WAVE_AMP = 4;
+	const GROW_WAVE = 2 * Math.PI / 77;
+	const GROW_TURN_STEP = 7.5 * Math.PI / 180;
+	const candSin = new Float64Array(9);
+	const candCos = new Float64Array(9);
+	for (let k = -4; k <= 4; k++) {
+		candSin[k + 4] = Math.sin(k * GROW_TURN_STEP);
+		candCos[k + 4] = Math.cos(k * GROW_TURN_STEP);
+	}
+	const growScratch = [];
 
 	const graph = {
 		MAX_NODES,
@@ -64,6 +88,7 @@
 			inCount: 0, outCount: 0,
 			inReaches: new Int32Array(MAX_LINKS),
 			outReaches: new Int32Array(MAX_LINKS),
+			growing: false, targetX: 0, approach: null,
 		};
 	}
 
@@ -105,6 +130,9 @@
 		node.loadTotal = 0;
 		node.inCount = 0;
 		node.outCount = 0;
+		node.growing = false;
+		node.targetX = node.x;
+		node.approach = null;
 		node.pot = potential(node.x, node.y);
 		graph.nodeCount++;
 		graph.nodes.push(node);
@@ -160,6 +188,8 @@
 		node.qTotal = 0;
 		node.loadIn = 0;
 		node.loadTotal = 0;
+		node.growing = false;
+		node.approach = null;
 		graph.nodeCount--;
 		const at = graph.nodes.indexOf(node);
 		if (at >= 0) graph.nodes.splice(at, 1);
@@ -190,11 +220,12 @@
 	}
 
 	function stampLake(node) {
-		// Lake basins are excavated from the bed; the spoil is booked to the source as
-		// initial load so systemMass() stays invariant through node creation.
+		// Lake basins are excavated from the bed; the spoil is booked to the node's
+		// staged load so systemMass() stays invariant through node creation.
 		const before = terrain.totalMass();
 		stampLakeBasin(node);
 		node.excavated = Math.max(0, before - terrain.totalMass());
+		node.loadIn += node.excavated;
 	}
 
 	function stampLakeBasin(node) {
@@ -223,18 +254,38 @@
 
 	// ------------------------------------------------------------ setup
 
+	// The boot watershed is a source and a growing head: no line is drawn across
+	// the map, the reach advances downhill and terminates on its own.
 	function initReach() {
 		resetGraph();
 		hydro.ownsFeed = true;
 		const source = addNode('source', 64, 24, 1.0);
 		stampLake(source);
-		const sink = addNode('sink', 64, terrain.H - 1, 0);
-		stampLake(sink);
-		const reach = addReach(source, sink);
-		reach.channel.initReach(source.x, source.y, sink.x, sink.y, 1.0, 0.15);
+		const head = addHead(source.x, Math.min(terrain.H - 2, source.y + GROW_SEED), source.x);
+		if (!head) {
+			dropNode(source);
+			return graph;
+		}
+		const reach = addReach(source, head);
+		if (!reach) {
+			dropNode(head);
+			dropNode(source);
+			return graph;
+		}
+		reach.channel.initReach(source.x, source.y, head.x, head.y, 1.0, 0.15);
 		reach.Q = 1.0;
 		graph.initialMass = systemMass();
 		return graph;
+	}
+
+	// A terminal head the reach can advance. Heads carry no basin of their own:
+	// the channel carves the path, and a head that settles becomes a stamped lake.
+	function addHead(x, y, targetX) {
+		const head = addNode('lake', x, y, 0);
+		if (!head) return null;
+		head.growing = true;
+		head.targetX = targetX;
+		return head;
 	}
 
 	function resetGraph() {
@@ -248,6 +299,8 @@
 			node.loadTotal = 0;
 			node.inCount = 0;
 			node.outCount = 0;
+			node.growing = false;
+			node.approach = null;
 		}
 		for (let i = 0; i < MAX_REACHES; i++) {
 			const reach = reachPool[i];
@@ -308,34 +361,25 @@
 		return best;
 	}
 
-	function sinkAt(x, y) {
-		const existing = findNode(x, y, SINK_REUSE_DIST);
-		if (existing && existing.kind === 'sink') return existing;
-		const sink = addNode('sink', x, y, 0);
-		stampLake(sink);
-		return sink;
-	}
-
-	// A source with a pioneer reach aimed at (targetX, targetY), defaulting to the
-	// downstream map edge.
-	function spawnSource(x, y, qSrc, targetX, targetY) {
+	// A source with a short downhill pioneer: it joins an existing river on contact,
+	// otherwise it grows from the head, steering toward targetX (default: its column).
+	function spawnSource(x, y, qSrc, targetX) {
 		const source = addNode('source', x, y, qSrc);
 		if (!source) return null;
 		stampLake(source);
-		const tx = targetX === undefined ? x : targetX;
-		const ty = targetY === undefined ? terrain.H - 1 : targetY;
-		const ex = clampX(tx);
-		const ey = Math.max(1, Math.min(terrain.H - 1, ty));
 		qSrc = Math.max(0, qSrc);
 		source.qSrc = qSrc;
-		const joined = findPathHit(source.x, source.y, ex, ey, qSrc, source);
-		const end = joined || sinkAt(ex, ey);
+		const column = targetX === undefined ? source.x : clampX(targetX);
+		const seedY = Math.min(terrain.H - 2, source.y + GROW_SEED);
+		const joined = findPathHit(source.x, source.y, source.x, seedY, qSrc, source);
+		const end = joined || addHead(source.x, seedY, column);
 		if (!end) {
 			dropNode(source);
 			return null;
 		}
 		const reach = addReach(source, end);
 		if (!reach) {
+			if (!joined) dropNode(end);
 			dropNode(source);
 			return null;
 		}
@@ -406,6 +450,198 @@
 		return lake;
 	}
 
+	// -------------------------------------------------------------- growth
+
+	// Advance every terminal growing head that carries water.
+	function growHeads() {
+		let count = 0;
+		for (let i = 0; i < graph.reaches.length; i++) {
+			const reach = graph.reaches[i];
+			if (growsNow(reach)) growScratch[count++] = reach;
+		}
+		for (let i = 0; i < count; i++) {
+			const reach = growScratch[i];
+			if (growsNow(reach)) stepHead(reach, nodePool[reach.nodeOut]);
+		}
+		growScratch.length = 0;
+	}
+
+	function growsNow(reach) {
+		if (!reach.active || reach.Q <= 0) return false;
+		const head = reach.nodeOut >= 0 ? nodePool[reach.nodeOut] : null;
+		return !!head && head.growing && head.outCount === 0;
+	}
+
+	// One step of a head: walk to an attached node, stop at the map edge, pick the
+	// best descent candidate, resolve a contact, or stall into a pond.
+	function stepHead(reach, head) {
+		if (head.approach) {
+			if (head.approach.active) {
+				walkToNode(reach, head, head.approach);
+				return;
+			}
+			head.approach = null;
+		}
+		if (atMapEdge(head)) {
+			becomeSink(reach, head);
+			return;
+		}
+		const channel = reach.channel;
+		const last = channel.n - 1;
+		const tx = channel.tx[last];
+		const ty = channel.ty[last];
+		let bestScore = Infinity;
+		let bestX = head.x;
+		let bestY = head.y;
+		for (let k = -4; k <= 4; k++) {
+			const c = candCos[k + 4];
+			const s = candSin[k + 4];
+			const px = clampX(head.x + (tx * c - ty * s) * GROW_RATE);
+			const py = clampY(head.y + (tx * s + ty * c) * GROW_RATE);
+			// Global descent only: the bed's noise field dominates a single
+			// step's descent and would kink the course, and the bend budget
+			// counts raw-kappa spikes as turn, stalling meander growth.
+			const score = -terrain.slope * py + GROW_TURN * Math.abs(k);
+			if (score < bestScore) {
+				bestScore = score;
+				bestX = px;
+				bestY = py;
+			}
+		}
+		// Water never climbs: without a descent the head ponds where it stands.
+		if (bestY <= head.y) {
+			becomePond(head);
+			return;
+		}
+		const target = head.targetX + GROW_WAVE_AMP * Math.sin(bestY * GROW_WAVE);
+		const slip = Math.max(-GROW_SLIP, Math.min(GROW_SLIP, target - bestX));
+		bestX = clampX(bestX + slip);
+		const hit = findGrowthContact(reach, head.x, head.y, bestX, bestY);
+		if (hit) {
+			resolveGrowthContact(reach, head, hit);
+			return;
+		}
+		moveHead(reach, head, bestX, bestY);
+		if (atMapEdge(head)) becomeSink(reach, head);
+	}
+
+	const growHit = { reach: null, seg: 0, t: 0, px: 0, py: 0 };
+
+	// The first river within the water the head carries, over the step it is about
+	// to take. The head's own curve is left to the contact sweep.
+	function findGrowthContact(reach, ax, ay, bx, by) {
+		const ownWidth = contacts.reachWidth(reach);
+		for (let r = 0; r < graph.reaches.length; r++) {
+			const other = graph.reaches[r];
+			if (!other.active || other === reach) continue;
+			// Reach already joined to ours through a shared node: touching there is
+			// the join itself, not a new junction (same rule as the contact sweep).
+			if (other.nodeOut === reach.nodeIn || other.nodeIn === reach.nodeOut) continue;
+			const limit = 0.45 * (ownWidth + contacts.reachWidth(other));
+			const view = other.channel.view;
+			const n = other.channel.n;
+			for (let j = 0; j + 1 < n; j++) {
+				const d = contacts.closestSegments(ax, ay, bx, by,
+					view.x[j], view.y[j], view.x[j + 1], view.y[j + 1]);
+				if (d > limit) continue;
+				const scratch = contacts.scratch;
+				growHit.reach = other;
+				growHit.seg = j;
+				growHit.t = scratch[5];
+				growHit.px = 0.5 * (scratch[0] + scratch[2]);
+				growHit.py = 0.5 * (scratch[1] + scratch[3]);
+				return growHit;
+			}
+		}
+		return null;
+	}
+
+	// Land the head on the contact: walk to a node that already sits there, or turn
+	// the head into the junction and split the crossed reach through it.
+	function resolveGrowthContact(reach, head, hit) {
+		const width = Math.max(contacts.reachWidth(hit.reach), contacts.reachWidth(reach));
+		const reused = findNode(hit.px, hit.py, NODE_REUSE_FACTOR * Math.max(2.5, 0.65 * width));
+		if (reused && reused !== head) {
+			head.approach = reused;
+			return;
+		}
+		moveHead(reach, head, clampX(hit.px), clampY(hit.py));
+		if (!contacts.splitReach(graph, hit.reach, hit.seg, hit.t, head)) {
+			// The hit sat on the crossed reach's end segment: walk to that node.
+			const other = hit.reach;
+			const a = nodePool[other.nodeIn];
+			const b = nodePool[other.nodeOut];
+			const da = a.active ? (a.x - head.x) * (a.x - head.x) + (a.y - head.y) * (a.y - head.y) : Infinity;
+			const db = b.active ? (b.x - head.x) * (b.x - head.x) + (b.y - head.y) * (b.y - head.y) : Infinity;
+			head.approach = da <= db ? a : b;
+			return;
+		}
+		head.r = Math.max(2.5, 0.65 * width);
+		stampLake(head);
+		head.growing = false;
+		graph.onContact(1);
+	}
+
+	function walkToNode(reach, head, target) {
+		const dx = target.x - head.x;
+		const dy = target.y - head.y;
+		const dist = Math.hypot(dx, dy);
+		if (dist <= GROW_ATTACH) {
+			attachHead(reach, head, target);
+			return;
+		}
+		const step = Math.min(GROW_RATE, dist);
+		moveHead(reach, head, head.x + dx / dist * step, head.y + dy / dist * step);
+	}
+
+	// The head reaches an existing node: relink the reach to it and retire the
+	// head, so the tail lands on the node without a jump.
+	function attachHead(reach, head, target) {
+		head.approach = null;
+		// Attaching to the reach's own in-node would close a zero-drop self loop.
+		if (target.index === reach.nodeIn || target.inCount >= MAX_LINKS) {
+			becomePond(head);
+			return;
+		}
+		target.inReaches[target.inCount++] = reach.index;
+		head.inCount = shrink(head.inReaches, head.inCount, reach.index);
+		// Staged outflow and settled sediment move with the reach to its new out node.
+		target.loadIn += reach.loadOut + head.loadIn;
+		reach.loadOut = 0;
+		head.loadIn = 0;
+		reach.nodeOut = target.index;
+		reach.channel.growHead(target.x, target.y);
+		dropNode(head);
+	}
+
+	function moveHead(reach, head, x, y) {
+		head.x = x;
+		head.y = y;
+		head.pot = potential(x, y);
+		reach.channel.growHead(x, y);
+	}
+
+	function atMapEdge(node) {
+		return node.x <= 1 || node.x >= terrain.W - 2 ||
+			node.y <= 1 || node.y >= terrain.H - 2;
+	}
+
+	function becomeSink(reach, head) {
+		if (head.y >= terrain.H - 2) head.y = terrain.H - 1;
+		// Sediment staged behind the head parks at the sink it was waiting for.
+		head.loadIn += reach.loadOut;
+		reach.loadOut = 0;
+		head.kind = 'sink';
+		head.growing = false;
+		head.approach = null;
+		moveHead(reach, head, head.x, head.y);
+	}
+
+	function becomePond(head) {
+		head.growing = false;
+		head.approach = null;
+	}
+
 	// --------------------------------------------------------------- flow
 
 	// Feed only adds: the previous step's loopSediment reservoir sits in node.loadIn
@@ -473,7 +709,15 @@
 			node.qTotal = q;
 			node.loadTotal = load;
 			if (node.outCount === 0) {
-				node.loadIn = 0;
+				// A terminal node keeps its staged sediment: sink outflow already
+				// looped to the sources, a pond settles what reaches it. The
+				// consumed stage is cleared like the distribution path does, so
+				// a mid-step rebaseline never captures a double count.
+				node.loadIn = load;
+				for (let k = 0; k < node.inCount; k++) {
+					const back = reachPool[node.inReaches[k]];
+					if (back.nodeIn !== node.index) back.loadOut = 0;
+				}
 				continue;
 			}
 			let gSum = 0;
@@ -522,6 +766,7 @@
 		graph.stepCount++;
 		feedSources();
 		solveFlow();
+		growHeads();
 		stepReaches(dt);
 		collectOutflow();
 		if (graph.stepCount % contacts.interval === 0) contacts.sweep(graph);
@@ -556,12 +801,15 @@
 			if (!reach.active) continue;
 			const out = reach.engineOut;
 			reach.engineOut = 0;
-			if (isSinkTerminated(reach)) {
-				q += reach.Q;
-				sinkLoad += out;
-				continue;
-			}
-			reach.loadOut = out;
+		if (isSinkTerminated(reach)) {
+			q += reach.Q;
+			sinkLoad += out;
+			// Outflow through a sink is looped, never staged: a stale loadOut would
+			// be re-counted at the terminal node every solveFlow pass.
+			reach.loadOut = 0;
+			continue;
+		}
+		reach.loadOut = out;
 		}
 		graph.lastSinkQ = q;
 		graph.lastSinkLoad = sinkLoad;
