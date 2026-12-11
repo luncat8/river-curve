@@ -24,6 +24,11 @@ shores cant cross each other by design because it is just surround of water. exc
 
 no disappearing of water or removing curves
 
+QA:
+wide channel with clear water never narrows
+and this is proper behavior with constant current. if current decrease - width decrease because as i told main variables are width~speed~water amount but speed depends on dH, so width ~ amount
+and erosion ~ speed
+
 ## water solver modes
 
 ### 2 shores mode
@@ -44,6 +49,12 @@ other things similar to existing model : erosion and deposition depends on shore
 ### central_line mode
 
 it cant simulate river properly in general scope. but it may be easy and simple to implement
+crossing node split flow:
+according to width and speeds of streams 
+or
+according to height difference
+probably both approach will work
+
 
 ### Water body + extracted shores
 Water is the wet region of the heightmap. Each water body's two shores are extracted as its left/right boundary each step. Cannot cross by construction; collapse, shrink, subdivide and merge are just wet-region topology changes. No lake nodes for geometry. Biggest rewrite, most faithful to your description.
@@ -119,3 +130,15 @@ problem of water height - i afraid it will not good work without 3d river bed an
   elastic limit, reset)
 
 separate settings for erosion of shores and of river bed
+
+
+canvas px-per-cell - fit to reasonable, keep aspect ratio, right side on horizontal layout
+
+## plan
+
+you may start with central line mode, make universal river formula that determine how curves behave and meandering, then add heightmap and ensure start water gradually frow by smooth height gradient.
+
+
+
+
+
