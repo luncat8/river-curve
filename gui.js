@@ -1,6 +1,17 @@
 // owns: sidebar controls, parameter registry, source selection/popup, and canvas pointer interactions.
 // edit for: control ranges/defaults/formats, source actions, and status text.
 
+const riverPresets = {
+	meanders: { engine: 'banks', feed: 'loop', tight: 'sinLaw', view: 'natural', speed: 8,
+		slope: 0.081, noise: 2.30, seed: 3, erode: 0.52, deposit: 0.27 },
+	gentle: { engine: 'banks', feed: 'loop', tight: 'dampCut', view: 'natural', speed: 4,
+		slope: 0.020, noise: 1, seed: 42, erode: 0.75, deposit: 0.55 },
+	clear: { engine: 'banks', feed: 'clear', tight: 'sinLaw', view: 'natural', speed: 4,
+		slope: 0.045, noise: 1.5, seed: 17, erode: 0.65, deposit: 0.30 },
+	centerline: { engine: 'centerline', feed: 'loop', tight: 'elastic', view: 'curvature', speed: 4,
+		slope: 0.030, noise: 1, seed: 7, erode: 0.75, deposit: 0.45 },
+};
+
 const guiParams = [
 	{ id: 'engine', el: 'ui-engine', evt: 'change', fmt: String,
 		get: () => sim.engine,
@@ -67,10 +78,18 @@ const gui = {
 
 function init() {
 	for (const param of guiParams) {
-		param.set(param.get());
+		param.set(riverPresets.meanders[param.id]);
 		param.def = param.fmt(param.get());
 		$(param.el).addEventListener(param.evt, () => param.set($(param.el).value));
 	}
+	$('ui-preset').value = 'meanders';
+	$('ui-preset').addEventListener('change', () => {
+		const preset = riverPresets[$('ui-preset').value];
+		if (!preset) return;
+		for (const param of guiParams) param.set(preset[param.id]);
+		resetMap();
+		share.syncUrl();
+	});
 	$('ui-reset').addEventListener('click', resetMap);
 	$('canv').addEventListener('click', onMapClick);
 	$('canv').addEventListener('contextmenu', onMapContextMenu);

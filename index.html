@@ -93,23 +93,24 @@
 	</header>
 	<fieldset>
 		<legend>Simulation</legend>
-		<div class="control"><label for="ui-engine">Channel model</label><select id="ui-engine"><option value="centerline">Centerline segments</option><option value="banks">Two bank curves</option></select></div>
+		<div class="control"><label for="ui-preset">Preset (rebuilds map)</label><select id="ui-preset"><option value="meanders">Seed 3 · sine meanders (default)</option><option value="gentle">Gentle closed loop</option><option value="clear">Clear-water banks</option><option value="centerline">Elastic centerline · curvature</option></select></div>
+		<div class="control"><label for="ui-engine">Channel model</label><select id="ui-engine"><option value="centerline">Centerline segments</option><option value="banks" selected>Two bank curves</option></select></div>
 		<div class="control"><label for="ui-feed">Sediment boundary</label><select id="ui-feed"><option value="loop">Closed sediment loop</option><option value="graded">Graded equilibrium</option><option value="clear">Clear water</option></select></div>
-		<div class="control"><label for="ui-tight">Tight-bend response</label><select id="ui-tight"><option value="dampCut">Damp and cut</option><option value="elastic">Elastic banks</option><option value="sinLaw">Sine law</option></select></div>
+		<div class="control"><label for="ui-tight">Tight-bend response</label><select id="ui-tight"><option value="dampCut">Damp and cut</option><option value="elastic">Elastic banks</option><option value="sinLaw" selected>Sine law</option></select></div>
 		<div class="control"><label for="ui-view">Map view</label><select id="ui-view"><option value="natural">Natural terrain</option><option value="elevation">Elevation</option><option value="speed">Water speed</option><option value="sediment">Suspended sediment</option><option value="depth">Water depth</option><option value="curvature">Channel curvature</option></select></div>
-		<div class="control"><label for="ui-speed">Simulation speed <output id="ui-speed-out">1.0×</output></label><input id="ui-speed" type="range" min="0" max="8" step="0.1" value="1"></div>
+		<div class="control"><label for="ui-speed">Simulation speed <output id="ui-speed-out">8.0×</output></label><input id="ui-speed" type="range" min="0" max="8" step="0.1" value="8"></div>
 	</fieldset>
 	<fieldset>
 		<legend>Terrain generation</legend>
-		<div class="control"><label for="ui-slope">Map inclination <output id="ui-slope-out">0.020</output></label><input id="ui-slope" type="range" min="0.002" max="0.10" step="0.001" value="0.020"></div>
-		<div class="control"><label for="ui-noise">Heightmap noise amplitude <output id="ui-noise-out">1.00×</output></label><input id="ui-noise" type="range" min="0" max="3" step="0.05" value="1"></div>
+		<div class="control"><label for="ui-slope">Map inclination <output id="ui-slope-out">0.081</output></label><input id="ui-slope" type="range" min="0.002" max="0.10" step="0.001" value="0.081"></div>
+		<div class="control"><label for="ui-noise">Heightmap noise amplitude <output id="ui-noise-out">2.30×</output></label><input id="ui-noise" type="range" min="0" max="3" step="0.05" value="2.30"></div>
 		<p class="hint">Noise amplitude is applied when generating a new map.</p>
-		<div class="control"><label for="ui-seed">Random seed</label><div class="seed-row"><input id="ui-seed" type="number" min="0" max="4294967295" step="1" value="42"><button class="primary" id="ui-reset" type="button">Generate map</button></div></div>
+		<div class="control"><label for="ui-seed">Random seed</label><div class="seed-row"><input id="ui-seed" type="number" min="0" max="4294967295" step="1" value="3"><button class="primary" id="ui-reset" type="button">Generate map</button></div></div>
 	</fieldset>
 	<fieldset>
 		<legend>Hydraulics</legend>
-		<div class="control"><label for="ui-erode">Erosion onset <output id="ui-erode-out">0.75</output></label><input id="ui-erode" type="range" min="0.2" max="2" step="0.01" value="0.75"></div>
-		<div class="control"><label for="ui-deposit">Deposition onset <output id="ui-deposit-out">0.55</output></label><input id="ui-deposit" type="range" min="0.1" max="1.8" step="0.01" value="0.55"></div>
+		<div class="control"><label for="ui-erode">Erosion onset <output id="ui-erode-out">0.52</output></label><input id="ui-erode" type="range" min="0.2" max="2" step="0.01" value="0.52"></div>
+		<div class="control"><label for="ui-deposit">Deposition onset <output id="ui-deposit-out">0.27</output></label><input id="ui-deposit" type="range" min="0.1" max="1.8" step="0.01" value="0.27"></div>
 	</fieldset>
 	<fieldset>
 		<legend>Parameters</legend>

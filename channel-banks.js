@@ -120,7 +120,8 @@ const spineDnLeft = new Float32Array(spline.MAX_PTS);
 const spineDnRight = new Float32Array(spline.MAX_PTS);
 const dnSmoothLeft = new Float32Array(spline.MAX_PTS);
 const dnSmoothRight = new Float32Array(spline.MAX_PTS);
-const DN_SMOOTH_ALPHA = 0.7;
+// Convex weights prevent a deposition impulse turning into alternating erosion spikes.
+const DN_SMOOTH_ALPHA = 0.25;
 const DN_SMOOTH_PASSES = 2;
 const spineControlX = new Float32Array(spline.MAX_PTS);
 const spineControlY = new Float32Array(spline.MAX_PTS);
@@ -579,7 +580,8 @@ function applyPushToSegment(x, y, arc, n, seg, s, dx, dy) {
 	const i0 = Math.max(0, Math.min(n - 2, seg));
 	const i1 = i0 + 1;
 	const span = arc[i1] - arc[i0];
-	const t = span > 1e-9 ? (s - arc[i0]) / span : 0;
+	// Correspondence arcs precede bank motion; never extrapolate beyond the end segment.
+	const t = span > 1e-9 ? Math.max(0, Math.min(1, (s - arc[i0]) / span)) : 0;
 	const w0 = 1 - t;
 	const w1 = t;
 	if (i0 > 0 && i0 < n - 1) {

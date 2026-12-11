@@ -7,10 +7,10 @@ const sim = {
 	terrain: null,
 	render: null,
 	channel: null,
-	engine: 'centerline',
+	engine: 'banks',
 	graphMode: false,
 	update: null,
-	speed: 1,
+	speed: 8,
 	time: 0,
 	accumulator: 0,
 	lastTime: 0,
@@ -93,12 +93,12 @@ function onKey(event) {
 function boot() {
 	sim.terrain = terrain;
 	sim.render = render;
-	sim.engine = 'centerline';
-	sim.channel = channelCenter;
+	sim.engine = 'banks';
+	sim.channel = channelBanks;
 	sim.update = stepSimulation;
 	sim.setEngine = setEngine;
 	sim.setGraphMode = setGraphMode;
-	terrain.reset(42);
+	terrain.reset(3);
 	render.init($('canv'));
 	setGraphMode(true);
 	gui.init();

@@ -7,13 +7,13 @@ const hydro = {
 		depthScale: 0.10,
 		capK: 0.08,
 		capExp: 2.5,
-		vErode: 0.75,
-		vDeposit: 0.55,
+		vErode: 0.52,
+		vDeposit: 0.27,
 		migRate: 0.35,
 		widenRate: 0.15,
 		thetaMax: 100 * Math.PI / 180,
 		wMin: 2.5,
-		tightMode: 'dampCut',
+		tightMode: 'sinLaw',
 		sourceFeed: 'loop',
 		morphScale: 3,
 	},
@@ -224,9 +224,10 @@ function effectiveCurvature(curvature, width) {
 }
 
 function bendGain(theta) {
+	theta = Math.abs(theta);
 	const ratio = theta / hydro.params.thetaMax;
 	if (hydro.params.tightMode === 'elastic') return Math.max(0, 1 - ratio * ratio);
-	if (hydro.params.tightMode === 'sinLaw') return Math.sin(Math.min(Math.PI * 0.95, theta * 1.5));
+	if (hydro.params.tightMode === 'sinLaw') return Math.max(0, Math.sin(Math.min(Math.PI, theta * 1.5)));
 	return Math.max(0.02, 1 / (1 + ratio * ratio * ratio * ratio));
 }
 

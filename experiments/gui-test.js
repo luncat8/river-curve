@@ -120,10 +120,10 @@ check('no_id_collision', clashes.length === 0, clashes.join(','));
 const app = boot('');
 check('boot_graph', app.sim.graphMode === true && app.graph.reaches.length === 1, 'reaches=' + app.graph.reaches.length);
 check('boot_outputs',
-	app.elements['ui-slope-out'].textContent === '0.020' &&
-	app.elements['ui-speed-out'].textContent === '1.0×' &&
-	app.elements['ui-deposit-out'].textContent === '0.55' &&
-	app.elements['ui-seed'].value === '42');
+	app.elements['ui-slope-out'].textContent === '0.081' &&
+	app.elements['ui-speed-out'].textContent === '8.0×' &&
+	app.elements['ui-deposit-out'].textContent === '0.27' &&
+	app.elements['ui-seed'].value === '3');
 check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(param.get())),
 	'params=' + app.gui.params.length);
 
@@ -131,8 +131,8 @@ check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(par
 
 app.elements['ui-copy-params'].fire('click');
 const allLines = app.copied[app.copied.length - 1].split('\n');
-check('copy_params', allLines.length === 10 && allLines[0] === 'engine=centerline' &&
-	allLines.includes('seed=42') && allLines.includes('speed=1.0') && allLines.includes('deposit=0.55'),
+check('copy_params', allLines.length === 10 && allLines[0] === 'engine=banks' &&
+	allLines.includes('seed=3') && allLines.includes('speed=8.0') && allLines.includes('deposit=0.27'),
 	allLines.join(' '));
 
 app.elements['ui-copy-changed'].fire('click');
@@ -157,7 +157,7 @@ check('erode_clamp', app.hydro.params.vDeposit === 0.25 &&
 	app.elements['ui-deposit-out'].textContent === '0.25',
 	'deposit=' + app.elements['ui-deposit'].value);
 
-for (const pair of [['ui-slope', '0.020'], ['ui-erode', '0.75'], ['ui-deposit', '0.55']]) {
+for (const pair of [['ui-slope', '0.081'], ['ui-erode', '0.52'], ['ui-deposit', '0.27']]) {
 	app.elements[pair[0]].value = pair[1];
 	app.elements[pair[0]].fire('input');
 	app.elements[pair[0]].fire('change');
@@ -175,7 +175,7 @@ check('url_applied', linked.sim.engine === 'banks' &&
 	linked.elements['ui-seed'].value === '123' &&
 	linked.terrain.slope === 0.035,
 	'engine=' + linked.sim.engine + ' seed=' + linked.elements['ui-seed'].value + ' slope=' + linked.terrain.slope);
-check('url_canonical', linked.location.hash === '#engine=banks&slope=0.035&seed=123', linked.location.hash);
+check('url_canonical', linked.location.hash === '#slope=0.035&seed=123', linked.location.hash);
 const linkedSum = checksum(linked.terrain.heights);
 linked.terrain.reset(123);
 linked.graph.initReach(linked.sim.engine);
@@ -185,9 +185,10 @@ check('url_status', /Loaded 3 settings from URL; map rebuilt/.test(linked.elemen
 
 // ------------------------------------------------------------ river serialization
 
+app.gui.setParam('engine', 'centerline');
 app.elements['ui-copy-curves'].fire('click');
 const curves = app.copied[app.copied.length - 1];
-check('curves_header', /^rc1 engine=centerline seed=42 noise=1.00 slope=0.020 nodes=2 reaches=1$/.test(curves.split('\n')[0]),
+check('curves_header', /^rc1 engine=centerline seed=3 noise=2.30 slope=0.081 nodes=2 reaches=1$/.test(curves.split('\n')[0]),
 	curves.split('\n')[0]);
 check('curves_node', /^n \d+ source \d+\.\d,\d+\.\d$/m.test(curves));
 check('curves_reach', /^r \d+>\d+ \d+\.\d,\d+\.\d,\d+\.\d/m.test(curves));
@@ -219,6 +220,15 @@ app.setGraphMode(true);
 for (const fn of app.windowHandlers.keydown || []) fn({ target: {}, key: 'e' });
 check('hotkey_syncs_select', app.elements['ui-engine'].value === app.sim.engine,
 	app.elements['ui-engine'].value + ' vs ' + app.sim.engine);
+
+app.elements['ui-preset'].value = 'gentle';
+app.elements['ui-preset'].fire('change');
+check('preset_rebuilds', app.sim.engine === 'banks' && app.terrain.slope === 0.020 &&
+	app.elements['ui-seed'].value === '42' && app.graph.reaches.length === 1);
+app.elements['ui-preset'].value = 'meanders';
+app.elements['ui-preset'].fire('change');
+check('preset_restores_defaults', app.location.hash === '' &&
+	app.gui.params.every(param => param.def === param.fmt(param.get())));
 
 if (failures) {
 	console.log('FAILURES ' + failures);
