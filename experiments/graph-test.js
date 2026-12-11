@@ -149,5 +149,45 @@ function check(name, ok, detail) {
 	check('oxbow: closed-loop mass drift < 1e-4', drift < 1e-4, `drift=${drift.toExponential(2)}`);
 }
 
+// ---------------------------------------------------------------- retirement
+{
+	const api = loadApp('centerline');
+	const { graph, terrain, hydro } = api;
+	terrain.reset(11);
+	graph.initReach('centerline');
+	hydro.params.sourceFeed = 'loop';
+	const second = graph.spawnSource(40, 30, 1.0, 40, 200);
+	check('retire: second source spawned', !!second, `reaches=${graph.reachCount}`);
+	const reachesBefore = graph.reachCount;
+	check('retire: removeSource succeeds', graph.removeSource(second) === true);
+	for (let s = 0; s < 120; s++) graph.step(1 / 60);
+	const lingering = graph.reaches.some((r) => graph.nodeAt(r.nodeIn) === second);
+	check('retire: dry reach reaped, not left at Q=0', !lingering && graph.reachCount === reachesBefore - 1,
+		`reaches=${graph.reachCount}/${reachesBefore}`);
+	check('retire: orphan node removed from graph', !second.active && !graph.nodes.includes(second),
+		`active=${second.active}`);
+	const mainOut = graph.reaches.some((r) => {
+		const to = graph.nodeAt(r.nodeOut);
+		return to && to.kind === 'sink' && r.Q > 0.5;
+	});
+	check('retire: main river keeps flowing', mainOut);
+}
+
+// ---------------------------------------------------------------- downhill only
+{
+	const api = loadApp('centerline');
+	const { graph, terrain, hydro } = api;
+	terrain.reset(5);
+	graph.initReach('centerline');
+	hydro.params.sourceFeed = 'loop';
+	// Pioneer aimed at a sink above the source: potential drop is negative, so the
+	// edge must get zero conductance and be reaped instead of flowing upward.
+	const up = graph.spawnSource(30, 120, 1.0, 30, 60);
+	check('downhill: uphill pioneer spawned', !!up, `reaches=${graph.reachCount}`);
+	for (let s = 0; s < 60; s++) graph.step(1 / 60);
+	const alive = graph.reaches.some((r) => graph.nodeAt(r.nodeIn) === up && r.Q > 0);
+	check('downhill: uphill reach never carries flow', !alive, `reaches=${graph.reachCount}`);
+}
+
 console.log(failures.length === 0 ? 'ALL PASS' : `${failures.length} FAILED`);
 process.exit(failures.length === 0 ? 0 : 1);

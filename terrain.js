@@ -11,7 +11,7 @@ const terrain = {
 	depthScale: 0.10,
 	slope: 0.081,
 	noiseAmplitude: 2.30,
-	bedMode: 'fixed',
+	bedMode: 'dynamic',
 	heights: new Float32Array(128 * 256),
 	waterSurface: new Float32Array(128 * 256),
 	stampResult: { cut: 0, fill: 0 },

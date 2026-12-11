@@ -686,12 +686,20 @@
 			const reach = reaches[i];
 			if (!reach.active) continue;
 			const from = nodePool[reach.nodeIn];
-			if (!from || from.outCount < 2) continue;
+			if (!from) continue;
 			if (reach.Q >= Q_MIN) continue;
+			// A single-outflow branch carries share 1 and survives any positive Q;
+			// only a fully dry branch (retired source, zero-drop uphill stub) falls below.
 			if (reach.Q / Math.max(1e-9, from.qTotal) >= STARVE_SHARE) continue;
 			flushLoadToTerrain(reach);
 			dropReach(reach);
 			i--;
+		}
+		// Retired sources leave a link-less lake node once its reach dries up; the
+		// carved basin stays in the terrain, the node itself should not linger.
+		for (let i = graph.nodes.length - 1; i >= 0; i--) {
+			const node = graph.nodes[i];
+			if (node.kind !== 'source' && node.inCount === 0 && node.outCount === 0) dropNode(node);
 		}
 	}
 
