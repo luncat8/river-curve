@@ -124,10 +124,16 @@ const app = boot('');
 check('boot_graph', app.graph.reaches.length === 1 && app.graph.nodes.length === 2,
 	'reaches=' + app.graph.reaches.length);
 check('boot_outputs',
-	app.elements['ui-slope-out'].textContent === '0.081' &&
+	app.elements['ui-slope-out'].textContent === 'off' &&
 	app.elements['ui-speed-out'].textContent === '8.0×' &&
-		app.elements['ui-deposit-out'].textContent === '0.65' &&
+	app.elements['ui-shore-erode-out'].textContent === '2.50' &&
+	app.elements['ui-bed-erode-out'].textContent === '0.50' &&
 	app.elements['ui-seed'].value === '3');
+// The map carries its own inclination: the override starts off.
+check('slope_override_off', app.terrain.overrideSlope === 0 && app.terrain.slope > 0,
+	'slope=' + app.terrain.slope + ' override=' + app.terrain.overrideSlope);
+check('mode_default_shores', app.graph.channelMode === 'shores' &&
+	app.elements['ui-mode'].value === 'shores');
 check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(param.get())),
 	'params=' + app.gui.params.length);
 
@@ -135,8 +141,9 @@ check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(par
 
 app.elements['ui-copy-params'].fire('click');
 const allLines = app.copied[app.copied.length - 1].split('\n');
-check('copy_params', allLines.length === 8 && allLines[0] === 'feed=loop' &&
-	allLines.includes('seed=3') && allLines.includes('speed=8.0') && allLines.includes('deposit=0.65'),
+check('copy_params', allLines.length === 10 && allLines[0] === 'mode=shores' && allLines[1] === 'feed=loop' &&
+	allLines.includes('seed=3') && allLines.includes('speed=8.0') &&
+	allLines.includes('shoreErode=2.50') && allLines.includes('bedErode=0.50'),
 	allLines.join(' '));
 
 app.elements['ui-copy-changed'].fire('click');
@@ -144,24 +151,29 @@ check('changed_needs_checkpoint', /checkpoint first/.test(app.elements['ui-statu
 	app.elements['ui-status'].textContent);
 
 app.elements['ui-checkpoint'].fire('click');
-check('checkpoint', Object.keys(app.share.checkpoint).length === 8, 'keys=' + Object.keys(app.share.checkpoint).length);
+check('checkpoint', Object.keys(app.share.checkpoint).length === 10, 'keys=' + Object.keys(app.share.checkpoint).length);
 
 app.elements['ui-slope'].value = '0.035';
 app.elements['ui-slope'].fire('input');
 app.elements['ui-slope'].fire('change');
-check('slope_applied', app.terrain.slope === 0.035 && app.elements['ui-slope-out'].textContent === '0.035');
+check('slope_applied', app.terrain.overrideSlope === 0.035 && app.elements['ui-slope-out'].textContent === '0.035');
 check('hash_encodes_diff', app.location.hash === '#slope=0.035', app.location.hash);
 app.elements['ui-copy-changed'].fire('click');
 check('copy_changed', app.copied[app.copied.length - 1] === 'slope=0.035', app.copied[app.copied.length - 1]);
 
+// Shore and bed erosion are independent controls: changing one must not move the
+// other, which is the whole point of splitting them.
 app.elements['ui-erode'].value = '0.30';
 app.elements['ui-erode'].fire('input');
-check('erode_clamp', app.hydro.params.vDeposit === 0.25 &&
-	app.elements['ui-deposit'].value === '0.25' &&
-	app.elements['ui-deposit-out'].textContent === '0.25',
-	'deposit=' + app.elements['ui-deposit'].value);
+const bedBefore = app.hydro.params.bedErode;
+app.elements['ui-shore-erode'].value = '1.20';
+app.elements['ui-shore-erode'].fire('input');
+check('erode_independent', Math.abs(app.hydro.params.shoreErode - 1.2) < 1e-9 &&
+	Math.abs(app.hydro.params.bedErode - bedBefore) < 1e-9 &&
+	Math.abs(app.hydro.params.erodeOnset - 0.3) < 1e-9,
+	`shore=${app.hydro.params.shoreErode} bed=${app.hydro.params.bedErode}`);
 
-for (const pair of [['ui-slope', '0.081'], ['ui-erode', '0.85'], ['ui-deposit', '0.65']]) {
+for (const pair of [['ui-slope', '0'], ['ui-erode', '0.85'], ['ui-shore-erode', '2.5'], ['ui-bed-erode', '0.5']]) {
 	app.elements[pair[0]].value = pair[1];
 	app.elements[pair[0]].fire('input');
 	app.elements[pair[0]].fire('change');
@@ -177,8 +189,8 @@ const linked = boot('#view=speed&seed=123&slope=0.035');
 check('url_applied', linked.render.viewMode === 'speed' &&
 	linked.elements['ui-view'].value === 'speed' &&
 	linked.elements['ui-seed'].value === '123' &&
-	linked.terrain.slope === 0.035,
-	'view=' + linked.render.viewMode + ' seed=' + linked.elements['ui-seed'].value + ' slope=' + linked.terrain.slope);
+	linked.terrain.overrideSlope === 0.035,
+	'view=' + linked.render.viewMode + ' seed=' + linked.elements['ui-seed'].value + ' slope=' + linked.terrain.overrideSlope);
 check('url_canonical', linked.location.hash === '#view=speed&slope=0.035&seed=123', linked.location.hash);
 const linkedSum = checksum(linked.graph.regenerate(123) && linked.terrain.heights);
 linked.graph.regenerate(123);
@@ -190,7 +202,7 @@ check('url_status', /Loaded 3 settings from URL; map rebuilt/.test(linked.elemen
 
 app.elements['ui-copy-curves'].fire('click');
 const curves = app.copied[app.copied.length - 1];
-check('curves_header', /^rc1 seed=3 noise=2.30 slope=0.081 nodes=2 reaches=1$/.test(curves.split('\n')[0]),
+check('curves_header', /^rc1 seed=3 noise=2.30 slope=off nodes=2 reaches=1$/.test(curves.split('\n')[0]),
 	curves.split('\n')[0]);
 check('curves_node', /^n \d+ source \d+\.\d,\d+\.\d$/m.test(curves));
 check('curves_reach', /^r \d+>\d+ \d+\.\d,\d+\.\d,\d+\.\d/m.test(curves));
@@ -245,7 +257,7 @@ app.elements['ui-preset'].value = 'meanders';
 
 app.elements['ui-preset'].value = 'gentle';
 app.elements['ui-preset'].fire('change');
-check('preset_rebuilds', app.terrain.slope === 0.020 &&
+check('preset_rebuilds', app.terrain.overrideSlope === 0 &&
 	app.elements['ui-seed'].value === '42' && app.graph.reaches.length === 1);
 app.elements['ui-preset'].value = 'meanders';
 app.elements['ui-preset'].fire('change');

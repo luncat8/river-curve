@@ -181,6 +181,11 @@
 
 	function applyContact(graph, hit) {
 		if (graph.reachCount + 3 > graph.MAX_REACHES) return false;
+		// The two-shore model never cuts a curve to build a junction: shores are the
+		// only geometry, and two curves that touch already share the water between
+		// them. Flow still merges through the existing ends (solveFlow), so the
+		// measurement of discharge is unaffected; only the node is not invented.
+		if (graph.channelMode !== 'centerline') return false;
 		const node = graph.junctionAt(hit.x, hit.y, hit.width);
 		if (!node) return false;
 		let tA = hit.tA;

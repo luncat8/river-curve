@@ -1,4 +1,4 @@
-// owns: arc-length resampling, Frenet frames, causal curvature lag, bend runs.
+// owns: arc-length resampling, Frenet frames, signed curvature with causal lag, bend runs (turn, runLen).
 // edit for: sampling density, curvature filtering, bend measurement.
 
 const spline = {
@@ -10,10 +10,19 @@ const spline = {
 
 const arcLength = new Float64Array(spline.MAX_PTS);
 
-// Resamples to a uniform DS spacing, so a growing curve gains stations and a
-// shrinking one loses them without any explicit split/merge bookkeeping.
+// Uniform DS spacing makes split/merge implicit: a growing curve gains stations,
+// a collapsing one loses them.
 function resample(x, y, w, load, n, outX, outY, outW, outLoad) {
 	if (n < 2) return n;
+	if (n === 2) {
+		for (let i = 0; i < 4; i++) {
+			outX[i] = x[0] + (x[1] - x[0]) * i / 3;
+			outY[i] = y[0] + (y[1] - y[0]) * i / 3;
+			outW[i] = w[0] + (w[1] - w[0]) * i / 3;
+			outLoad[i] = load[0] + (load[1] - load[0]) * i / 3;
+		}
+		return 4;
+	}
 	arcLength[0] = 0;
 	for (let i = 1; i < n; i++) {
 		const dx = x[i] - x[i - 1];
@@ -82,8 +91,9 @@ function pointDistance(x, y, a, b) {
 	return dx * dx + dy * dy;
 }
 
-// Frames, signed curvature, the causal curvature lag, and the bend runs that
-// give every station the turn and arc length of the whole bend it belongs to.
+// Frames, signed curvature with a causal downstream lag, and the bend runs that
+// give every station the total turn and arc length of the bend it belongs to.
+// A 2ds stencil keeps endpoint motion from rotating the normal into a bow tie.
 function evaluate(state) {
 	const n = state.n;
 	const x = state.x;
@@ -94,7 +104,6 @@ function evaluate(state) {
 	const ny = state.ny;
 	const kappa = state.kappa;
 	const kappaLag = state.kappaLag;
-	// A 2ds frame keeps endpoint migration from rotating the shore normal into a bow tie.
 	for (let i = 0; i < n; i++) {
 		const before = Math.max(0, i - 2);
 		const after = Math.min(n - 1, i + 2);
@@ -126,34 +135,57 @@ function evaluate(state) {
 		kappa[i] = ty[i] * dtx - tx[i] * dty;
 	}
 	// Unfiltered kappa amplifies the 2ds grid mode; the downstream lag translates
-	// bends instead of diffusing them (findings: curvature, sign and stability).
+	// bends instead of diffusing them.
 	kappaLag[0] = kappa[0];
 	for (let i = 1; i < n; i++) {
-		const alpha = spline.DS / (2.5 * Math.max(0.5, state.w[i]) + spline.DS);
+		const scale = state.w ? Math.max(0.5, state.w[i]) : 1;
+		const alpha = spline.DS / (2.5 * scale + spline.DS);
 		kappaLag[i] = kappaLag[i - 1] + alpha * (kappa[i] - kappaLag[i - 1]);
 	}
-	measureBends(kappa, kappaLag, state.theta, state.runLen, n);
+	if (state.theta) measureBends(kappa, kappaLag, state.theta, state.runLen, n);
 }
 
+// Bends are runs of same-sign smoothed curvature. Smoothing (a box window, signed)
+// suppresses the station-scale sign chatter while keeping the meander sign, so one
+// run is one meander. The turn is summed from raw kappa over the run, which is the
+// angle the channel really covers, and the brake uses that angle directly.
+const WINDOW = 9;
+
 function measureBends(kappa, kappaLag, theta, runLen, n) {
+	if (n < 2) return;
+	const prefix = bendScratch;
+	let total = 0;
+	for (let i = 0; i < n; i++) {
+		total += kappaLag[i];
+		prefix[i] = total;
+	}
+	const half = WINDOW >> 1;
 	let start = 0;
 	let sign = 0;
-	let turn = 0;
-	let length = 0;
 	for (let i = 0; i < n; i++) {
-		const value = kappaLag[i];
-		const nextSign = Math.abs(value) < 1e-3 ? 0 : value > 0 ? 1 : -1;
-		if (nextSign !== 0 && sign !== 0 && nextSign !== sign) {
-			assignBend(theta, runLen, start, i - 1, turn, length);
+		const lo = Math.max(0, i - half);
+		const hi = Math.min(n - 1, i + half);
+		const smooth = (prefix[hi] - (lo > 0 ? prefix[lo - 1] : 0)) / (hi - lo + 1);
+		const s = smooth > 1e-4 ? 1 : smooth < -1e-4 ? -1 : 0;
+		if (s !== 0 && sign !== 0 && s !== sign) {
+			closeBend(kappa, theta, runLen, start, i - 1);
 			start = i;
-			turn = 0;
-			length = 0;
 		}
-		turn += Math.abs(kappa[i]) * spline.DS;
-		length += spline.DS;
-		if (nextSign !== 0) sign = nextSign;
+		if (s !== 0) sign = s;
 	}
-	assignBend(theta, runLen, start, n - 1, turn, length);
+	closeBend(kappa, theta, runLen, start, n - 1);
+}
+
+const bendScratch = new Float64Array(spline.MAX_PTS);
+
+function closeBend(kappa, theta, runLen, start, end) {
+	const length = (end - start + 1) * spline.DS;
+	let turn = 0;
+	for (let i = start; i <= end; i++) turn += Math.abs(kappa[i]) * spline.DS;
+	for (let i = start; i <= end; i++) {
+		theta[i] = turn;
+		runLen[i] = length;
+	}
 }
 
 function assignBend(theta, runLen, start, end, turn, length) {

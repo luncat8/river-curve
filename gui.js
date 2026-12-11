@@ -2,17 +2,24 @@
 // edit for: control ranges/defaults/formats, source actions, and status text.
 
 const riverPresets = {
-	meanders: { feed: 'loop', view: 'natural', speed: 8,
-		slope: 0.081, noise: 2.30, seed: 3, erode: 0.85, deposit: 0.65 },
-	gentle: { feed: 'loop', view: 'natural', speed: 4,
-		slope: 0.020, noise: 1, seed: 42, erode: 0.90, deposit: 0.75 },
-	clear: { feed: 'clear', view: 'natural', speed: 4,
-		slope: 0.045, noise: 1.5, seed: 17, erode: 0.85, deposit: 0.60 },
-	curvature: { feed: 'loop', view: 'curvature', speed: 4,
-		slope: 0.030, noise: 1, seed: 7, erode: 0.90, deposit: 0.70 },
+	meanders: { mode: 'shores', feed: 'loop', view: 'natural', speed: 8,
+		slope: 0, noise: 2.30, seed: 3, erode: 0.85, shoreErode: 2.5, bedErode: 0.5 },
+	gentle: { mode: 'shores', feed: 'loop', view: 'natural', speed: 4,
+		slope: 0, noise: 1, seed: 42, erode: 0.90, shoreErode: 2.0, bedErode: 0.4 },
+	clear: { mode: 'shores', feed: 'clear', view: 'natural', speed: 4,
+		slope: 0, noise: 1.5, seed: 17, erode: 0.85, shoreErode: 2.5, bedErode: 0.5 },
+	curvature: { mode: 'shores', feed: 'loop', view: 'curvature', speed: 4,
+		slope: 0, noise: 1, seed: 7, erode: 0.90, shoreErode: 2.2, bedErode: 0.45 },
 };
 
 const guiParams = [
+	{ id: 'mode', el: 'ui-mode', evt: 'change', fmt: String,
+		get: () => graph.channelMode,
+		set: v => setSelect('ui-mode', v, value => {
+			if (value === graph.channelMode) return;
+			graph.setMode(value);
+			share.syncUrl();
+		}) },
 	{ id: 'feed', el: 'ui-feed', evt: 'change', fmt: String,
 		get: () => hydro.params.sourceFeed,
 		set: v => setSelect('ui-feed', v, value => { hydro.params.sourceFeed = value; }) },
@@ -22,11 +29,14 @@ const guiParams = [
 	{ id: 'speed', el: 'ui-speed', evt: 'input', fmt: v => v.toFixed(1),
 		get: () => sim.speed,
 		set: v => { sim.speed = setRange('ui-speed', 'ui-speed-out', v, 1, '×'); } },
-	{ id: 'slope', el: 'ui-slope', evt: 'input', fmt: v => v.toFixed(3),
-		get: () => terrain.slope,
+	// The map carries its own inclination; this is a uniform override, off at 0.
+	{ id: 'slope', el: 'ui-slope', evt: 'input', fmt: v => v > 0 ? v.toFixed(3) : 'off',
+		get: () => terrain.overrideSlope,
 		set: v => {
-			terrain.slope = setRange('ui-slope', 'ui-slope-out', v, 3);
-			graph.refreshPotentials();
+			terrain.overrideSlope = setRange('ui-slope', 'ui-slope-out', v, 3);
+			if (terrain.overrideSlope === 0) $('ui-slope-out').textContent = 'off';
+			terrain.applySlope();
+			graph.regenerate(Number($('ui-seed').value) >>> 0);
 		} },
 	{ id: 'noise', el: 'ui-noise', evt: 'input', fmt: v => v.toFixed(2),
 		get: () => terrain.noiseAmplitude,
@@ -42,27 +52,16 @@ const guiParams = [
 		get: () => Number($('ui-seed').value) >>> 0,
 		set: v => { $('ui-seed').value = Math.min(4294967295, Math.max(0, Math.floor(Number(v) || 0))); } },
 	{ id: 'erode', el: 'ui-erode', evt: 'input', fmt: v => v.toFixed(2),
-		get: () => hydro.params.vErode,
-		set: v => {
-			const value = setRange('ui-erode', 'ui-erode-out', v, 2);
-			hydro.params.vErode = value;
-			if (hydro.params.vDeposit >= value - 0.05) {
-				hydro.params.vDeposit = Math.max(0.1, value - 0.05);
-				$('ui-deposit').value = hydro.params.vDeposit;
-				$('ui-deposit-out').textContent = hydro.params.vDeposit.toFixed(2);
-			}
-		} },
-	{ id: 'deposit', el: 'ui-deposit', evt: 'input', fmt: v => v.toFixed(2),
-		get: () => hydro.params.vDeposit,
-		set: v => {
-			const input = $('ui-deposit');
-			input.value = v;
-			const shown = Number(input.value);
-			const value = Math.min(shown, hydro.params.vErode - 0.05);
-			if (value !== shown) input.value = value;
-			hydro.params.vDeposit = value;
-			$('ui-deposit-out').textContent = value.toFixed(2);
-		} },
+		get: () => hydro.params.erodeOnset,
+		set: v => { hydro.params.erodeOnset = setRange('ui-erode', 'ui-erode-out', v, 2); } },
+	// Two independent controls: how fast a shore moves sideways, and how fast the
+	// bed cuts down. Neither implies the other.
+	{ id: 'shoreErode', el: 'ui-shore-erode', evt: 'input', fmt: v => v.toFixed(2),
+		get: () => hydro.params.shoreErode,
+		set: v => { hydro.params.shoreErode = setRange('ui-shore-erode', 'ui-shore-erode-out', v, 2); } },
+	{ id: 'bedErode', el: 'ui-bed-erode', evt: 'input', fmt: v => v.toFixed(2),
+		get: () => hydro.params.bedErode,
+		set: v => { hydro.params.bedErode = setRange('ui-bed-erode', 'ui-bed-erode-out', v, 2); } },
 ];
 
 const gui = {

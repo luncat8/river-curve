@@ -47,6 +47,22 @@ function writePng(file, w, h, rgb) {
 	fs.writeFileSync(file, png);
 }
 
+// The water surface the nearest station holds, so the dump shows the river the
+// model actually keeps, not a global waterline (which no longer exists).
+function waterLevelAt(api, x, y) {
+	let best = -Infinity;
+	for (const reach of api.graph.reaches) {
+		const ch = reach.channel;
+		for (let i = 0; i < ch.n; i += 2) {
+			const dx = ch.x[i] - x;
+			const dy = ch.y[i] - y;
+			if (dx * dx + dy * dy > (ch.w[i] * 0.5 + 1.5) * (ch.w[i] * 0.5 + 1.5)) continue;
+			if (ch.surf[i] > best) best = ch.surf[i];
+		}
+	}
+	return best;
+}
+
 function dump(api, file) {
 	const w = 128, h = 256;
 	const { terrain } = api;
@@ -55,8 +71,11 @@ function dump(api, file) {
 		for (let x = 0; x < w; x++) {
 			const k = y * w + x;
 			const height = terrain.heights[k];
-			const shade = Math.max(0, Math.min(1, (height - 0.30) / 0.25));
-			const wet = height < terrain.hWater;
+			const range = terrain.elevationRange();
+			const shade = Math.max(0, Math.min(1, (height - range.min) / Math.max(1e-6, range.max - range.min)));
+			// Water is wherever a station's surface covers the ground: the same rule
+			// the renderer uses, read off the heightmap.
+			const wet = terrain.sampleHeight(x + 0.5, y + 0.5) < waterLevelAt(api, x + 0.5, y + 0.5);
 			const o = k * 3;
 			if (wet) {
 				rgb[o] = 30; rgb[o + 1] = 110; rgb[o + 2] = 150;

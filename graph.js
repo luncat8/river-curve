@@ -49,6 +49,7 @@
 		mergeCount: 0,
 		oxbowCount: 0,
 		initReach,
+		setMode,
 		spawnSource,
 		setSourceDischarge,
 		refreshPotentials,
@@ -71,6 +72,7 @@
 		nearNode,
 		junctionAt,
 		wasReused: false,
+		channelMode: 'shores',
 	};
 
 	const nodePool = [];
@@ -118,7 +120,7 @@
 		const node = freeNodeSlot();
 		if (!node) return null;
 		node.active = true;
-		node.kind = kind;
+		node.kind = kind === 'mouth' ? 'mouth' : kind;
 		node.x = clampX(x);
 		// Edge sinks live on the boundary row so the reach spans the full map like
 		// the standalone runner — one cell short flips the meander phase.
@@ -152,7 +154,7 @@
 		reach.conductance = 1;
 		reach.sibling = -1;
 		reach.generation = 0;
-		if (!reach.channel) reach.channel = createChannel();
+		if (!reach.channel) reach.channel = createChannel(graph.channelMode);
 		if (nodeIn.outCount < MAX_LINKS) nodeIn.outReaches[nodeIn.outCount++] = reach.index;
 		if (nodeOut.inCount < MAX_LINKS) nodeOut.inReaches[nodeOut.inCount++] = reach.index;
 		graph.reachCount++;
@@ -215,41 +217,37 @@
 	}
 
 	function potential(x, y) {
-		const bed = terrain.bedMode === 'dynamic' ? terrain.sampleHeight(x, y) : 0;
-		return -terrain.slope * y + bed;
+		return terrain.sampleHeight(x, y);
 	}
 
+	// A junction is where water meets, so its basin is relative to the ground it
+	// sits on, not to a global waterline. Excavated volume is booked to the node's
+	// staged load so systemMass() is invariant through node creation.
+	// In shores mode a junction is bookkeeping only: the curves already meet, so
+	// no basin is dug and no extra water surface appears. In the centerline mode
+	// a junction still gets its basin, because there the lake is what the curves
+	// read their level from.
 	function stampLake(node) {
-		// Lake basins are excavated from the bed; the spoil is booked to the node's
-		// staged load so systemMass() stays invariant through node creation.
-		const before = terrain.totalMass();
-		stampLakeBasin(node);
-		node.excavated = Math.max(0, before - terrain.totalMass());
-		node.loadIn += node.excavated;
+		if (graph.channelMode !== 'centerline') {
+			node.excavated = 0;
+			return;
+		}
+		const surface = terrain.sampleHeight(node.x, node.y);
+		const depth = hydro.depthFor(Math.max(0.05, node.qSrc + 0.2));
+		const result = terrain.digBowl(node.x, node.y, Math.max(1.5, node.r), surface, 0.6 * depth, Infinity);
+		node.excavated = result.cut;
+		node.loadIn += result.cut;
 	}
 
-	function stampLakeBasin(node) {
-		const depth = terrain.depthForDischarge(Math.max(0.05, node.qSrc + 0.2));
-		const hBed = terrain.hWater - 0.6 * depth;
-		const cx = node.x;
-		const cy = node.y;
-		const r = Math.max(1.5, node.r);
-		const minX = Math.max(0, Math.floor(cx - r));
-		const maxX = Math.min(terrain.W - 1, Math.ceil(cx + r));
-		const minY = Math.max(0, Math.floor(cy - r));
-		const maxY = Math.min(terrain.H - 1, Math.ceil(cy + r));
-		for (let py = minY; py <= maxY; py++) {
-			const dy = (py - cy) / r;
-			const row = py * terrain.W;
-			for (let px = minX; px <= maxX; px++) {
-				const dx = (px - cx) / r;
-				const d2 = dx * dx + dy * dy;
-				if (d2 > 1) continue;
-				const idx = row + px;
-				const target = hBed + (terrain.hPlain - hBed) * d2;
-				if (terrain.heights[idx] > target) terrain.heights[idx] = Math.fround(target);
-			}
-		}
+	// Switching mode rebuilds the curves: shores mode reads its level from the
+	// heightmap under the water, centerline mode carries a basin at junctions.
+	function setMode(mode) {
+		const next = mode === 'centerline' ? 'centerline' : 'shores';
+		if (graph.channelMode === next) return graph;
+		graph.channelMode = next;
+		for (let i = 0; i < MAX_REACHES; i++) reachPool[i].channel = null;
+		initReach();
+		return graph;
 	}
 
 	// ------------------------------------------------------------ setup
@@ -274,6 +272,10 @@
 		}
 		reach.channel.initReach(source.x, source.y, head.x, head.y, 1.0, 0.15);
 		reach.Q = 1.0;
+		// The channel's own restamp is a baseline for itself; the graph's baseline
+		// has to be taken after every basin is stamped, or the first excavated bowl
+		// reads as a loss.
+		reach.channel.initialMass = reach.channel.systemMass();
 		graph.initialMass = systemMass();
 		return graph;
 	}
@@ -281,7 +283,10 @@
 	// A terminal head the reach can advance. Heads carry no basin of their own:
 	// the channel carves the path, and a head that settles becomes a stamped lake.
 	function addHead(x, y, targetX) {
-		const head = addNode('lake', x, y, 0);
+		// In the two-shore model the growing end is just the open end of the curve,
+		// not a lake: no basin, no water surface of its own. It still lives in the
+		// node table because reaches are node-to-node, but it carries no water.
+		const head = addNode(graph.channelMode === 'centerline' ? 'lake' : 'mouth', x, y, 0);
 		if (!head) return null;
 		head.growing = true;
 		head.targetX = targetX;
@@ -469,7 +474,13 @@
 	function growsNow(reach) {
 		if (!reach.active || reach.Q <= 0) return false;
 		const head = reach.nodeOut >= 0 ? nodePool[reach.nodeOut] : null;
-		return !!head && head.growing && head.outCount === 0;
+		if (!head || !head.growing || head.outCount !== 0) return false;
+		// A head that has turned past the soft limit settles where it stands.
+		if (reach.channel.headOpen && !reach.channel.headOpen()) {
+			becomePond(head);
+			return false;
+		}
+		return true;
 	}
 
 	// One step of a head: walk to an attached node, stop at the map edge, pick the
@@ -558,7 +569,14 @@
 
 	// Land the head on the contact: walk to a node that already sits there, or turn
 	// the head into the junction and split the crossed reach through it.
+	// In the two-shore model a head that reaches another curve sets the junction
+	// as the meeting of the water: it stops, and the curves' own shores carry the
+	// join. Only the centerline mode needs a node and a split there.
 	function resolveGrowthContact(reach, head, hit) {
+		if (graph.channelMode !== 'centerline') {
+			becomePond(head);
+			return;
+		}
 		const width = Math.max(contacts.reachWidth(hit.reach), contacts.reachWidth(reach));
 		const reused = findNode(hit.px, hit.py, NODE_REUSE_FACTOR * Math.max(2.5, 0.65 * width));
 		if (reused && reused !== head) {
@@ -626,7 +644,11 @@
 			node.y <= 1 || node.y >= terrain.H - 2;
 	}
 
+	// The river curve ends on its own last station. Moving the head to a boundary
+	// row that the curve never reaches left the tail pinned off the channel, so
+	// the curve kept growing along the edge while its sink sat beside it.
 	function becomeSink(reach, head) {
+		// (a mouth becomes the sink; in shores mode it never was a lake)
 		if (head.y >= terrain.H - 2) head.y = terrain.H - 1;
 		// Sediment staged behind the head parks at the sink it was waiting for.
 		head.loadIn += reach.loadOut;
@@ -634,7 +656,9 @@
 		head.kind = 'sink';
 		head.growing = false;
 		head.approach = null;
-		moveHead(reach, head, head.x, head.y);
+		reach.channel.growHead(head.x, head.y);
+		reach.channel.sinkX = head.x;
+		reach.channel.sinkY = head.y;
 	}
 
 	function becomePond(head) {
@@ -753,9 +777,9 @@
 		const drop = from.pot - to.pot;
 		if (drop <= POT_EPS) return 0;
 		const seedQ = Math.max(reach.Q, from.qTotal);
-		const width = Math.max(contacts.reachWidth(reach), Math.min(0.5, hydro.equilibriumWidth(seedQ)));
-		const slope = drop / length;
-		const depth = terrain.depthForDischarge(seedQ);
+		const slope = Math.max(1e-5, drop / length);
+		const width = Math.max(contacts.reachWidth(reach), Math.min(0.5, hydro.equilibriumWidth(seedQ, slope)));
+		const depth = hydro.depthFor(seedQ);
 		if (width <= 0 || depth <= 0) return 0;
 		return width * depth * Math.sqrt(slope) / Math.max(length, width);
 	}
@@ -825,6 +849,7 @@
 		refreshPotentials();
 	}
 
+
 	function nearNode(reach, x, y, width) {
 		return withinNode(nodePool[reach.nodeIn], x, y, width) ||
 			withinNode(nodePool[reach.nodeOut], x, y, width);
@@ -869,10 +894,11 @@
 		for (let i = 0; i < graph.reaches.length; i++) {
 			const reach = graph.reaches[i];
 			if (!reach.active) continue;
-			sum += reach.channel.totalLoad() + reach.loadOut;
+			// Staged outflow is already inside the receiving node's loadIn once the
+			// channel's loadOut was booked there; the two views of one grain must
+			// not both be added.
+			sum += reach.channel.totalLoad();
 		}
-		// Staged node reservoir counts as in-transit sediment; the closed-loop
-		// accounting in findings requires it in the mass total.
 		for (let i = 0; i < graph.nodes.length; i++) sum += graph.nodes[i].loadIn;
 		return sum;
 	}

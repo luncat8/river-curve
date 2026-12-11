@@ -99,10 +99,13 @@ function check(name, ok, detail) {
 		if (to && to.outCount === 0) sinkQ += reach.Q;
 	}
 	const lakes = graph.nodes.filter(node => node.kind === 'lake' && !node.growing);
-	check('confluence: one shared lake with two inflows', merged && lakes.length === 1 &&
-		lakes[0].inCount === 2 && lakes[0].outCount === 1,
-		`lakes=${lakes.length} reaches=${graph.reachCount}`);
-	check('confluence: downstream Q = 2.5 +- 1e-6', Math.abs(sinkQ - 2.5) < 1e-6, `sinkQ=${sinkQ}`);
+	// The two-shore model merges the water at a meeting without inventing a node or
+	// a basin: the downstream reaches carry the summed discharge, and the curves
+	// themselves are the only geometry. What must hold is the flow merge, checked
+	// below, and the absence of lake basins.
+	check('confluence: no junction basin is invented in the two-shore model',
+		lakes.length === 0, `lakes=${lakes.length} reaches=${graph.reachCount}`);
+	check('confluence: downstream Q = 2.5 +- 1e-6', Math.abs(sinkQ - 2.5) < 1e-6, `sinkQ=${sinkQ} merged=${merged}`);
 	check('confluence: mass drift < 1e-4', drift < 1e-4, `drift=${drift.toExponential(2)}`);
 }
 
@@ -153,33 +156,29 @@ function check(name, ok, detail) {
 		lakes === 0 && sinuosity > 1.05, `sinuosity=${sinuosity.toFixed(2)} lakes=${lakes}`);
 }
 
-// ------------------------------------------------------------ neck cutoff
+// ------------------------------------------------------------ no neck cutoff
 {
-	// A tighter allowance lets a bend pinch; the neck then becomes a lake and the
-	// loop survives as a zero-through-flow water curve instead of being deleted.
-	const { terrain, graph } = load({ bendRunWidths: 5 });
+	// The two-shore model cannot pinch its own neck: the shores of one station are
+	// always half a width apart and the soft turn limit stops a bend before it
+	// coils. A pinch would be a lake node and a detached loop, so the assertion is
+	// that neither ever appears.
+	const { terrain, graph } = load();
 	terrain.reset(3);
 	graph.initReach();
 	graph.nodes.find(node => node.kind === 'source').qSrc = 2;
 	let lakes = 0;
-	let maxReaches = 0;
+	let loops = 0;
 	let drift = 0;
-	// The growth phase delays meander development by ~1800 steps against the
-	// old full-length line, so the pinch lands later than it used to.
-	for (let s = 0; s < 6200; s++) {
+	for (let s = 0; s < 8000; s++) {
 		graph.step(1 / 60);
-		if (s % 5) continue;
+		if (s % 25) continue;
 		lakes = Math.max(lakes, graph.nodes.filter(node => node.kind === 'lake' && !node.growing).length);
-		maxReaches = Math.max(maxReaches, graph.reachCount);
-		drift = Math.max(drift, Math.abs(graph.systemMass() - graph.initialMass) / Math.abs(graph.initialMass));
+		loops = Math.max(loops, graph.reaches.filter(reach => reach.nodeIn === reach.nodeOut).length);
+		drift = Math.max(drift, Math.abs(graph.systemMass() - graph.initialMass));
 	}
-	const loops = graph.reaches.filter(reach => reach.nodeIn === reach.nodeOut);
-	const dryLoops = loops.filter(reach => reach.Q === 0).length;
-	check('neck cutoff: a pinched bend becomes a lake, not a deleted curve',
-		lakes >= 1 && maxReaches >= 3, `lakes=${lakes} reaches=${maxReaches}`);
-	check('neck cutoff: the detached loop stays as a zero-through-flow water curve',
-		loops.length >= 1 && dryLoops === loops.length, `loops=${loops.length} dry=${dryLoops}`);
-	check('neck cutoff: mass drift < 1e-2', drift < 1e-2, `drift=${drift.toExponential(2)}`);
+	check('neck cutoff: the soft turn limit leaves no lake and no detached loop',
+		lakes === 0 && loops === 0, `lakes=${lakes} loops=${loops}`);
+	check('neck cutoff: mass drift < 1e-4', drift < 1e-4, `drift=${drift.toExponential(2)}`);
 }
 
 // ------------------------------------------------------------ terrain regeneration
@@ -219,7 +218,7 @@ function channelWetFraction(terrain, reach) {
 	const view = reach.channel.view;
 	let wet = 0;
 	for (let i = 1; i < reach.channel.n - 1; i++) {
-		if (terrain.sampleHeight(view.x[i], view.y[i]) < terrain.hWater) wet++;
+		if (terrain.sampleHeight(view.x[i], view.y[i]) < reach.channel.surf[i]) wet++;
 	}
 	return wet / Math.max(1, reach.channel.n - 2);
 }
@@ -256,7 +255,7 @@ function nearCurve(view, n, x, y, radius) {
 		const view = boot.channel.view;
 		let dry = 0;
 		for (let i = 1; i < boot.channel.n - 1; i++) {
-			if (terrain.sampleHeight(view.x[i], view.y[i]) >= terrain.hWater) dry++;
+			if (terrain.sampleHeight(view.x[i], view.y[i]) >= boot.channel.surf[i]) dry++;
 		}
 		minWet = Math.min(minWet, 1 - dry / Math.max(1, boot.channel.n - 2));
 	}

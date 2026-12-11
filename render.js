@@ -92,37 +92,31 @@ function terrainLocalRelief(index) {
 	return left - below;
 }
 
+// The ground palette is relative to the map's own elevation span, so noise and
+// inclination show up as terrain instead of sitting in a fixed band.
 function blitTerrain() {
 	const pixels = render.pixels32;
 	const heights = terrain.heights;
-	const hWater = terrain.hWater;
-	const slope = terrain.slope;
 	const range = terrain.elevationRange();
 	const span = Math.max(1e-6, range.max - range.min);
 	for (let k = 0; k < terrain.SIZE; k++) {
 		const h = heights[k];
 		if (render.viewMode === 'elevation') {
-			// Tint by E so the map inclination and the river's descent are visible;
-			// the detrended relief keeps the noise texture and the carved gorge.
-			const t = renderClamp((h - slope * ((k / render.W) | 0) - range.min) / span, 0, 1);
+			const t = renderClamp((h - range.min) / span, 0, 1);
 			const shade = renderClamp(0.78 + terrainLocalRelief(k) * 7, 0.45, 1.15);
 			pixels[k] = packColor(28 + 180 * t * shade, 36 + 165 * t * shade, 45 + 132 * t * shade);
 			continue;
 		}
-		if (h < hWater) {
-			const t = renderClamp((h - 0.30) / (hWater - 0.30), 0, 1);
-			pixels[k] = packColor(20 + 25 * t, 70 + 90 * t, 90 + 80 * t);
-			continue;
-		}
-		if (h < 0.465) {
-			const t = (h - hWater) / (0.465 - hWater);
-			pixels[k] = packColor(194 - 20 * t, 169 - 17 * t, 107 - 17 * t);
-			continue;
-		}
+		const t = renderClamp((h - range.min) / span, 0, 1);
+		const sandy = renderClamp(1 - t * 6, 0, 1);
 		const left = k % render.W === 0 ? h : heights[k - 1];
 		const below = k >= terrain.SIZE - render.W ? h : heights[k + render.W];
-		const shade = renderClamp(0.58 + (left - below) * 6, 0, 1);
-		pixels[k] = packColor(82 * shade, 104 * shade, 52 * shade);
+		const shade = renderClamp(0.55 + (left - below) * 22, 0.2, 1);
+		const base = 40 + 95 * t;
+		pixels[k] = packColor(
+			base * shade + sandy * 90,
+			(60 + 70 * t) * shade + sandy * 60,
+			(35 + 40 * t) * shade + sandy * 30);
 	}
 }
 
@@ -159,6 +153,8 @@ function drawOverlay(ctx, scale, ox, oy) {
 	ctx.restore();
 }
 
+// The fill is the water itself drawn from its two shores; the terrain under it is
+// already carved, so the overlay only needs to read as water.
 function drawReachFill(ctx, state) {
 	const nLeft = state.nLeft || state.n || 0;
 	const nRight = state.nRight || state.n || 0;
@@ -167,7 +163,7 @@ function drawReachFill(ctx, state) {
 	traceSmoothBank(ctx, state.lx, state.ly, nLeft);
 	traceSmoothBankReverse(ctx, state.rx, state.ry, nRight);
 	ctx.closePath();
-	ctx.fillStyle = 'rgba(45, 132, 153, 0.24)';
+	ctx.fillStyle = 'rgba(38, 122, 148, 0.55)';
 	ctx.fill();
 }
 
@@ -185,21 +181,17 @@ function drawReachBanks(ctx, state) {
 	ctx.stroke();
 }
 
-// Lake nodes are drawn as smooth circles joined to the banks that meet them, so a
-// confluence or cut neck reads as a basin rather than a seam.
+// Nodes are flow bookkeeping, not scenery: a junction is where the water meets,
+// so it is drawn as its actual wet area (a source as a small spring).
 function drawLakeNodes(ctx) {
 	for (const node of graph.nodes) {
 		if (!node.active) continue;
+		const r = Math.max(1.2, node.wet ? node.wetRadius : 0.8 * node.r);
 		ctx.beginPath();
-		ctx.arc(node.x, node.y, Math.max(1.5, node.r), 0, Math.PI * 2);
-		ctx.fillStyle = node.kind === 'sink'
-			? 'rgba(45, 132, 153, 0.34)'
-			: node.kind === 'source'
-				? 'rgba(120, 200, 220, 0.40)'
-				: 'rgba(45, 132, 153, 0.40)';
+		ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+		ctx.fillStyle = node.kind === 'source' ? 'rgba(120, 200, 220, 0.36)' : 'rgba(45, 132, 153, 0.28)';
 		ctx.fill();
-		ctx.strokeStyle = 'rgba(224, 205, 148, 0.55)';
-		ctx.lineWidth = 0.35;
+		ctx.strokeStyle = 'rgba(224, 205, 148, 0.0)';
 		ctx.stroke();
 	}
 }
