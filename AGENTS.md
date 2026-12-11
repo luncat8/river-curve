@@ -32,6 +32,7 @@ getObj().data().action()
 
 - file:// friendly, classic <script> tags, no modules, no build.
 - guard module.exports so files also run under node.
+- `experiments/harness.js` loads the scripts as one function body, matching the browser's shared scope; per-file `vm` contexts measure ~15x slower and hide real progress (findings: DOM & global scope).
 - no internet links: vendor any lib as a local js file.
 
 ## architecture
@@ -51,14 +52,14 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	terrain.js — owns 128x256 heightmap, deterministic noise amplitude, slope hook, fractional cut/fill, mass sum.
-	spline.js — owns Catmull-Rom resampling, Frenet normals/kappa, causal kappaLag, 128x256 spatial hash.
-	hydro.js — owns continuity, Manning init, kappa-saturation, tight-angle modes, capacity/threshold bank solver.
-	channel-center.js — owns Engine A (centerline + per-point segments) behind Channel contract.
-	channel-banks.js — owns Engine B (independent L/R bank splines + correspondence spine) behind Channel contract.
-	graph.js — owns persistent source/reach/lake network, live discharge routing, contacts, conductance split and engine conversion; flow never retires curves.
+	terrain.js — owns 128x256 heightmap, deterministic noise amplitude, global inclination, slope hook, fractional cut/fill, mass sum.
+	spline.js — owns arc-length resampling, Frenet frames, signed curvature + causal kappaLag, bend runs (theta, runLen).
+	hydro.js — owns the Manning depth/width law, cross-section balance, scale-aware bend gain, bounded width response, sediment advection.
+	channel.js — owns the channel model: one water curve per reach, derived L/R shores, Channel contract, map re-stamp.
+	contacts.js — owns reach geometry queries, the contact sweep and its grid, junction splitting, the curve buffers a split is cut from.
+	graph.js — owns persistent source/reach/lake network, live discharge routing, junction placement, sediment feed loop, map regeneration; flow never retires curves.
 	render.js — owns stage-fitted 1:2 canvas, viewport/map transforms, terrain pixels, vector/diagnostic overlays.
-	gui.js — owns sidebar controls, the parameter registry (id/get/set/format/default), mode switches, click-to-spawn source + floating Q slider, stop-water action.
+	gui.js — owns sidebar controls, the parameter registry (id/get/set/format/default), click-to-spawn source + floating Q slider, stop-water action.
 	share.js — owns parameter checkpoint/diff, URL settings hash, clipboard exports, and the rc1 river serialization format.
 	main.js — owns $, root sim namespace, fixed-dt loop, and boot/wiring only.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
@@ -137,10 +138,10 @@ Scope = blast radius of the change. Never "run everything to be safe".
 ## current workstream
 
 Active plan roadmap (implement in order, archive each completed plan + worklog to `archive/`):
-1. `archive/0.3.0-plan.md` — Engine B (`channel-banks.js`) + live A/B conversion. done (see `archive/0.3.0-worklog.md`).
-2. `0.4.0-plan.md` — unified lake-node river graph (`graph.js`: multi-source, universal intersection -> circle lake node, conductance flow/load split, oxbow detachment).
-3. `gui.1-plan.md` — GUI controls, engine/boundary/tight-angle switches, clickable sources + floating `Q` slider, debug views.
-4. `exp.1-plan.md` — headless VM scenario suite and Engine A vs Engine B machine-log comparator.
+1. `archive/0.3.0-plan.md` — Engine B bank splines + live A/B conversion. done; superseded by 0.5.0.
+2. `0.5.0-plan.md` — one water curve with derived shores (`channel.js`), scale-aware bend response, map regeneration under a live river. done (see `archive/0.5.0-worklog.md`).
+3. `gui.1-plan.md` — GUI controls, clickable sources + floating `Q` slider, debug views.
+4. `exp.1-plan.md` — headless scenario suite. Bootstrapped by `experiments/harness.js`; the rest of exp.1 is optional polish.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

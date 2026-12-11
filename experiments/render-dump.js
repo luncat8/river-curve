@@ -3,25 +3,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 const zlib = require('zlib');
+const { load } = require('./harness');
 
 const ROOT = path.dirname(__dirname);
-
-function loadContext(withGraph) {
-	const ctx = { console, Math, Float32Array, Float64Array, Int32Array, Uint32Array, Uint8Array, JSON };
-	vm.createContext(ctx);
-	const files = ['terrain.js', 'spline.js', 'hydro.js', 'channel-center.js', 'channel-banks.js'];
-	if (withGraph) files.push('graph.js');
-	for (const file of files) {
-		let code = fs.readFileSync(path.join(ROOT, file), 'utf8');
-		code = code.replace(/^[ \t]*if \(typeof module !== 'undefined'\)[^\n]*$/gm, '');
-		vm.runInContext(code, ctx, { filename: file });
-	}
-	return vm.runInContext(withGraph
-		? '({ terrain, spline, hydro, channelCenter, channelBanks, graph })'
-		: '({ terrain, spline, hydro, channelCenter, channelBanks })', ctx);
-}
 
 function crc32(buffer) {
 	let crc = -1;
@@ -42,6 +27,7 @@ function chunk(type, data) {
 }
 
 function writePng(file, w, h, rgb) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const raw = Buffer.alloc((w * 3 + 1) * h);
 	for (let y = 0; y < h; y++) {
 		raw[y * (w * 3 + 1)] = 0;
@@ -63,7 +49,7 @@ function writePng(file, w, h, rgb) {
 
 function dump(api, file) {
 	const w = 128, h = 256;
-	const { terrain, channelCenter, channelBanks } = api;
+	const { terrain } = api;
 	const rgb = Buffer.alloc(w * h * 3);
 	for (let y = 0; y < h; y++) {
 		for (let x = 0; x < w; x++) {
@@ -101,51 +87,38 @@ function dump(api, file) {
 			}
 		}
 	};
-	for (let i = 0; i < channelCenter.n; i++) set(channelCenter.x[i], channelCenter.y[i], 255, 230, 120);
-	for (let i = 0; i < channelBanks.nLeft; i++) set(channelBanks.lx[i], channelBanks.ly[i], 240, 60, 60);
-	for (let i = 0; i < channelBanks.nRight; i++) set(channelBanks.rx[i], channelBanks.ry[i], 60, 160, 255);
-	if (api.graph) {
-		const g = api.graph;
-		for (const reach of g.reaches) {
-			const v = reach.channel.view;
-			const n = v.nSpine || v.n;
-			for (let i = 1; i < n; i++) line(v.x[i - 1], v.y[i - 1], v.x[i], v.y[i], 255, 230, 120);
+	const g = api.graph;
+	for (const reach of g.reaches) {
+		const v = reach.channel.view;
+		for (let i = 1; i < reach.channel.n; i++) {
+			line(v.lx[i - 1], v.ly[i - 1], v.lx[i], v.ly[i], 240, 60, 60);
+			line(v.rx[i - 1], v.ry[i - 1], v.rx[i], v.ry[i], 60, 160, 255);
 		}
-		const kindColor = { source: [70, 230, 110], sink: [240, 90, 90], lake: [90, 210, 230] };
-		for (const node of g.nodes) {
-			const c = kindColor[node.kind] || kindColor.lake;
-			disc(node.x, node.y, Math.ceil(node.r), c[0], c[1], c[2]);
-		}
+	}
+	const kindColor = { source: [70, 230, 110], sink: [240, 90, 90], lake: [90, 210, 230] };
+	for (const node of g.nodes) {
+		const c = kindColor[node.kind] || kindColor.lake;
+		disc(node.x, node.y, Math.ceil(node.r), c[0], c[1], c[2]);
 	}
 	writePng(file, w, h, rgb);
 }
 
+// Scenarios: meander (one source), confluence (two), or flood (Q=6).
 const args = process.argv.slice(2);
-const scenario = args[0] || 'centerline';
-const isGraph = scenario === 'graph' || scenario === 'confluence';
-const engine = isGraph ? (args[3] || (scenario === 'graph' ? 'banks' : 'centerline')) : scenario;
+const scenario = args[0] || 'meander';
 const steps = Number(args[1] || 3000);
 const out = args[2] || 'experiments/out/dump.png';
-const api = loadContext(isGraph);
-const seed = scenario === 'confluence' ? 101 : 42;
+const api = load();
+const seed = scenario === 'confluence' ? 101 : 3;
 api.terrain.reset(seed);
+api.graph.initReach();
+const source = api.graph.nodes.find(node => node.kind === 'source');
 const t0 = Date.now();
-if (scenario === 'graph') {
-	api.graph.initReach(engine);
-	api.hydro.params.sourceFeed = 'loop';
-	for (let s = 0; s < steps; s++) api.graph.step(1 / 60);
-} else if (scenario === 'confluence') {
-	api.graph.initReach(engine);
-	api.hydro.params.sourceFeed = 'loop';
-	api.graph.nodes.find((n) => n.kind === 'source').qSrc = 1.0;
+if (scenario === 'confluence') {
 	api.graph.spawnSource(84, 24, 1.5, 64, 100);
-	for (let s = 0; s < steps; s++) api.graph.step(1 / 60);
-} else {
-	if (engine === 'banks') api.channelBanks.initReach(64, 24, 64, 255, 1, 0.15);
-	else api.channelCenter.initReach(64, 24, 64, 255, 1, 0.15);
-	for (let s = 0; s < steps; s++) {
-		(engine === 'banks' ? api.channelBanks : api.channelCenter).stepReach(1 / 60);
-	}
+} else if (scenario === 'flood') {
+	source.qSrc = 6;
 }
+for (let s = 0; s < steps; s++) api.graph.step(1 / 60);
 dump(api, path.join(ROOT, out));
-console.log(`scenario=${scenario} engine=${engine} steps=${steps} ms=${Date.now() - t0} out=${out}`);
+console.log(`scenario=${scenario} steps=${steps} ms=${Date.now() - t0} reaches=${api.graph.reachCount} out=${out}`);

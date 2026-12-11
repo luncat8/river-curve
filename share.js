@@ -120,15 +120,10 @@
 		return param.fmt(param.get());
 	}
 
-	function bankPoints(x, y, count) {
-		const points = [];
-		for (let i = 0; i < count; i++) points.push(x[i].toFixed(1) + ',' + y[i].toFixed(1));
-		return points.join(' ');
-	}
-
+	// The water curve is the river; each station is x,y and the water width, so a
+	// paste reproduces the shores exactly.
 	function serialize(withFlow) {
-		if (!sim.graphMode) return null;
-		const lines = ['rc1 engine=' + sim.engine + ' seed=' + paramText('seed') + ' noise=' + paramText('noise') +
+		const lines = ['rc1 seed=' + paramText('seed') + ' noise=' + paramText('noise') +
 			' slope=' + paramText('slope') + ' nodes=' + graph.nodes.length + ' reaches=' + graph.reaches.length];
 		let points = 0;
 		for (const node of graph.nodes) {
@@ -140,32 +135,21 @@
 			lines.push(line);
 		}
 		for (const reach of graph.reaches) {
-			const view = reach.channel.exportState();
-			const ends = 'r ' + reach.nodeIn + '>' + reach.nodeOut;
-			let head = ends;
+			const view = reach.channel.view;
+			let head = 'r ' + reach.nodeIn + '>' + reach.nodeOut;
 			if (withFlow) head += ' q=' + reach.Q.toFixed(2) + ' ld=' + reach.loadOut.toFixed(3);
-			if (view.engine === 'banks') {
-				lines.push(head + ' L ' + bankPoints(view.lx, view.ly, view.nLeft));
-				lines.push(ends + ' R ' + bankPoints(view.rx, view.ry, view.nRight));
-				points += view.nLeft + view.nRight;
-				continue;
-			}
 			const station = [];
-			for (let i = 0; i < view.n; i++) {
+			for (let i = 0; i < reach.channel.n; i++) {
 				station.push(view.x[i].toFixed(1) + ',' + view.y[i].toFixed(1) + ',' + view.w[i].toFixed(1));
 			}
 			lines.push(head + ' ' + station.join(' '));
-			points += view.n;
+			points += reach.channel.n;
 		}
 		return { text: lines.join('\n'), reaches: graph.reaches.length, points };
 	}
 
 	function copyCurves(withFlow) {
 		const out = serialize(withFlow);
-		if (!out) {
-			gui.setStatus('River curves need the graph view (press G).');
-			return false;
-		}
 		copy(out.text, 'Copied ' + (withFlow ? 'curves + flow' : 'curves') + ': ' +
 			out.reaches + ' reaches, ' + out.points + ' points.');
 	}

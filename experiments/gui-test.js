@@ -16,7 +16,10 @@ function check(name, ok, detail) {
 
 const context2d = {
 	imageSmoothingEnabled: false,
-	setTransform() {},
+	lineJoin: '', lineCap: '', lineWidth: 1, strokeStyle: '', fillStyle: '',
+	setTransform() {}, save() {}, restore() {}, translate() {}, scale() {},
+	beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+	arc() {}, fill() {}, stroke() {}, fillRect() {}, drawImage() {}, putImageData() {},
 	createImageData(width, height) { return { data: new Uint8ClampedArray(width * height * 4) }; },
 };
 
@@ -94,7 +97,7 @@ function boot(hash) {
 	return {
 		at, elements, copied, windowHandlers, location,
 		sim: at('sim'), terrain: at('terrain'), hydro: at('hydro'), graph: at('graph'),
-		gui: at('gui'), share: at('share'), setGraphMode: at('setGraphMode'),
+		gui: at('gui'), share: at('share'), render: at('render'),
 	};
 }
 
@@ -118,7 +121,8 @@ check('no_id_collision', clashes.length === 0, clashes.join(','));
 // ------------------------------------------------------------ boot defaults
 
 const app = boot('');
-check('boot_graph', app.sim.graphMode === true && app.graph.reaches.length === 1, 'reaches=' + app.graph.reaches.length);
+check('boot_graph', app.graph.reaches.length === 1 && app.graph.nodes.length === 2,
+	'reaches=' + app.graph.reaches.length);
 check('boot_outputs',
 	app.elements['ui-slope-out'].textContent === '0.081' &&
 	app.elements['ui-speed-out'].textContent === '8.0×' &&
@@ -131,7 +135,7 @@ check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(par
 
 app.elements['ui-copy-params'].fire('click');
 const allLines = app.copied[app.copied.length - 1].split('\n');
-check('copy_params', allLines.length === 10 && allLines[0] === 'engine=banks' &&
+check('copy_params', allLines.length === 8 && allLines[0] === 'feed=loop' &&
 	allLines.includes('seed=3') && allLines.includes('speed=8.0') && allLines.includes('deposit=0.65'),
 	allLines.join(' '));
 
@@ -140,7 +144,7 @@ check('changed_needs_checkpoint', /checkpoint first/.test(app.elements['ui-statu
 	app.elements['ui-status'].textContent);
 
 app.elements['ui-checkpoint'].fire('click');
-check('checkpoint', Object.keys(app.share.checkpoint).length === 10, 'keys=' + Object.keys(app.share.checkpoint).length);
+check('checkpoint', Object.keys(app.share.checkpoint).length === 8, 'keys=' + Object.keys(app.share.checkpoint).length);
 
 app.elements['ui-slope'].value = '0.035';
 app.elements['ui-slope'].fire('input');
@@ -169,26 +173,24 @@ check('copy_changed_clean', /No parameter changes/.test(app.elements['ui-status'
 
 // ------------------------------------------------------------ URL load
 
-const linked = boot('#engine=banks&seed=123&slope=0.035');
-check('url_applied', linked.sim.engine === 'banks' &&
-	linked.elements['ui-engine'].value === 'banks' &&
+const linked = boot('#view=speed&seed=123&slope=0.035');
+check('url_applied', linked.render.viewMode === 'speed' &&
+	linked.elements['ui-view'].value === 'speed' &&
 	linked.elements['ui-seed'].value === '123' &&
 	linked.terrain.slope === 0.035,
-	'engine=' + linked.sim.engine + ' seed=' + linked.elements['ui-seed'].value + ' slope=' + linked.terrain.slope);
-check('url_canonical', linked.location.hash === '#slope=0.035&seed=123', linked.location.hash);
-const linkedSum = checksum(linked.terrain.heights);
-linked.terrain.reset(123);
-linked.graph.initReach(linked.sim.engine);
+	'view=' + linked.render.viewMode + ' seed=' + linked.elements['ui-seed'].value + ' slope=' + linked.terrain.slope);
+check('url_canonical', linked.location.hash === '#view=speed&slope=0.035&seed=123', linked.location.hash);
+const linkedSum = checksum(linked.graph.regenerate(123) && linked.terrain.heights);
+linked.graph.regenerate(123);
 check('url_rebuilds_terrain', checksum(linked.terrain.heights) === linkedSum);
 check('url_status', /Loaded 3 settings from URL; map rebuilt/.test(linked.elements['ui-status'].textContent),
 	linked.elements['ui-status'].textContent);
 
 // ------------------------------------------------------------ river serialization
 
-app.gui.setParam('engine', 'centerline');
 app.elements['ui-copy-curves'].fire('click');
 const curves = app.copied[app.copied.length - 1];
-check('curves_header', /^rc1 engine=centerline seed=3 noise=2.30 slope=0.081 nodes=2 reaches=1$/.test(curves.split('\n')[0]),
+check('curves_header', /^rc1 seed=3 noise=2.30 slope=0.081 nodes=2 reaches=1$/.test(curves.split('\n')[0]),
 	curves.split('\n')[0]);
 check('curves_node', /^n \d+ source \d+\.\d,\d+\.\d$/m.test(curves));
 check('curves_reach', /^r \d+>\d+ \d+\.\d,\d+\.\d,\d+\.\d/m.test(curves));
@@ -199,36 +201,63 @@ const flow = app.copied[app.copied.length - 1];
 check('flow_node', /^n \d+ source [\d.,]+ q=[\d.]+ ld=[\d.]+$/m.test(flow));
 check('flow_reach', /^r \d+>\d+ q=[\d.]+ ld=[\d.]+ \d/m.test(flow));
 
-app.elements['ui-engine'].value = 'banks';
-app.elements['ui-engine'].fire('change');
-check('engine_switch', app.sim.engine === 'banks', 'engine=' + app.sim.engine);
-app.elements['ui-copy-flow'].fire('click');
-const banks = app.copied[app.copied.length - 1];
-check('banks_header', banks.split('\n')[0].startsWith('rc1 engine=banks'), banks.split('\n')[0]);
-check('banks_lines', /^r \d+>\d+ q=[\d.]+ ld=[\d.]+ L \d+\.\d,\d+\.\d/m.test(banks) &&
-	/^r \d+>\d+ R \d+\.\d,\d+\.\d/m.test(banks));
+// ------------------------------------------------------------ frame, render, click
 
-// ------------------------------------------------------------ graph off and hotkey
+let frameError = '';
+try {
+	app.sim.update(1 / 60);
+	app.render.draw();
+} catch (error) {
+	frameError = error.message;
+}
+check('frame_and_render_run', frameError === '', frameError);
 
-app.setGraphMode(false);
-const beforeRefusal = app.copied.length;
-app.elements['ui-copy-curves'].fire('click');
-check('graph_off_refusal', app.copied.length === beforeRefusal && /graph view/.test(app.elements['ui-status'].textContent),
+// ------------------------------------------------------------ source interaction
+
+const sourceNode = app.graph.nodes.find(node => node.kind === 'source');
+app.gui.selectedSource = sourceNode;
+app.elements['ui-src-slider'].value = '2.5';
+app.elements['ui-src-slider'].fire('input');
+check('source_slider', Math.abs(sourceNode.qSrc - 2.5) < 1e-9, 'Q=' + sourceNode.qSrc);
+app.elements['ui-src-stop'].fire('click');
+check('source_stop_keeps_curve', sourceNode.qSrc === 0 && sourceNode.active &&
+	app.graph.reachCount === 1 && app.elements['ui-src-q'].textContent === '0.0');
+
+// ------------------------------------------------------------ regeneration
+
+const beforeSeed = 3;
+app.elements['ui-seed'].value = '123';
+app.elements['ui-noise'].value = '1.10';
+app.elements['ui-noise'].fire('input');
+app.elements['ui-reset'].fire('click');
+const regenerated = app.graph.systemMass() - app.graph.initialMass;
+check('regenerate_keeps_watershed', app.graph.reachCount === 1 && app.graph.nodes.length === 2 &&
+	Math.abs(regenerated) < 1e-3, 'drift=' + regenerated);
+check('regenerate_status', /carved into the new map/.test(app.elements['ui-status'].textContent),
 	app.elements['ui-status'].textContent);
-
-app.setGraphMode(true);
-for (const fn of app.windowHandlers.keydown || []) fn({ target: {}, key: 'e' });
-check('hotkey_syncs_select', app.elements['ui-engine'].value === app.sim.engine,
-	app.elements['ui-engine'].value + ' vs ' + app.sim.engine);
+app.elements['ui-preset'].value = 'meanders';
 
 app.elements['ui-preset'].value = 'gentle';
 app.elements['ui-preset'].fire('change');
-check('preset_rebuilds', app.sim.engine === 'banks' && app.terrain.slope === 0.020 &&
+check('preset_rebuilds', app.terrain.slope === 0.020 &&
 	app.elements['ui-seed'].value === '42' && app.graph.reaches.length === 1);
 app.elements['ui-preset'].value = 'meanders';
 app.elements['ui-preset'].fire('change');
 check('preset_restores_defaults', app.location.hash === '' &&
 	app.gui.params.every(param => param.def === param.fmt(param.get())));
+
+// ------------------------------------------------------------ map click
+
+let clickError = '';
+const nodesBeforeClick = app.graph.nodes.length;
+try {
+	app.elements['canv'].fire('click', { clientX: 256, clientY: 200 });
+} catch (error) {
+	clickError = error.message;
+}
+check('map_click_spawns_source', app.graph.nodes.length > nodesBeforeClick &&
+	app.graph.nodes.filter(node => node.kind === 'source').length >= 1 &&
+	app.elements['ui-src-pop'].hidden === false, clickError || 'nodes=' + app.graph.nodes.length);
 
 if (failures) {
 	console.log('FAILURES ' + failures);

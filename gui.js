@@ -2,26 +2,20 @@
 // edit for: control ranges/defaults/formats, source actions, and status text.
 
 const riverPresets = {
-	meanders: { engine: 'banks', feed: 'loop', tight: 'sinLaw', view: 'natural', speed: 8,
+	meanders: { feed: 'loop', view: 'natural', speed: 8,
 		slope: 0.081, noise: 2.30, seed: 3, erode: 0.85, deposit: 0.65 },
-	gentle: { engine: 'banks', feed: 'loop', tight: 'dampCut', view: 'natural', speed: 4,
+	gentle: { feed: 'loop', view: 'natural', speed: 4,
 		slope: 0.020, noise: 1, seed: 42, erode: 0.90, deposit: 0.75 },
-	clear: { engine: 'banks', feed: 'clear', tight: 'sinLaw', view: 'natural', speed: 4,
+	clear: { feed: 'clear', view: 'natural', speed: 4,
 		slope: 0.045, noise: 1.5, seed: 17, erode: 0.85, deposit: 0.60 },
-	centerline: { engine: 'centerline', feed: 'loop', tight: 'elastic', view: 'curvature', speed: 4,
+	curvature: { feed: 'loop', view: 'curvature', speed: 4,
 		slope: 0.030, noise: 1, seed: 7, erode: 0.90, deposit: 0.70 },
 };
 
 const guiParams = [
-	{ id: 'engine', el: 'ui-engine', evt: 'change', fmt: String,
-		get: () => sim.engine,
-		set: v => setSelect('ui-engine', v, sim.setEngine) },
 	{ id: 'feed', el: 'ui-feed', evt: 'change', fmt: String,
 		get: () => hydro.params.sourceFeed,
 		set: v => setSelect('ui-feed', v, value => { hydro.params.sourceFeed = value; }) },
-	{ id: 'tight', el: 'ui-tight', evt: 'change', fmt: String,
-		get: () => hydro.params.tightMode,
-		set: v => setSelect('ui-tight', v, value => { hydro.params.tightMode = value; }) },
 	{ id: 'view', el: 'ui-view', evt: 'change', fmt: String,
 		get: () => render.viewMode,
 		set: v => setSelect('ui-view', v, value => { render.viewMode = value; }) },
@@ -121,16 +115,15 @@ function setParam(id, value) {
 	return true;
 }
 
+// A new heightmap does not erase the watershed: the live curves are stamped into
+// the regenerated terrain, so noise and seed are applied without losing the river.
 function resetMap() {
 	const seed = Number($('ui-seed').value) >>> 0;
-	terrain.reset(seed);
-	graph.initReach(sim.engine);
-	sim.graphMode = true;
-	sim.channel = graph.reaches[0].channel;
-	render.overlayGraph = true;
+	graph.regenerate(seed);
 	gui.selectedSource = null;
 	hideSourcePopup();
-	setStatus('Generated seed ' + seed + ' with ' + terrain.noiseAmplitude.toFixed(2) + '× terrain noise.');
+	setStatus('Generated seed ' + seed + ' with ' + terrain.noiseAmplitude.toFixed(2) +
+		'× terrain noise; the river was carved into the new map.');
 }
 
 function onMapClick(event) {
@@ -143,7 +136,6 @@ function onMapClick(event) {
 		else setStatus('That point is a ' + hit.kind + ' node.');
 		return;
 	}
-	if (!sim.graphMode) setGraphMode(true);
 	const source = graph.spawnSource(point.x, point.y, 1);
 	if (!source) {
 		setStatus('Unable to add a water source: the graph has reached its node or reach limit.');
@@ -158,10 +150,9 @@ function onMapContextMenu(event) {
 	const point = render.screenToMap(event.clientX, event.clientY);
 	if (!point) return;
 	const hit = graph.findNode(point.x, point.y, 8);
-	if (hit && hit.kind === 'source') {
-		gui.selectedSource = hit;
-		stopSelected();
-	}
+	if (!hit || hit.kind !== 'source') return;
+	gui.selectedSource = hit;
+	stopSelected();
 }
 
 function selectSource(node) {
@@ -222,7 +213,7 @@ function update() {
 		discharge += node.qSrc;
 	}
 	const drift = graph.systemMass() - graph.initialMass;
-	setStatus(sim.engine + ' · ' + sources + ' spring' + (sources === 1 ? '' : 's') +
+	setStatus(sources + ' spring' + (sources === 1 ? '' : 's') +
 		' · Q ' + discharge.toFixed(2) + ' · sediment/terrain drift ' + drift.toFixed(3));
 }
 
@@ -231,7 +222,6 @@ function setStatus(message) {
 }
 
 function drawOverlay(ctx) {
-	if (!sim.graphMode) return;
 	for (let i = 0; i < graph.nodes.length; i++) {
 		const node = graph.nodes[i];
 		if (!node.active || node.kind !== 'source') continue;

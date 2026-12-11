@@ -1,5 +1,5 @@
-// owns: shared flow, bank/sediment balance, bend response and live discharge-to-width relaxation.
-// edit for: normalized thresholds, migration response, capacity law, source boundary modes.
+// owns: shared flow, width law, bank/sediment balance, scale-aware bend response, sediment advection.
+// edit for: hydraulic constants, migration response, capacity law, boundary feed modes.
 
 const hydro = {
 	params: {
@@ -12,8 +12,10 @@ const hydro = {
 		migRate: 5,
 		widenRate: 0.15,
 		waterWidthRate: 0.9,
-		thetaMax: 100 * Math.PI / 180,
-		tightMode: 'sinLaw',
+		// 100 deg is an example bend budget, not a limit on adjacent vertices; the
+		// measured angle is a whole bend turn over its arc run (spline.measureBends).
+		bendAngleRef: 100 * Math.PI / 180,
+		bendRunWidths: 10,
 		sourceFeed: 'loop',
 		morphScale: 3,
 	},
@@ -28,10 +30,35 @@ const hydro = {
 	solveCrossSection,
 	advectLoad,
 	effectiveCurvature,
-	bendGain,
+	bendScales,
 };
 
 const HYDRAULIC_EPSILON = 1e-6;
+
+// Manning normal width: every shore separation in the model relaxes to it.
+// Dimensionless depth keeps d^(5/3) = Q^0.5, so width settles as Q^0.5
+// (Leopold-Maddock) while the bed stays inside the heightmap (findings).
+function equilibriumWidth(discharge, slope) {
+	const q = Math.max(0, discharge);
+	if (q === 0) return 0;
+	const grade = slope === undefined ? terrain.slope : slope;
+	const depth = hydro.params.depthScale * Math.pow(q, 0.3);
+	return q / Math.max(HYDRAULIC_EPSILON, depth * manningVelocity(depth, grade));
+}
+
+function equilibriumLoad(discharge, slope) {
+	const grade = slope === undefined ? terrain.slope : slope;
+	const width = equilibriumWidth(discharge, grade);
+	const depth = hydro.params.depthScale * Math.pow(Math.max(0, discharge), 0.3);
+	const velocity = Math.max(0, discharge) / Math.max(HYDRAULIC_EPSILON, width * depth);
+	const ratio = velocity / Math.max(HYDRAULIC_EPSILON, manningVelocity(depth, grade));
+	return transportCapacity(ratio);
+}
+
+function manningVelocity(depth, slope) {
+	return Math.pow(Math.max(0, depth), 2 / 3) *
+		Math.sqrt(Math.max(1e-4, slope)) / hydro.params.manningN;
+}
 
 function updateHydraulics(state) {
 	const discharge = Math.max(0, state.Q);
@@ -78,32 +105,34 @@ function rebalanceLoad(values, count, target) {
 	for (let i = 0; i < count; i++) values[i] *= scale;
 }
 
-function equilibriumWidth(discharge, slope) {
-	const q = Math.max(0, discharge);
-	if (q === 0) return 0;
-	const grade = slope === undefined ? terrain.slope : slope;
-	const depth = hydro.params.depthScale * Math.pow(q, 0.3);
-	const velocity = manningVelocity(depth, grade);
-	return q / Math.max(HYDRAULIC_EPSILON, depth * velocity);
-}
-
-function equilibriumLoad(discharge, slope) {
-	const grade = slope === undefined ? terrain.slope : slope;
-	const width = equilibriumWidth(discharge, grade);
-	const depth = hydro.params.depthScale * Math.pow(Math.max(0, discharge), 0.3);
-	const velocity = Math.max(0, discharge) / Math.max(HYDRAULIC_EPSILON, width * depth);
-	const ratio = velocity / Math.max(HYDRAULIC_EPSILON, manningVelocity(depth, grade));
-	return transportCapacity(ratio);
-}
-
-function manningVelocity(depth, slope) {
-	return Math.pow(Math.max(0, depth), 2 / 3) *
-		Math.sqrt(Math.max(1e-4, slope)) / hydro.params.manningN;
-}
-
 function speedRatio(state, i) {
 	const slope = terrain.localSlope(state.x[i], state.y[i], state.tx[i], state.ty[i]);
 	return state.v[i] / Math.max(HYDRAULIC_EPSILON, manningVelocity(state.d[i], slope));
+}
+
+// The bend is judged by the turn it would make over bendRunWidths channel
+// widths, so a long shallow arc is not "tight" just because it is long. Below
+// the reference angle a bend is free to grow; past it the gain tapers smoothly
+// to zero at twice the angle, so a too-tight bend stalls instead of closing up.
+function bendGain(state, i) {
+	const run = Math.max(spline.DS, state.runLen[i]);
+	const reference = Math.max(spline.DS, hydro.params.bendRunWidths * state.w[i]);
+	const ratio = (Math.abs(state.theta[i]) / hydro.params.bendAngleRef) * (reference / run);
+	if (ratio <= 1) return 1;
+	if (ratio >= 2) return 0;
+	const drop = (ratio - 1) * (ratio - 1) * (3 - 2 * (ratio - 1));
+	return 1 - drop;
+}
+
+// Erosion and deposition lean toward the outer bank of the bend (tanh of
+// curvature times width), so the inner side fills and the outer side cuts.
+const bendScaleScratch = new Float64Array(2);
+
+function bendScales(width) {
+	const lean = Math.tanh(2 * width);
+	bendScaleScratch[0] = 0.5 * (1 + lean);
+	bendScaleScratch[1] = 0.5 * (1 - lean);
+	return bendScaleScratch;
 }
 
 function solveCrossSection(state, i, dt) {
@@ -111,10 +140,11 @@ function solveCrossSection(state, i, dt) {
 	const velocity = state.v[i];
 	const ratio = speedRatio(state, i);
 	const curvature = hydro.effectiveCurvature(state.kappaLag[i], width);
-	const gain = hydro.bendGain(state.theta[i]);
+	const gain = bendGain(state, i);
 	const capacity = transportCapacity(ratio);
 	state.capacity[i] = capacity;
 	const morphDt = dt * hydro.params.morphScale;
+	const scales = bendScales(width);
 	let dnLeft = 0;
 	let dnRight = 0;
 	if (ratio > hydro.params.vErode) {
@@ -125,9 +155,8 @@ function solveCrossSection(state, i, dt) {
 			const deficit = capacity - state.load[i];
 			const widen = hydro.params.widenRate * deficit * morphDt * gain /
 				(spline.DS * Math.max(0.02, terrain.hPlain - terrain.hWater + state.d[i]));
-			const bias = 0.5 * Math.tanh(2 * curvature * width);
-			dnLeft += widen * (0.5 + bias);
-			dnRight += widen * (0.5 - bias);
+			dnLeft += widen * scales[0];
+			dnRight += widen * scales[1];
 		}
 	}
 	if (ratio < hydro.params.vDeposit || state.load[i] > capacity) {
@@ -135,9 +164,8 @@ function solveCrossSection(state, i, dt) {
 		const available = Math.min(state.load[i], Math.max(0, supply) * morphDt);
 		const deposit = hydro.params.widenRate * available * gain /
 			(spline.DS * Math.max(HYDRAULIC_EPSILON, state.d[i]));
-		const bias = 0.5 * Math.tanh(2 * curvature * width);
-		dnLeft -= deposit * (0.5 - bias);
-		dnRight -= deposit * (0.5 + bias);
+		dnLeft -= deposit * scales[1];
+		dnRight -= deposit * scales[0];
 	}
 	clampDisplacements(state, i, width, dnLeft, dnRight);
 	const cutDemand = (Math.max(0, state.dnLeft[i]) + Math.max(0, state.dnRight[i])) *
@@ -167,10 +195,14 @@ function solveCrossSection(state, i, dt) {
 	applyWaterWidthResponse(state, i, dt, width);
 }
 
+// Shores represent the amount of water: the wet width relaxes toward the Q
+// target and collapses to zero when the source stops. Bounded, so the curve
+// never turns into a jump and never needs an emergency crossing guard.
 function applyWaterWidthResponse(state, i, dt, width) {
 	const target = hydro.equilibriumWidth(state.Q, terrain.slope);
 	const blend = 1 - Math.exp(-hydro.params.waterWidthRate * dt);
-	const change = Math.max(-0.25 * spline.DS, Math.min(0.25 * spline.DS, (target - width) * blend));
+	const limit = 0.25 * spline.DS;
+	const change = Math.max(-limit, Math.min(limit, (target - width) * blend));
 	state.dnLeft[i] += 0.5 * change;
 	state.dnRight[i] += 0.5 * change;
 }
@@ -239,14 +271,6 @@ function sumLoad(values, count) {
 
 function effectiveCurvature(curvature, width) {
 	return curvature / (1 + 4 * curvature * curvature * width * width);
-}
-
-function bendGain(theta) {
-	theta = Math.abs(theta);
-	const ratio = theta / hydro.params.thetaMax;
-	if (hydro.params.tightMode === 'elastic') return Math.max(0, 1 - ratio * ratio);
-	if (hydro.params.tightMode === 'sinLaw') return Math.max(0, Math.sin(Math.min(Math.PI, theta * 1.5)));
-	return Math.max(0.02, 1 / (1 + ratio * ratio * ratio * ratio));
 }
 
 if (typeof module !== 'undefined') module.exports = hydro;

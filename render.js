@@ -17,6 +17,7 @@ const render = {
 	viewW: 128,
 	viewH: 256,
 	viewMode: 'natural',
+	get metricView() { return this.viewMode !== 'natural' && this.viewMode !== 'elevation'; },
 	init,
 	resize,
 	screenToMap,
@@ -130,36 +131,26 @@ function packColor(red, green, blue) {
 }
 
 function drawOverlay(ctx, scale, ox, oy) {
-	if (typeof sim === 'undefined' || !sim.channel) return;
 	ctx.save();
 	ctx.translate(ox, oy);
 	ctx.scale(scale, scale);
 	ctx.lineJoin = 'round';
 	ctx.lineCap = 'round';
-	const activeGraph = typeof graph !== 'undefined' && graph && graph.reaches && graph.reaches.length > 0 && sim.graphMode;
-	if (activeGraph) {
-		for (const reach of graph.reaches) {
-			if (!reach.active) continue;
-			drawReachFill(ctx, reach.channel.view);
-		}
-		for (const reach of graph.reaches) {
-			if (!reach.active) continue;
-			drawReachBanks(ctx, reach.channel.view);
-		}
-		if (render.viewMode === 'speed' || render.viewMode === 'sediment' || render.viewMode === 'depth' || render.viewMode === 'curvature') {
-			for (const reach of graph.reaches) {
-				if (reach.active) drawReachMetric(ctx, reach.channel.view);
-			}
-		}
-		drawLakeNodes(ctx);
-	} else {
-		const state = sim.channel.exportState();
-		drawReachFill(ctx, state);
-		drawReachBanks(ctx, state);
-		if (render.viewMode === 'speed' || render.viewMode === 'sediment' || render.viewMode === 'depth' || render.viewMode === 'curvature') drawReachMetric(ctx, state);
-		if (sim.debugBanks && typeof drawBankVertices === 'function') drawBankVertices(ctx, state, state.nLeft || state.n || 0, state.nRight || state.n || 0);
+	for (const reach of graph.reaches) {
+		if (!reach.active) continue;
+		drawReachFill(ctx, reach.channel.view);
 	}
-	if (typeof gui !== 'undefined') gui.drawOverlay(ctx);
+	for (const reach of graph.reaches) {
+		if (!reach.active) continue;
+		drawReachBanks(ctx, reach.channel.view);
+	}
+	if (render.metricView) {
+		for (const reach of graph.reaches) {
+			if (reach.active) drawReachMetric(ctx, reach.channel.view);
+		}
+	}
+	drawLakeNodes(ctx);
+	gui.drawOverlay(ctx);
 	ctx.restore();
 }
 
@@ -214,7 +205,7 @@ const metricDepthColors = ['#4a8dd0', '#29b8bc', '#45ca86', '#d5d35a', '#f08f4b'
 const metricCurvatureColors = ['#4b7cb8', '#59bca2', '#e1cd55', '#f28d43', '#d84d52'];
 
 function drawReachMetric(ctx, state) {
-	const n = state.nSpine || state.n || 0;
+	const n = state.n;
 	if (n < 2) return;
 	const colors = render.viewMode === 'speed' ? metricSpeedColors :
 		render.viewMode === 'sediment' ? metricSedimentColors :

@@ -6,9 +6,9 @@ Create a deterministic, headless Node scenario & benchmark suite (`experiments/`
 
 ## File Ownership
 
-- `experiments/vm-load.js` — owns parsing `<script src="...">` order from `index.html` and evaluating simulation scripts inside one headless `vm` context (never loaded by browser).
-- `experiments/scenarios.js` — owns seeded reproducible scenarios, invariant assertions, and fixed-key machine-format metric logging.
-- `experiments/compare.js` — ~15-line Node script diffing two `key=value` log files and flagging `|delta| > 5%`.
+- `experiments/harness.js` — owns the headless load (the script order from `index.html` joined into one function body, because per-file `vm` contexts lose V8 inlining and measure ~15x slow) plus shore-crossing and reach-metric audits.
+- `experiments/scenarios.js` — owns seeded reproducible scenarios, invariant assertions, and fixed-key machine-format metric logging (optional: `graph-test.js`, `channel-test.js` and `gui-test.js` already cover the invariants).
+- `experiments/compare.js` — ~15-line Node script diffing two `key=value` log files and flagging `|delta| > 5%` (optional; the engine A/B comparison it was written for no longer exists).
 
 ## Scenarios (`experiments/scenarios.js`)
 
