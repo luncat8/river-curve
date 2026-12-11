@@ -177,7 +177,7 @@ function sampleHeight(x, y) {
 }
 
 function depthForDischarge(discharge) {
-	return terrain.depthScale * Math.pow(Math.max(0.05, discharge), 0.3);
+	return terrain.depthScale * Math.pow(Math.max(0, discharge), 0.3);
 }
 
 function terrainClamp(value, min, max) {

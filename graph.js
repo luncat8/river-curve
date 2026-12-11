@@ -11,7 +11,7 @@
 	const CONTACT_FACTOR = 0.45;      // distinct reaches: d < f * (wA + wB)
 	const SELF_CONTACT_FACTOR = 0.85; // self pinch: d < f * wAvg
 	const SELF_MIN_SEPS = 4;          // self pinch needs |i - j| * ds > f * wAvg
-	const NODE_REUSE_FACTOR = 1.5;    // reuse a lake within 1.5 * r instead of stacking
+	const NODE_REUSE_FACTOR = 1.5;    // reuse a junction within roughly one channel width
 	const CONTACT_INTERVAL = 4;       // steps between intersection sweeps
 	const MERGES_PER_SWEEP = 4;
 	const SINK_REUSE_DIST = 10;
@@ -21,10 +21,9 @@
 
 	// Segment grid: 8-cell buckets over the 128 x 256 map.
 	const CELL = 8;
-	const GRID_NEIGHBOURS = 2;
 	const GRID_W = 16;
 	const GRID_H = 32;
-	const MAX_SEG = MAX_REACHES * 512;
+	const MAX_GRID_ENTRIES = MAX_REACHES * spline.MAX_PTS * 4;
 
 	const graph = {
 		MAX_NODES,
@@ -61,10 +60,12 @@
 	const reachPool = [];
 	const orderScratch = new Int32Array(MAX_NODES);
 	const gridHead = new Int32Array(GRID_W * GRID_H);
-	const gridNext = new Int32Array(MAX_SEG);
-	const gridReach = new Int32Array(MAX_SEG);
-	const gridSeg = new Int32Array(MAX_SEG);
+	const gridNext = new Int32Array(MAX_GRID_ENTRIES);
+	const gridReach = new Int32Array(MAX_GRID_ENTRIES);
+	const gridSeg = new Int32Array(MAX_GRID_ENTRIES);
 	let gridCount = 0;
+	let gridRadius = 2;
+	const contactScratch = new Float64Array(6);
 
 	const pieceX = new Float32Array(spline.MAX_PTS);
 	const pieceY = new Float32Array(spline.MAX_PTS);
@@ -296,6 +297,7 @@
 		stampLake(sink);
 		const reach = addReach(source, sink);
 		reach.channel.initReach(source.x, source.y, sink.x, sink.y, 1.0, 0.15);
+		reach.Q = 1.0;
 		graph.initialMass = systemMass();
 		return graph;
 	}
@@ -433,6 +435,8 @@
 		const ty = targetY === undefined ? terrain.H - 1 : targetY;
 		const ex = clampX(tx);
 		const ey = Math.max(1, Math.min(terrain.H - 1, ty));
+		qSrc = Math.max(0, qSrc);
+		source.qSrc = qSrc;
 		const joined = findPathHit(source.x, source.y, ex, ey, qSrc, source);
 		const end = joined || sinkAt(ex, ey);
 		if (!end) {
@@ -445,8 +449,8 @@
 			return null;
 		}
 		reach.pioneer = true;
-		reach.channel.initReach(source.x, source.y, end.x, end.y, Math.max(0.05, qSrc), 0.15);
-		reach.Q = Math.max(0.05, qSrc);
+		reach.channel.initReach(source.x, source.y, end.x, end.y, qSrc, 0.15);
+		reach.Q = qSrc;
 		// Carving the pioneer reach moved bed material into the channel; re-baseline so
 		// the drift metric measures the simulation, not the initial excavation.
 		graph.initialMass = systemMass();
@@ -456,7 +460,7 @@
 	// Plan 2: the pioneer march ends at the first existing reach — joined through a
 	// lake node — before it ever considers an interior sink.
 	function findPathHit(sx, sy, ex, ey, qSrc, source) {
-		const wPath = hydro.equilibriumWidth(Math.max(0.05, qSrc));
+		const wPath = hydro.equilibriumWidth(qSrc);
 		const dx = ex - sx;
 		const dy = ey - sy;
 		const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / spline.DS));
@@ -473,14 +477,14 @@
 				const limit = 0.45 * (wPath + reachWidth(reach));
 				const view = reach.channel.view;
 				const n = channelN(reach);
-				for (let j = 0; j + 1 < n; j++) {
-					const d = segSegDistance(ax, ay, bx, by,
-						view.x[j], view.y[j], view.x[j + 1], view.y[j + 1]);
-					if (d > limit) continue;
-					const node = joinAt(reach, j,
-						0.5 * (0.5 * (ax + bx) + 0.5 * (view.x[j] + view.x[j + 1])),
-						0.5 * (0.5 * (ay + by) + 0.5 * (view.y[j] + view.y[j + 1])),
-						source);
+					for (let j = 0; j + 1 < n; j++) {
+						const d = closestSegments(ax, ay, bx, by,
+							view.x[j], view.y[j], view.x[j + 1], view.y[j + 1]);
+						if (d > limit) continue;
+						const tReach = contactScratch[5];
+					const px = 0.5 * (contactScratch[0] + contactScratch[2]);
+					const py = 0.5 * (contactScratch[1] + contactScratch[3]);
+					const node = joinAt(reach, j, tReach, px, py, source);
 					if (node) return node;
 				}
 			}
@@ -490,19 +494,22 @@
 
 	// Reuse whatever node already sits at the contact, else insert a lake and split
 	// the crossed reach through it.
-	function joinAt(reach, seg, px, py, source) {
+	function joinAt(reach, seg, t, px, py, source) {
 		const a = nodePool[reach.nodeIn];
 		const b = nodePool[reach.nodeOut];
 		if (withinNode(a, px, py)) return a;
 		if (withinNode(b, px, py)) return b;
 		const w = reachWidth(reach);
 		const reused = findNode(px, py, NODE_REUSE_FACTOR * Math.max(2.5, 0.65 * w));
-		if (reused && reused !== source) return reused;
+		if (reused && reused !== source) {
+			t = segmentParameter(reused.x, reused.y, reach.channel.view, seg);
+			return splitReach(reach, seg, t, reused) ? reused : null;
+		}
 		const lake = addNode('lake', px, py, 0);
 		if (!lake) return null;
 		lake.r = Math.max(2.5, 0.65 * w);
 		stampLake(lake);
-		if (!splitReach(reach, seg + 1, lake)) {
+		if (!splitReach(reach, seg, t, lake)) {
 			dropNode(lake);
 			return null;
 		}
@@ -584,9 +591,18 @@
 				reach.conductance = conductance(reach);
 				gSum += reach.conductance;
 			}
+			if (gSum <= 1e-12) {
+				node.loadIn = load;
+				for (let k = 0; k < node.outCount; k++) {
+					reachPool[node.outReaches[k]].Q = 0;
+					reachPool[node.outReaches[k]].loadIn = 0;
+				}
+				for (let k = 0; k < node.inCount; k++) reachPool[node.inReaches[k]].loadOut = 0;
+				continue;
+			}
 			for (let k = 0; k < node.outCount; k++) {
 				const reach = reachPool[node.outReaches[k]];
-				const share = gSum > 1e-12 ? reach.conductance / gSum : 1 / node.outCount;
+				const share = reach.conductance / gSum;
 				reach.Q = q * share;
 				reach.loadIn = load * share;
 			}
@@ -599,8 +615,10 @@
 		const from = nodePool[reach.nodeIn];
 		const to = nodePool[reach.nodeOut];
 		const length = reachLength(reach);
-		const slope = Math.max(1e-4, (from.pot - to.pot) / length);
+		const drop = from.pot - to.pot;
 		const width = reachWidth(reach);
+		if (drop <= POT_EPS || width <= 0) return 0;
+		const slope = drop / length;
 		const depth = reachDepth(reach);
 		return width * depth * Math.sqrt(slope) / Math.max(length, width);
 	}
@@ -627,7 +645,7 @@
 		for (let i = 0; i < reaches.length; i++) {
 			const reach = reaches[i];
 			if (!reach.active) continue;
-			reach.channel.Q = Math.max(0.05, reach.Q);
+			reach.channel.Q = Math.max(0, reach.Q);
 			if (reach.loadIn > 0) {
 				const state = reach.channel.spineState || reach.channel;
 				state.externalInflow = (state.externalInflow || 0) + reach.loadIn;
@@ -715,36 +733,36 @@
 	function buildGrid() {
 		gridHead.fill(-1);
 		gridCount = 0;
+		let widest = 0;
 		for (let i = 0; i < graph.reaches.length; i++) {
 			const reach = graph.reaches[i];
 			if (!reach.active) continue;
 			const view = reach.channel.view;
 			const n = channelN(reach);
+			for (let k = 0; k < n; k++) widest = Math.max(widest, view.w[k]);
 			for (let seg = 0; seg < n - 1; seg++) {
-				if (gridCount >= MAX_SEG) return;
 				const x0 = view.x[seg];
 				const y0 = view.y[seg];
 				const x1 = view.x[seg + 1];
 				const y1 = view.y[seg + 1];
-				const span = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
-				const steps = Math.max(1, Math.ceil(span / CELL));
-				const entry = gridCount++;
-				gridReach[entry] = reach.index;
-				gridSeg[entry] = seg;
-				gridNext[entry] = -1;
-				let last = -1;
-				for (let s = 0; s <= steps; s++) {
-					const t = s / steps;
-					const gx = Math.max(0, Math.min(GRID_W - 1, Math.floor((x0 + (x1 - x0) * t) / CELL)));
-					const gy = Math.max(0, Math.min(GRID_H - 1, Math.floor((y0 + (y1 - y0) * t) / CELL)));
-					const cell = gy * GRID_W + gx;
-					if (cell === last) continue;
-					last = cell;
-					gridNext[entry] = gridHead[cell];
-					gridHead[cell] = entry;
+				const gx0 = Math.max(0, Math.min(GRID_W - 1, Math.floor(Math.min(x0, x1) / CELL)));
+				const gx1 = Math.max(0, Math.min(GRID_W - 1, Math.floor(Math.max(x0, x1) / CELL)));
+				const gy0 = Math.max(0, Math.min(GRID_H - 1, Math.floor(Math.min(y0, y1) / CELL)));
+				const gy1 = Math.max(0, Math.min(GRID_H - 1, Math.floor(Math.max(y0, y1) / CELL)));
+				for (let gy = gy0; gy <= gy1; gy++) {
+					for (let gx = gx0; gx <= gx1; gx++) {
+						if (gridCount >= MAX_GRID_ENTRIES) return;
+						const entry = gridCount++;
+						const cell = gy * GRID_W + gx;
+						gridReach[entry] = reach.index;
+						gridSeg[entry] = seg;
+						gridNext[entry] = gridHead[cell];
+						gridHead[cell] = entry;
+					}
 				}
 			}
 		}
+		gridRadius = Math.max(2, Math.ceil(0.9 * widest / CELL) + 1);
 	}
 
 	function sweepContacts() {
@@ -767,8 +785,8 @@
 			for (let a = gridHead[cell]; a !== -1; a = gridNext[a]) {
 				const reachA = reachPool[gridReach[a]];
 				if (!reachA.active) continue;
-				for (let gx = -GRID_NEIGHBOURS; gx <= GRID_NEIGHBOURS; gx++) {
-					for (let gy = -GRID_NEIGHBOURS; gy <= GRID_NEIGHBOURS; gy++) {
+				for (let gx = -gridRadius; gx <= gridRadius; gx++) {
+					for (let gy = -gridRadius; gy <= gridRadius; gy++) {
 						const c = neighborCell(cell, gx, gy);
 						if (c < 0) continue;
 						for (let b = gridHead[c]; b !== -1; b = gridNext[b]) {
@@ -801,86 +819,87 @@
 		if (!self && reachB.nodeOut === reachA.nodeIn) return false;
 		const viewA = reachA.channel.view;
 		const viewB = reachB.channel.view;
-		const ax = viewA.x[segA];
-		const ay = viewA.y[segA];
-		const bx = viewA.x[segA + 1];
-		const by = viewA.y[segA + 1];
-		const cx = viewB.x[segB];
-		const cy = viewB.y[segB];
-		const dx = viewB.x[segB + 1];
-		const dy = viewB.y[segB + 1];
-		const dist = segSegDistance(ax, ay, bx, by, cx, cy, dx, dy);
+		const dist = closestSegments(viewA.x[segA], viewA.y[segA], viewA.x[segA + 1], viewA.y[segA + 1],
+			viewB.x[segB], viewB.y[segB], viewB.x[segB + 1], viewB.y[segB + 1]);
+		const tA = contactScratch[4];
+		const tB = contactScratch[5];
 		const wA = reachWidth(reachA);
 		const wB = self ? wA : reachWidth(reachB);
-		let px;
-		let py;
 		if (self) {
 			if (segB - segA < 2) return false;
 			const sepCells = (segB - segA) * spline.DS;
 			if (dist > SELF_CONTACT_FACTOR * wA) return false;
 			if (sepCells < SELF_MIN_SEPS * wA) return false;
-			px = 0.5 * (ax + bx);
-			py = 0.5 * (ay + by);
-		} else {
-			if (dist > CONTACT_FACTOR * (wA + wB)) return false;
-			px = 0.5 * (0.5 * (ax + bx) + 0.5 * (cx + dx));
-			py = 0.5 * (0.5 * (ay + by) + 0.5 * (cy + dy));
+		} else if (dist > CONTACT_FACTOR * (wA + wB)) {
+			return false;
 		}
-		if (nearNode(reachA, px, py)) return false;
-		if (!self && nearNode(reachB, px, py)) return false;
-		applyContact(reachA, reachB, segA, segB, px, py, self, Math.max(wA, wB));
-		return true;
+		const px = 0.5 * (contactScratch[0] + contactScratch[2]);
+		const py = 0.5 * (contactScratch[1] + contactScratch[3]);
+		const width = Math.max(wA, wB);
+		if (nearNode(reachA, px, py, width)) return false;
+		if (!self && nearNode(reachB, px, py, width)) return false;
+		return applyContact(reachA, reachB, segA, tA, segB, tB, px, py, self, width);
 	}
 
-	function nearNode(reach, x, y) {
+	function nearNode(reach, x, y, width) {
 		const a = nodePool[reach.nodeIn];
 		const b = nodePool[reach.nodeOut];
-		return withinNode(a, x, y) || withinNode(b, x, y);
+		return withinNode(a, x, y, width) || withinNode(b, x, y, width);
 	}
 
-	function withinNode(node, x, y) {
+	function withinNode(node, x, y, width) {
 		if (!node) return false;
-		const limit = Math.max(4, 2 * node.r);
+		const limit = Math.max(4, 2 * node.r, node.r + NODE_REUSE_FACTOR * (width || 0));
 		const dx = node.x - x;
 		const dy = node.y - y;
 		return dx * dx + dy * dy < limit * limit;
 	}
 
-	function applyContact(reachA, reachB, segA, segB, px, py, self, maxWidth) {
+	function applyContact(reachA, reachB, segA, tA, segB, tB, px, py, self, maxWidth) {
+		if (graph.reachCount + 3 > MAX_REACHES) return false;
 		const existing = findNode(px, py, NODE_REUSE_FACTOR * Math.max(2.5, 0.65 * maxWidth));
 		let node = existing;
 		if (!node) {
 			node = addNode('lake', px, py, 0);
-			if (!node) return;
+			if (!node) return false;
 			node.r = Math.max(2.5, 0.65 * maxWidth);
 			stampLake(node);
 		}
-		if (!self) {
-			splitReach(reachA, segA + 1, node);
-			if (reachB.active) splitReach(reachB, segB + 1, node);
-			return;
+		if (existing) {
+			tA = segmentParameter(node.x, node.y, reachA.channel.view, segA);
+			if (!self) tB = segmentParameter(node.x, node.y, reachB.channel.view, segB);
 		}
-		// Neck pinch: the downstream piece becomes a closed N -> N loop and is retired,
-		// leaving the carved trench as an oxbow lake.
-		const upstream = splitReach(reachA, Math.min(segA, segB) + 1, node);
-		if (!upstream) return;
+		if (!self) {
+			if (!splitReach(reachA, segA, tA, node)) return false;
+			if (reachB.active && !splitReach(reachB, segB, tB, node)) return false;
+			return true;
+		}
+		const upstream = splitReach(reachA, segA, tA, node);
+		if (!upstream) return false;
 		const rest = upstream.downstream;
-		if (!rest || !rest.active) return;
-		const loop = splitReach(rest, Math.abs(segB - segA), node);
-		if (!loop) return;
+		if (!rest || !rest.active) return false;
+		const restSeg = segB - segA - (tA >= 1 - 1e-6 ? 1 : 0);
+		const loop = splitReach(rest, restSeg, tB, node);
+		if (!loop) return false;
 		const oxbow = loop.upstream;
 		if (oxbow && oxbow.active && oxbow.nodeIn === oxbow.nodeOut) {
 			flushLoadToTerrain(oxbow);
 			dropReach(oxbow);
 			graph.oxbowCount++;
 		}
+		return true;
 	}
 
-	// Split reach at point index k into (nodeIn -> node) and (node -> nodeOut).
-	function splitReach(reach, k, node) {
+	function splitReach(reach, seg, t, node) {
 		const n = channelN(reach);
-		if (k <= 0 || k >= n - 1) return null;
+		if (seg < 0 || seg >= n - 1) return null;
+		t = Math.max(0, Math.min(1, t));
 		const view = reach.channel.view;
+		const insertAfter = t > 1e-6;
+		const upCount = seg + 1 + (insertAfter ? 1 : 0);
+		const downFrom = seg + 1 + (t >= 1 - 1e-6 ? 1 : 0);
+		const downCount = n - downFrom + 1;
+		if (upCount < 2 || downCount < 2) return null;
 		const upstream = addReach(nodePool[reach.nodeIn], node);
 		const downstream = addReach(node, nodePool[reach.nodeOut]);
 		if (!upstream || !downstream) {
@@ -888,8 +907,36 @@
 			if (downstream) dropReach(downstream);
 			return null;
 		}
-		setPiece(upstream, view, 0, k);
-		setPiece(downstream, view, k, n - 1);
+		upstream.Q = reach.Q;
+		downstream.Q = reach.Q;
+		const nodeW = view.w[seg] + (view.w[seg + 1] - view.w[seg]) * t;
+		const nodeLoad = view.load[seg] + (view.load[seg + 1] - view.load[seg]) * t;
+		for (let i = 0; i < upCount; i++) {
+			if (i < upCount - 1) {
+				pieceX[i] = view.x[i];
+				pieceY[i] = view.y[i];
+				pieceW[i] = view.w[i];
+				pieceLoad[i] = view.load[i];
+				continue;
+			}
+			pieceX[i] = node.x;
+			pieceY[i] = node.y;
+			pieceW[i] = nodeW;
+			pieceLoad[i] = nodeLoad;
+		}
+		setPiece(upstream, upCount, nodePool[reach.nodeIn], node);
+		pieceX[0] = node.x;
+		pieceY[0] = node.y;
+		pieceW[0] = nodeW;
+		pieceLoad[0] = nodeLoad;
+		for (let i = 1; i < downCount; i++) {
+			const source = downFrom + i - 1;
+			pieceX[i] = view.x[source];
+			pieceY[i] = view.y[source];
+			pieceW[i] = view.w[source];
+			pieceLoad[i] = view.load[source];
+		}
+		setPiece(downstream, downCount, node, nodePool[reach.nodeOut]);
 		upstream.sibling = downstream.index;
 		downstream.sibling = upstream.index;
 		upstream.generation = reach.generation + 1;
@@ -898,44 +945,115 @@
 		return { upstream, downstream };
 	}
 
-	function setPiece(reach, view, from, to) {
-		const count = to - from + 1;
-		if (count < 4) return;
-		for (let i = 0; i < count; i++) {
-			pieceX[i] = view.x[from + i];
-			pieceY[i] = view.y[from + i];
-			pieceW[i] = view.w[from + i];
-			pieceLoad[i] = view.load[from + i];
-		}
+	function setPiece(reach, count, source, sink) {
 		pieceState.n = count;
 		pieceState.nSpine = count;
 		pieceState.Q = reach.Q;
 		pieceState.engine = graph.engine;
-		pieceState.sourceX = pieceX[0];
-		pieceState.sourceY = pieceY[0];
-		pieceState.sinkX = pieceX[count - 1];
-		pieceState.sinkY = pieceY[count - 1];
+		pieceState.sourceX = source.x;
+		pieceState.sourceY = source.y;
+		pieceState.sinkX = sink.x;
+		pieceState.sinkY = sink.y;
 		reach.channel.fromState(pieceState);
 	}
 
-	function segSegDistance(ax, ay, bx, by, cx, cy, dx, dy) {
-		if (segmentsCross(ax, ay, bx, by, cx, cy, dx, dy)) return 0;
-		return Math.min(
-			pointSeg(ax, ay, cx, cy, dx, dy),
-			pointSeg(bx, by, cx, cy, dx, dy),
-			pointSeg(cx, cy, ax, ay, bx, by),
-			pointSeg(dx, dy, ax, ay, bx, by));
+	function segmentParameter(px, py, view, seg) {
+		return pointSegmentParameter(px, py,
+			view.x[seg], view.y[seg], view.x[seg + 1], view.y[seg + 1]);
 	}
 
-	function pointSeg(px, py, ax, ay, bx, by) {
+	function pointSegmentParameter(px, py, ax, ay, bx, by) {
 		const dx = bx - ax;
 		const dy = by - ay;
-		const lenSq = dx * dx + dy * dy;
-		let t = lenSq > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
-		t = t < 0 ? 0 : t > 1 ? 1 : t;
-		const qx = ax + dx * t - px;
-		const qy = ay + dy * t - py;
-		return Math.sqrt(qx * qx + qy * qy);
+		const lengthSq = dx * dx + dy * dy;
+		if (lengthSq < 1e-12) return 0;
+		return Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSq));
+	}
+
+	function closestSegments(ax, ay, bx, by, cx, cy, dx, dy) {
+		const abX = bx - ax;
+		const abY = by - ay;
+		const cdX = dx - cx;
+		const cdY = dy - cy;
+		const denom = abX * cdY - abY * cdX;
+		if (segmentsCross(ax, ay, bx, by, cx, cy, dx, dy) && Math.abs(denom) > 1e-12) {
+			const acX = cx - ax;
+			const acY = cy - ay;
+			const tA = (acX * cdY - acY * cdX) / denom;
+			const tB = (acX * abY - acY * abX) / denom;
+			const x = ax + abX * tA;
+			const y = ay + abY * tA;
+			contactScratch[0] = x;
+			contactScratch[1] = y;
+			contactScratch[2] = x;
+			contactScratch[3] = y;
+			contactScratch[4] = tA;
+			contactScratch[5] = tB;
+			return 0;
+		}
+		let bestSq = Infinity;
+		let t = pointSegmentParameter(ax, ay, cx, cy, dx, dy);
+		let qx = cx + cdX * t;
+		let qy = cy + cdY * t;
+		let ex = ax - qx;
+		let ey = ay - qy;
+		bestSq = ex * ex + ey * ey;
+		contactScratch[0] = ax;
+		contactScratch[1] = ay;
+		contactScratch[2] = qx;
+		contactScratch[3] = qy;
+		contactScratch[4] = 0;
+		contactScratch[5] = t;
+		t = pointSegmentParameter(bx, by, cx, cy, dx, dy);
+		qx = cx + cdX * t;
+		qy = cy + cdY * t;
+		ex = bx - qx;
+		ey = by - qy;
+		let d2 = ex * ex + ey * ey;
+		if (d2 < bestSq) {
+			bestSq = d2;
+			contactScratch[0] = bx;
+			contactScratch[1] = by;
+			contactScratch[2] = qx;
+			contactScratch[3] = qy;
+			contactScratch[4] = 1;
+			contactScratch[5] = t;
+		}
+		t = pointSegmentParameter(cx, cy, ax, ay, bx, by);
+		qx = ax + abX * t;
+		qy = ay + abY * t;
+		ex = cx - qx;
+		ey = cy - qy;
+		d2 = ex * ex + ey * ey;
+		if (d2 < bestSq) {
+			bestSq = d2;
+			contactScratch[0] = qx;
+			contactScratch[1] = qy;
+			contactScratch[2] = cx;
+			contactScratch[3] = cy;
+			contactScratch[4] = t;
+			contactScratch[5] = 0;
+		}
+		t = pointSegmentParameter(dx, dy, ax, ay, bx, by);
+		qx = ax + abX * t;
+		qy = ay + abY * t;
+		ex = dx - qx;
+		ey = dy - qy;
+		d2 = ex * ex + ey * ey;
+		if (d2 < bestSq) {
+			bestSq = d2;
+			contactScratch[0] = qx;
+			contactScratch[1] = qy;
+			contactScratch[2] = dx;
+			contactScratch[3] = dy;
+			contactScratch[4] = t;
+			contactScratch[5] = 1;
+		}
+		return Math.sqrt(bestSq);
+	}
+
+	function segSegDistance(ax, ay, bx, by, cx, cy, dx, dy) {
+		return closestSegments(ax, ay, bx, by, cx, cy, dx, dy);
 	}
 
 	function segmentsCross(ax, ay, bx, by, cx, cy, dx, dy) {

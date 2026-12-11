@@ -122,7 +122,7 @@ check('boot_graph', app.sim.graphMode === true && app.graph.reaches.length === 1
 check('boot_outputs',
 	app.elements['ui-slope-out'].textContent === '0.081' &&
 	app.elements['ui-speed-out'].textContent === '8.0×' &&
-	app.elements['ui-deposit-out'].textContent === '0.27' &&
+		app.elements['ui-deposit-out'].textContent === '0.65' &&
 	app.elements['ui-seed'].value === '3');
 check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(param.get())),
 	'params=' + app.gui.params.length);
@@ -132,7 +132,7 @@ check('boot_defaults', app.gui.params.every(param => param.def === param.fmt(par
 app.elements['ui-copy-params'].fire('click');
 const allLines = app.copied[app.copied.length - 1].split('\n');
 check('copy_params', allLines.length === 10 && allLines[0] === 'engine=banks' &&
-	allLines.includes('seed=3') && allLines.includes('speed=8.0') && allLines.includes('deposit=0.27'),
+	allLines.includes('seed=3') && allLines.includes('speed=8.0') && allLines.includes('deposit=0.65'),
 	allLines.join(' '));
 
 app.elements['ui-copy-changed'].fire('click');
@@ -157,7 +157,7 @@ check('erode_clamp', app.hydro.params.vDeposit === 0.25 &&
 	app.elements['ui-deposit-out'].textContent === '0.25',
 	'deposit=' + app.elements['ui-deposit'].value);
 
-for (const pair of [['ui-slope', '0.081'], ['ui-erode', '0.52'], ['ui-deposit', '0.27']]) {
+for (const pair of [['ui-slope', '0.081'], ['ui-erode', '0.85'], ['ui-deposit', '0.65']]) {
 	app.elements[pair[0]].value = pair[1];
 	app.elements[pair[0]].fire('input');
 	app.elements[pair[0]].fire('change');

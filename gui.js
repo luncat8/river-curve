@@ -3,13 +3,13 @@
 
 const riverPresets = {
 	meanders: { engine: 'banks', feed: 'loop', tight: 'sinLaw', view: 'natural', speed: 8,
-		slope: 0.081, noise: 2.30, seed: 3, erode: 0.52, deposit: 0.27 },
+		slope: 0.081, noise: 2.30, seed: 3, erode: 0.85, deposit: 0.65 },
 	gentle: { engine: 'banks', feed: 'loop', tight: 'dampCut', view: 'natural', speed: 4,
-		slope: 0.020, noise: 1, seed: 42, erode: 0.75, deposit: 0.55 },
+		slope: 0.020, noise: 1, seed: 42, erode: 0.90, deposit: 0.75 },
 	clear: { engine: 'banks', feed: 'clear', tight: 'sinLaw', view: 'natural', speed: 4,
-		slope: 0.045, noise: 1.5, seed: 17, erode: 0.65, deposit: 0.30 },
+		slope: 0.045, noise: 1.5, seed: 17, erode: 0.85, deposit: 0.60 },
 	centerline: { engine: 'centerline', feed: 'loop', tight: 'elastic', view: 'curvature', speed: 4,
-		slope: 0.030, noise: 1, seed: 7, erode: 0.75, deposit: 0.45 },
+		slope: 0.030, noise: 1, seed: 7, erode: 0.90, deposit: 0.70 },
 };
 
 const guiParams = [

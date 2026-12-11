@@ -85,8 +85,10 @@ function check(name, ok, detail) {
 		const to = graph.nodeAt(reach.nodeOut);
 		if (to && to.outCount === 0) sinkQ += reach.Q;
 	}
-	check('confluence: lake node with 2 inflows forms', merged,
-		`nodes=${graph.nodeCount} reaches=${graph.reachCount}`);
+	const lakes = graph.nodes.filter((node) => node.kind === 'lake');
+	const cleanJoin = lakes.length === 1 && lakes[0].inCount === 2 && lakes[0].outCount === 1;
+	check('confluence: one shared lake with two inflows (no stacked node bag)', merged && cleanJoin,
+		`lakes=${lakes.length} nodes=${graph.nodeCount} reaches=${graph.reachCount}`);
 	check('confluence: downstream Q = 2.5 +- 1e-6', Math.abs(sinkQ - 2.5) < 1e-6, `sinkQ=${sinkQ}`);
 	check('confluence: mass drift < 1e-4', drift < 1e-4, `drift=${drift.toExponential(2)}`);
 }

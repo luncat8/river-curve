@@ -185,12 +185,11 @@ function applyDisplacements(inst) {
 			inst.x[i] + inst.nx[i] * shift));
 		inst.y[i] = Math.max(1, Math.min(terrain.H - 2,
 			inst.y[i] + inst.ny[i] * shift));
-		inst.w[i] = Math.max(hydro.params.wMin,
-			inst.w[i] + inst.dnLeft[i] + inst.dnRight[i]);
+		inst.w[i] = Math.max(0, inst.w[i] + inst.dnLeft[i] + inst.dnRight[i]);
 	}
 	inst.x[0] = inst.sourceX;
 	inst.y[0] = inst.sourceY;
-	inst.x[last] = Math.max(1, Math.min(terrain.W - 2, inst.x[last]));
+	inst.x[last] = inst.sinkX;
 	inst.y[last] = inst.sinkY;
 }
 
@@ -237,12 +236,10 @@ function constrainBanks(inst) {
 }
 
 function limitBankWidth(inst) {
-	// The inner offset radius is r - w/2; keep it positive with margin.
-	const minWidth = hydro.params.wMin;
 	for (let i = 0; i < inst.n; i++) {
 		const radius = 1 / Math.max(1e-6, Math.abs(inst.kappaRaw[i]));
-		const maxWidth = Math.max(minWidth, BANK_WIDTH_PER_RADIUS * radius);
-		inst.w[i] = Math.min(inst.w[i], maxWidth);
+		const maxWidth = BANK_WIDTH_PER_RADIUS * radius;
+		inst.w[i] = Math.max(0, Math.min(inst.w[i], maxWidth));
 	}
 }
 
@@ -273,11 +270,10 @@ function bankSegmentsCross(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 function shrinkBankWidth(inst, i, j) {
-	const minWidth = hydro.params.wMin;
-	inst.w[i] = Math.max(minWidth, inst.w[i] * BANK_FOLD_SHRINK);
-	inst.w[i + 1] = Math.max(minWidth, inst.w[i + 1] * BANK_FOLD_SHRINK);
-	inst.w[j] = Math.max(minWidth, inst.w[j] * BANK_FOLD_SHRINK);
-	inst.w[j + 1] = Math.max(minWidth, inst.w[j + 1] * BANK_FOLD_SHRINK);
+	inst.w[i] *= BANK_FOLD_SHRINK;
+	inst.w[i + 1] *= BANK_FOLD_SHRINK;
+	inst.w[j] *= BANK_FOLD_SHRINK;
+	inst.w[j + 1] *= BANK_FOLD_SHRINK;
 }
 
 function exportState(inst) {

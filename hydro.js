@@ -1,5 +1,5 @@
-// owns: continuity, Manning equilibrium, tight-angle brakes, bank solve, load advection.
-// edit for: hydraulic thresholds, capacity law, migration rates, source boundary modes.
+// owns: Manning-scaled flow, projected-width bank balance, bend response, load advection.
+// edit for: normalized thresholds, migration response, capacity law, source boundary modes.
 
 const hydro = {
 	params: {
@@ -7,12 +7,11 @@ const hydro = {
 		depthScale: 0.10,
 		capK: 0.08,
 		capExp: 2.5,
-		vErode: 0.52,
-		vDeposit: 0.27,
-		migRate: 0.35,
+		vErode: 0.85,
+		vDeposit: 0.65,
+		migRate: 5,
 		widenRate: 0.15,
 		thetaMax: 100 * Math.PI / 180,
-		wMin: 2.5,
 		tightMode: 'sinLaw',
 		sourceFeed: 'loop',
 		morphScale: 3,
@@ -31,11 +30,14 @@ const hydro = {
 	bendGain,
 };
 
+const HYDRAULIC_EPSILON = 1e-6;
+
 function updateHydraulics(state) {
-	const depthScale = hydro.params.depthScale;
+	const discharge = Math.max(0, state.Q);
+	const depth = hydro.params.depthScale * Math.pow(discharge, 0.3);
 	for (let i = 0; i < state.n; i++) {
-		state.d[i] = depthScale * Math.pow(Math.max(0.05, state.Q), 0.3);
-		state.v[i] = state.Q / Math.max(0.05, state.w[i] * state.d[i]);
+		state.d[i] = depth;
+		state.v[i] = discharge / Math.max(HYDRAULIC_EPSILON, state.w[i] * depth);
 	}
 }
 
@@ -76,33 +78,46 @@ function rebalanceLoad(values, count, target) {
 }
 
 function equilibriumWidth(discharge, slope) {
+	const q = Math.max(0, discharge);
+	if (q === 0) return 0;
 	const grade = slope === undefined ? terrain.slope : slope;
-	const depth = hydro.params.depthScale * Math.pow(Math.max(0.05, discharge), 0.3);
-	const velocity = Math.pow(depth, 2 / 3) * Math.sqrt(Math.max(1e-4, grade)) / hydro.params.manningN;
-	return Math.max(hydro.params.wMin, Math.min(32, discharge / Math.max(0.05, depth * velocity)));
+	const depth = hydro.params.depthScale * Math.pow(q, 0.3);
+	const velocity = manningVelocity(depth, grade);
+	return q / Math.max(HYDRAULIC_EPSILON, depth * velocity);
 }
 
 function equilibriumLoad(discharge, slope) {
 	const grade = slope === undefined ? terrain.slope : slope;
 	const width = equilibriumWidth(discharge, grade);
-	const depth = hydro.params.depthScale * Math.pow(Math.max(0.05, discharge), 0.3);
-	const velocity = discharge / Math.max(0.05, width * depth);
-	return transportCapacity(velocity);
+	const depth = hydro.params.depthScale * Math.pow(Math.max(0, discharge), 0.3);
+	const velocity = Math.max(0, discharge) / Math.max(HYDRAULIC_EPSILON, width * depth);
+	const ratio = velocity / Math.max(HYDRAULIC_EPSILON, manningVelocity(depth, grade));
+	return transportCapacity(ratio);
+}
+
+function manningVelocity(depth, slope) {
+	return Math.pow(Math.max(0, depth), 2 / 3) *
+		Math.sqrt(Math.max(1e-4, slope)) / hydro.params.manningN;
+}
+
+function speedRatio(state, i) {
+	const slope = terrain.localSlope(state.x[i], state.y[i], state.tx[i], state.ty[i]);
+	return state.v[i] / Math.max(HYDRAULIC_EPSILON, manningVelocity(state.d[i], slope));
 }
 
 function solveCrossSection(state, i, dt) {
 	const width = state.w[i];
 	const velocity = state.v[i];
+	const ratio = speedRatio(state, i);
 	const curvature = hydro.effectiveCurvature(state.kappaLag[i], width);
 	const gain = hydro.bendGain(state.theta[i]);
-	const excess = Math.max(0, velocity - hydro.params.vErode);
-	const capacity = transportCapacity(velocity);
+	const capacity = transportCapacity(ratio);
 	state.capacity[i] = capacity;
 	const morphDt = dt * hydro.params.morphScale;
 	let dnLeft = 0;
 	let dnRight = 0;
-	if (velocity > hydro.params.vErode) {
-		const cut = hydro.params.migRate * excess * Math.abs(curvature) * width * width * width * gain * morphDt;
+	if (ratio > hydro.params.vErode) {
+		const cut = hydro.params.migRate * velocity * Math.abs(curvature) * width * gain * morphDt;
 		if (curvature >= 0) dnLeft += cut;
 		else dnRight += cut;
 		if (state.load[i] < capacity) {
@@ -114,11 +129,11 @@ function solveCrossSection(state, i, dt) {
 			dnRight += widen * (0.5 - bias);
 		}
 	}
-	if (velocity < hydro.params.vDeposit || state.load[i] > capacity) {
-		const supply = velocity < hydro.params.vDeposit ? state.load[i] * 0.5 : state.load[i] - capacity;
+	if (ratio < hydro.params.vDeposit || state.load[i] > capacity) {
+		const supply = ratio < hydro.params.vDeposit ? state.load[i] * 0.5 : state.load[i] - capacity;
 		const available = Math.min(state.load[i], Math.max(0, supply) * morphDt);
 		const deposit = hydro.params.widenRate * available * gain /
-			(spline.DS * state.d[i]);
+			(spline.DS * Math.max(HYDRAULIC_EPSILON, state.d[i]));
 		const bias = 0.5 * Math.tanh(2 * curvature * width);
 		dnLeft -= deposit * (0.5 - bias);
 		dnRight -= deposit * (0.5 + bias);
@@ -153,26 +168,18 @@ function clampDisplacements(state, i, width, dnLeft, dnRight) {
 	const limit = 0.25 * spline.DS;
 	dnLeft = Math.max(-limit, Math.min(limit, dnLeft));
 	dnRight = Math.max(-limit, Math.min(limit, dnRight));
-	const maxSum = 0.05 * width;
-	let sum = dnLeft + dnRight;
-	if (Math.abs(sum) > maxSum) {
-		const scale = maxSum / Math.abs(sum);
+	const sum = dnLeft + dnRight;
+	if (sum < -width) {
+		const scale = width / -sum;
 		dnLeft *= scale;
 		dnRight *= scale;
-		sum = dnLeft + dnRight;
-	}
-	const minSum = hydro.params.wMin - width;
-	if (sum < minSum) {
-		const correction = minSum - sum;
-		if (dnLeft > dnRight) dnLeft += correction;
-		else dnRight += correction;
 	}
 	state.dnLeft[i] = dnLeft;
 	state.dnRight[i] = dnRight;
 }
 
-function transportCapacity(velocity) {
-	const excess = Math.max(0, velocity - hydro.params.vErode);
+function transportCapacity(ratio) {
+	const excess = Math.max(0, ratio - hydro.params.vErode);
 	return hydro.params.capK * Math.pow(excess, hydro.params.capExp) * spline.DS;
 }
 

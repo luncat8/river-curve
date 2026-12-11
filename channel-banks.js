@@ -136,9 +136,6 @@ const bankNextX = new Float32Array(512);
 const bankNextY = new Float32Array(512);
 const bankNextW = new Float32Array(512);
 const bankNextLoad = new Float32Array(512);
-const bankSmoothX = new Float32Array(512);
-const bankSmoothY = new Float32Array(512);
-const SPINE_SMOOTH_ALPHA = 0.2;
 const remapOld = new Float32Array(spline.MAX_PTS);
 
 
@@ -232,20 +229,18 @@ function computeArcLengths(x, y, n, arc) {
 	return arc[n - 1];
 }
 
-const arcPointScratch = [0, 0, 0, 0, 0];
+const arcPointScratch = [0, 0];
 
 function pointAtArc(x, y, arc, n, s, out) {
 	const total = arc[n - 1];
 	if (s <= 0) {
 		out[0] = x[0];
 		out[1] = y[0];
-		out[2] = 0;
 		return;
 	}
 	if (s >= total) {
 		out[0] = x[n - 1];
 		out[1] = y[n - 1];
-		out[2] = n - 2;
 		return;
 	}
 	let lo = 0;
@@ -260,10 +255,131 @@ function pointAtArc(x, y, arc, n, s, out) {
 	const t = span > 1e-9 ? (s - arc[seg]) / span : 0;
 	out[0] = x[seg] + (x[seg + 1] - x[seg]) * t;
 	out[1] = y[seg] + (y[seg + 1] - y[seg]) * t;
-	out[2] = seg;
 }
-function segAtArc(arc, n, s) {
-	if (s <= arc[0]) return 0;
+const BANK_PROJECTION_WINDOW = 8;
+const projectionScratch = [0, 0, 0, 0];
+
+function reconstructSpine(inst) {
+	const nL = inst.nLeft;
+	const nR = inst.nRight;
+	if (nL < 2 || nR < 2) {
+		inst.nSpine = 0;
+		return 0;
+	}
+	const totalL = computeArcLengths(inst.lx, inst.ly, nL, arcL);
+	const totalR = computeArcLengths(inst.rx, inst.ry, nR, arcR);
+	const nSpine = Math.max(2, Math.min(spline.MAX_PTS,
+		Math.round(0.5 * (totalL + totalR) / spline.DS) + 1));
+	inst.nSpine = nSpine;
+	for (let k = 0; k < nSpine; k++) {
+		const u = k / (nSpine - 1);
+		pointAtArc(inst.lx, inst.ly, arcL, nL, u * totalL, arcPointScratch);
+		const leftX = arcPointScratch[0];
+		const leftY = arcPointScratch[1];
+		pointAtArc(inst.rx, inst.ry, arcR, nR, u * totalR, arcPointScratch);
+		const rightX = arcPointScratch[0];
+		const rightY = arcPointScratch[1];
+		inst.spineX[k] = 0.5 * (leftX + rightX);
+		inst.spineY[k] = 0.5 * (leftY + rightY);
+		inst.spineW[k] = Math.hypot(leftX - rightX, leftY - rightY);
+		spineArcL[k] = u * totalL;
+		spineArcR[k] = u * totalR;
+	}
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, nSpine,
+		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
+	projectSections(inst, totalL, totalR);
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, nSpine,
+		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
+	projectSections(inst, totalL, totalR);
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, nSpine,
+		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
+	measureProjectedWidths(inst);
+	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, nSpine,
+		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
+	return nSpine;
+}
+
+function projectSections(inst, totalL, totalR) {
+	let previousL = 0;
+	let previousR = 0;
+	for (let k = 0; k < inst.nSpine; k++) {
+		const guessL = k === 0 ? 0 : k === inst.nSpine - 1 ? totalL : spineArcL[k];
+		const guessR = k === 0 ? 0 : k === inst.nSpine - 1 ? totalR : spineArcR[k];
+		const minL = k === 0 ? 0 : previousL;
+		const minR = k === 0 ? 0 : previousR;
+		projectNormalToBank(inst.spineX[k], inst.spineY[k], spineNx[k], spineNy[k],
+			inst.lx, inst.ly, arcL, inst.nLeft, guessL, minL, 1, totalL);
+		const leftX = projectionScratch[0];
+		const leftY = projectionScratch[1];
+		const sL = projectionScratch[2];
+		projectNormalToBank(inst.spineX[k], inst.spineY[k], spineNx[k], spineNy[k],
+			inst.rx, inst.ry, arcR, inst.nRight, guessR, minR, -1, totalR);
+		const rightX = projectionScratch[0];
+		const rightY = projectionScratch[1];
+		const sR = projectionScratch[2];
+		if (k === 0) {
+			inst.spineX[k] = 0.5 * (inst.lx[0] + inst.rx[0]);
+			inst.spineY[k] = 0.5 * (inst.ly[0] + inst.ry[0]);
+			spineArcL[k] = 0;
+			spineArcR[k] = 0;
+		} else if (k === inst.nSpine - 1) {
+			inst.spineX[k] = 0.5 * (inst.lx[inst.nLeft - 1] + inst.rx[inst.nRight - 1]);
+			inst.spineY[k] = 0.5 * (inst.ly[inst.nLeft - 1] + inst.ry[inst.nRight - 1]);
+			spineArcL[k] = totalL;
+			spineArcR[k] = totalR;
+		} else {
+			inst.spineX[k] = 0.5 * (leftX + rightX);
+			inst.spineY[k] = 0.5 * (leftY + rightY);
+			spineArcL[k] = sL;
+			spineArcR[k] = sR;
+		}
+		previousL = spineArcL[k];
+		previousR = spineArcR[k];
+	}
+}
+
+function projectNormalToBank(px, py, nx, ny, x, y, arc, n, sGuess, minS, side, total) {
+	const center = segmentAtArc(arc, n, sGuess);
+	const from = Math.max(0, center - BANK_PROJECTION_WINDOW);
+	const to = Math.min(n - 2, center + BANK_PROJECTION_WINDOW);
+	let bestScore = Infinity;
+	let bestLambda = 0;
+	let bestS = Math.max(minS, Math.min(total, sGuess));
+	let found = false;
+	for (let seg = from; seg <= to; seg++) {
+		const ax = x[seg];
+		const ay = y[seg];
+		const dx = x[seg + 1] - ax;
+		const dy = y[seg + 1] - ay;
+		const denom = nx * dy - ny * dx;
+		if (Math.abs(denom) < 1e-9) continue;
+		const qx = ax - px;
+		const qy = ay - py;
+		const lambda = (qx * dy - qy * dx) / denom;
+		let t = (qx * ny - qy * nx) / denom;
+		if (t < -1e-6 || t > 1 + 1e-6 || side * lambda < -0.05) continue;
+		t = Math.max(0, Math.min(1, t));
+		const s = arc[seg] + (arc[seg + 1] - arc[seg]) * t;
+		if (s < minS || s > total) continue;
+		const score = Math.abs(s - sGuess) + 0.15 * Math.abs(lambda);
+		if (score >= bestScore) continue;
+		bestScore = score;
+		bestLambda = lambda;
+		bestS = s;
+		found = true;
+	}
+	if (!found) {
+		pointAtArc(x, y, arc, n, bestS, arcPointScratch);
+		bestLambda = (arcPointScratch[0] - px) * nx + (arcPointScratch[1] - py) * ny;
+	}
+	projectionScratch[0] = px + bestLambda * nx;
+	projectionScratch[1] = py + bestLambda * ny;
+	projectionScratch[2] = bestS;
+	projectionScratch[3] = bestLambda;
+}
+
+function segmentAtArc(arc, n, s) {
+	if (s <= 0) return 0;
 	if (s >= arc[n - 1]) return n - 2;
 	let lo = 0;
 	let hi = n - 1;
@@ -275,140 +391,16 @@ function segAtArc(arc, n, s) {
 	return lo;
 }
 
-const RECON_GUARD = 3;
-const RECON_ITERS = 3;
-
-// Foot of perpendicular near sGuess, sliding no more than RECON_GUARD*ds backwards.
-// Arc-fraction guesses alone pair bend sides out of phase and can stack stations.
-function projectSlide(px, py, x, y, arc, n, sGuess, total) {
-	const center = segAtArc(arc, n, sGuess);
-	const from = Math.max(0, center - 6);
-	const to = Math.min(n - 2, center + 6);
-	let bestDist = Infinity;
-	let bestSeg = center;
-	let bestT = 0;
-	for (let seg = from; seg <= to; seg++) {
-		const ax = x[seg];
-		const ay = y[seg];
-		const dx = x[seg + 1] - ax;
-		const dy = y[seg + 1] - ay;
-		const lenSq = dx * dx + dy * dy;
-		let t = lenSq > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / lenSq : 0;
-		t = t < 0 ? 0 : t > 1 ? 1 : t;
-		const qx = ax + dx * t - px;
-		const qy = ay + dy * t - py;
-		const d = qx * qx + qy * qy;
-		if (d < bestDist) {
-			bestDist = d;
-			bestSeg = seg;
-			bestT = t;
-		}
-	}
-	const span = arc[bestSeg + 1] - arc[bestSeg];
-	let s = arc[bestSeg] + span * bestT;
-	const minS = Math.max(0, sGuess - RECON_GUARD * spline.DS);
-	if (s < minS) {
-		s = minS;
-		bestSeg = segAtArc(arc, n, s);
-		bestT = 0;
-	}
-	if (s > total) {
-		s = total;
-		bestSeg = segAtArc(arc, n, total);
-		bestT = 1;
-	}
-	const segDx = x[bestSeg + 1] - x[bestSeg];
-	const segDy = y[bestSeg + 1] - y[bestSeg];
-	const segLen = Math.sqrt(segDx * segDx + segDy * segDy);
-	arcPointScratch[0] = x[bestSeg] + segDx * bestT;
-	arcPointScratch[1] = y[bestSeg] + segDy * bestT;
-	arcPointScratch[2] = s;
-	arcPointScratch[3] = segLen > 1e-9 ? segDx / segLen : 0;
-	arcPointScratch[4] = segLen > 1e-9 ? segDy / segLen : 1;
-}
-
-function reconstructSpine(inst) {
-	const nL = inst.nLeft;
-	const nR = inst.nRight;
-	if (nL < 2 || nR < 2) {
-		inst.nSpine = 0;
-		return 0;
-	}
-	const totalL = computeArcLengths(inst.lx, inst.ly, nL, arcL);
-	const totalR = computeArcLengths(inst.rx, inst.ry, nR, arcR);
-	const nSpine = Math.max(4, Math.min(spline.MAX_PTS, Math.round(0.5 * (totalL + totalR) / spline.DS) + 1));
-	inst.nSpine = nSpine;
-	inst.spineX[0] = 0.5 * (inst.lx[0] + inst.rx[0]);
-	inst.spineY[0] = 0.5 * (inst.ly[0] + inst.ry[0]);
-	inst.spineW[0] = Math.max(hydro.params.wMin,
-		Math.hypot(inst.lx[0] - inst.rx[0], inst.ly[0] - inst.ry[0]));
-	spineArcL[0] = 0;
-	spineArcR[0] = 0;
-	let sL = 0;
-	let sR = 0;
-	for (let k = 1; k < nSpine; k++) {
-		const u = k / (nSpine - 1);
-		// Bank arc per station can be shorter than DS, so a fraction guess may overshoot the
-		// bank end; pointAtArc then clamps and the pair seed flies off the curve.
-		pointAtArc(inst.lx, inst.ly, arcL, nL, Math.min(u * totalL, totalL - 1e-6), arcPointScratch);
-		const seedLx = arcPointScratch[0];
-		const seedLy = arcPointScratch[1];
-		pointAtArc(inst.rx, inst.ry, arcR, nR, Math.min(u * totalR, totalR - 1e-6), arcPointScratch);
-		let seedX = 0.5 * (seedLx + arcPointScratch[0]);
-		let seedY = 0.5 * (seedLy + arcPointScratch[1]);
-		let plx = seedX;
-		let ply = seedY;
-		let prx = seedX;
-		let pry = seedY;
-		for (let iter = 0; iter < RECON_ITERS; iter++) {
-			projectSlide(seedX, seedY, inst.lx, inst.ly, arcL, nL, sL, totalL);
-			plx = arcPointScratch[0];
-			ply = arcPointScratch[1];
-			sL = arcPointScratch[2];
-			projectSlide(seedX, seedY, inst.rx, inst.ry, arcR, nR, sR, totalR);
-			prx = arcPointScratch[0];
-			pry = arcPointScratch[1];
-			sR = arcPointScratch[2];
-			// A common normal joins both feet; pulling the seed toward their midpoint sharpens the pair.
-			seedX = 0.5 * (seedX + 0.5 * (plx + prx));
-			seedY = 0.5 * (seedY + 0.5 * (ply + pry));
-		}
-		if (k === nSpine - 1) {
-			// Pin the terminal station to the true bank ends; a clamped slide stalls one step short.
-			plx = inst.lx[nL - 1];
-			ply = inst.ly[nL - 1];
-			prx = inst.rx[nR - 1];
-			pry = inst.ry[nR - 1];
-			sL = totalL;
-			sR = totalR;
-		}
-		inst.spineX[k] = 0.5 * (plx + prx);
-		inst.spineY[k] = 0.5 * (ply + pry);
-		inst.spineW[k] = Math.max(hydro.params.wMin, Math.hypot(plx - prx, ply - pry));
-		spineArcL[k] = sL;
-		spineArcR[k] = sR;
-	}
-	smoothReconstructedSpine(inst);
-	spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
-		spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
-	return inst.nSpine;
-}
-
-function smoothReconstructedSpine(inst) {
-	// Resampled feet carry sub-cell noise into the second derivative. One gentle low-pass
-	// (no unsharp beta) keeps station spacing monotone; a Taubin pass amplifies the clamped
-	// overflow past the last station into off-curve spikes.
-	const n = inst.nSpine;
-	if (n < 5) return;
-	for (let i = 1; i < n - 1; i++) {
-		bankSmoothX[i] = inst.spineX[i] + SPINE_SMOOTH_ALPHA *
-			(inst.spineX[i - 1] + inst.spineX[i + 1] - 2 * inst.spineX[i]);
-		bankSmoothY[i] = inst.spineY[i] + SPINE_SMOOTH_ALPHA *
-			(inst.spineY[i - 1] + inst.spineY[i + 1] - 2 * inst.spineY[i]);
-	}
-	for (let i = 1; i < n - 1; i++) {
-		inst.spineX[i] = bankSmoothX[i];
-		inst.spineY[i] = bankSmoothY[i];
+function measureProjectedWidths(inst) {
+	for (let k = 0; k < inst.nSpine; k++) {
+		pointAtArc(inst.lx, inst.ly, arcL, inst.nLeft, spineArcL[k], arcPointScratch);
+		const leftX = arcPointScratch[0];
+		const leftY = arcPointScratch[1];
+		pointAtArc(inst.rx, inst.ry, arcR, inst.nRight, spineArcR[k], arcPointScratch);
+		const rightX = arcPointScratch[0];
+		const rightY = arcPointScratch[1];
+		const projectedWidth = (leftX - rightX) * spineNx[k] + (leftY - rightY) * spineNy[k];
+		inst.spineW[k] = Math.max(0, projectedWidth);
 	}
 }
 
@@ -443,7 +435,6 @@ function stepReach(inst, dt) {
 	smoothSpineDisplacements(inst);
 	applyBankDisplacements(inst);
 	reconstructSpine(inst);
-	constrainBanks(inst);
 	resampleBanks(inst);
 
 	const oldN = inst.nSpine;
@@ -539,101 +530,6 @@ function clampY(value) {
 	return Math.max(1, Math.min(terrain.H - 2, value));
 }
 
-function constrainBanks(inst) {
-	enforceMinWidth(inst);
-	guardBankSelfCrossings(inst, inst.lx, inst.ly, inst.nLeft);
-	guardBankSelfCrossings(inst, inst.rx, inst.ry, inst.nRight);
-}
-
-function enforceMinWidth(inst) {
-	const nL = inst.nLeft;
-	const nR = inst.nRight;
-	if (nL < 2 || nR < 2 || inst.nSpine < 2) return;
-	computeArcLengths(inst.lx, inst.ly, nL, arcL);
-	computeArcLengths(inst.rx, inst.ry, nR, arcR);
-	const minW = hydro.params.wMin;
-	for (let k = 0; k < inst.nSpine; k++) {
-		const sL = spineArcL[k];
-		const sR = spineArcR[k];
-		pointAtArc(inst.lx, inst.ly, arcL, nL, sL, arcPointScratch);
-		const plx = arcPointScratch[0];
-		const ply = arcPointScratch[1];
-		const segL = arcPointScratch[2];
-		pointAtArc(inst.rx, inst.ry, arcR, nR, sR, arcPointScratch);
-		const prx = arcPointScratch[0];
-		const pry = arcPointScratch[1];
-		const segR = arcPointScratch[2];
-		const dx = plx - prx;
-		const dy = ply - pry;
-		const dist = Math.sqrt(dx * dx + dy * dy);
-		if (dist >= minW) continue;
-		const nx = spineNx[k];
-		const ny = spineNy[k];
-		const deficit = minW - dist;
-		const push = deficit * 0.5;
-		applyPushToSegment(inst.lx, inst.ly, arcL, nL, segL, sL, nx * push, ny * push);
-		applyPushToSegment(inst.rx, inst.ry, arcR, nR, segR, sR, -nx * push, -ny * push);
-	}
-}
-
-function applyPushToSegment(x, y, arc, n, seg, s, dx, dy) {
-	const i0 = Math.max(0, Math.min(n - 2, seg));
-	const i1 = i0 + 1;
-	const span = arc[i1] - arc[i0];
-	// Correspondence arcs precede bank motion; never extrapolate beyond the end segment.
-	const t = span > 1e-9 ? Math.max(0, Math.min(1, (s - arc[i0]) / span)) : 0;
-	const w0 = 1 - t;
-	const w1 = t;
-	if (i0 > 0 && i0 < n - 1) {
-		x[i0] = clampX(x[i0] + dx * w0);
-		y[i0] = clampY(y[i0] + dy * w0);
-	}
-	if (i1 > 0 && i1 < n - 1) {
-		x[i1] = clampX(x[i1] + dx * w1);
-		y[i1] = clampY(y[i1] + dy * w1);
-	}
-}
-
-function guardBankSelfCrossings(inst, x, y, n) {
-	if (n < 5) return;
-	for (let pass = 0; pass < 4; pass++) {
-		let fixed = false;
-		const last = n - 1;
-		for (let i = 0; i < last; i++) {
-			const ax = x[i];
-			const ay = y[i];
-			const bx = x[i + 1];
-			const by = y[i + 1];
-			const end = Math.min(last, i + 16);
-			for (let j = i + 2; j < end; j++) {
-				if (!segmentsCross(ax, ay, bx, by, x[j], y[j], x[j + 1], y[j + 1])) continue;
-				// Pull the folded pair toward their midpoint to untangle locally.
-				const mx = (x[i] + x[i + 1] + x[j] + x[j + 1]) * 0.25;
-				const my = (y[i] + y[i + 1] + y[j] + y[j + 1]) * 0.25;
-				pullToward(x, y, n, i, mx, my);
-				pullToward(x, y, n, i + 1, mx, my);
-				pullToward(x, y, n, j, mx, my);
-				pullToward(x, y, n, j + 1, mx, my);
-				fixed = true;
-			}
-		}
-		if (!fixed) return;
-	}
-}
-
-function segmentsCross(ax, ay, bx, by, cx, cy, dx, dy) {
-	const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-	const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
-	const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
-	const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
-	return abC * abD < 0 && cdA * cdB < 0;
-}
-
-function pullToward(x, y, n, i, tx, ty) {
-	if (i <= 0 || i >= n - 1) return;
-	x[i] = clampX(x[i] + (tx - x[i]) * 0.25);
-	y[i] = clampY(y[i] + (ty - y[i]) * 0.25);
-}
 function resampleBanks(inst) {
 	inst.nLeft = resampleBank(inst.lx, inst.ly, inst.nLeft);
 	inst.nRight = resampleBank(inst.rx, inst.ry, inst.nRight);
@@ -731,6 +627,9 @@ function fromState(inst, state) {
 				spineArcL[k] = u * totalL;
 				spineArcR[k] = u * totalR;
 			}
+			spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
+				spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
+			measureProjectedWidths(inst);
 			spline.evaluate(inst.spineX, inst.spineY, inst.spineW, inst.nSpine,
 				spineTx, spineTy, spineNx, spineNy, spineKappaRaw, spineKappaLag, spineTheta);
 		} else {
