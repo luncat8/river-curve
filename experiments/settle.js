@@ -27,7 +27,8 @@ function meanW(cv) {
 	return s / n;
 }
 
-function run(r) {
+function run(r, mode) {
+	sim.settings.mode = mode;
 	sim.settings.Q = r.Q;
 	sim.settings.tilt = r.tilt;
 	sim.mapRebuild(0, 0);
@@ -56,7 +57,7 @@ function run(r) {
 	const stepMs = ns / 1e6 / steps;
 	const bad = Number.isNaN(wEnd) ? ' nan=1' : '';
 	console.log(
-		'mode=central seed=straight Q=' + r.Q + ' S=x' + r.tilt +
+		'mode=' + mode + ' seed=straight Q=' + r.Q + ' S=x' + r.tilt +
 		' t=' + T + ' w0=' + r.w0 +
 		' w_eq=' + wEq.toFixed(2) +
 		' w_end=' + wEnd.toFixed(2) +
@@ -66,4 +67,4 @@ function run(r) {
 	);
 }
 
-for (const r of RUNS) run(r);
+for (const mode of ['central', 'shores']) for (const r of RUNS) run(r, mode);

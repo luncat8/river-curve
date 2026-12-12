@@ -78,7 +78,8 @@ function shiftW() {
 	return bestLag;
 }
 
-function run(seed) {
+function run(seed, mode) {
+	sim.settings.mode = mode;
 	sim.settings.Q = 12;
 	sim.settings.tilt = 1;
 	sim.settings.noiseAmp = 0.05;
@@ -117,7 +118,7 @@ function run(seed) {
 	const stepMs = ns / 1e6 / steps;
 	const bad = Number.isNaN(lam1) || Number.isNaN(mig) ? ' nan=1' : '';
 	console.log(
-		'mode=central seed=noise' + seed + ' Q=12 t=' + T +
+		'mode=' + mode + ' seed=noise' + seed + ' Q=12 t=' + T +
 		' w_end=' + wEnd.toFixed(2) +
 		' lambda=' + lam1.toFixed(2) + 'w' +
 		' lambda2=' + lam2.toFixed(2) + 'w' +
@@ -129,4 +130,4 @@ function run(seed) {
 	);
 }
 
-for (const seed of [1, 2, 3]) run(seed);
+for (const mode of ['central', 'shores']) for (const seed of [1, 2, 3]) run(seed, mode);

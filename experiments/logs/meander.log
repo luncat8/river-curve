@@ -1,0 +1,6 @@
+mode=central seed=noise1 Q=12 t=600 w_end=12.44 lambda=8.84w lambda2=19.03w amp=15.3 shift=0.00w mig=0.82 cutoff=0 step_ms=4.56
+mode=central seed=noise2 Q=12 t=600 w_end=12.45 lambda=5.92w lambda2=16.24w amp=16.4 shift=0.00w mig=0.83 cutoff=0 step_ms=4.73
+mode=central seed=noise3 Q=12 t=600 w_end=12.29 lambda=8.39w lambda2=19.04w amp=15.7 shift=0.00w mig=0.76 cutoff=0 step_ms=5.07
+mode=shores seed=noise1 Q=12 t=600 w_end=12.46 lambda=4.18w lambda2=17.64w amp=15.4 shift=0.00w mig=0.79 cutoff=0 step_ms=5.66
+mode=shores seed=noise2 Q=12 t=600 w_end=12.43 lambda=3.85w lambda2=19.03w amp=16.8 shift=0.00w mig=0.86 cutoff=0 step_ms=6.41
+mode=shores seed=noise3 Q=12 t=600 w_end=12.11 lambda=1.86w lambda2=6.01w amp=19.5 shift=0.00w mig=0.84 cutoff=0 step_ms=6.37
