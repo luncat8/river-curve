@@ -21,7 +21,13 @@ the global inclination is **not** baked into the heights: the tilt slider (0..4,
 
 	S_i = S_ref*tilt - dH/ds_i,   floored at 0.1*S_ref
 
-a hill flank steepens the descent (faster water), a bump flattens it. `S_ref = 1/2560` is the slope of a 0.1 drop over the 256-row map, i.e. tilt 1. water surface 0.45 and a carved bed (`0.45 - d`) arrive with `0.4`; in `0.1`-`0.3` the bed is virtual and `d` only enters `v = Q/(w*d)`.
+a hill flank steepens the descent (faster water), a bump flattens it. `S_ref = 1/2560` is the slope of a 0.1 drop over the 256-row map, i.e. tilt 1.
+
+the height scale: `1 elevation unit = 16 px`. heights carry that vertical exaggeration so relief is visible; every physics gradient (`dH/ds`, the steering below) uses the true gradient `nabla h / 16`. at the default noise this balances the tilt gradient: terrain deflects the flow at tilt 1, barely at tilt 4, and dominates at tilt 1/4 — the three `exp.1` tilt scenarios.
+
+the flow direction is the descent of the water-surface potential `phi = h - S_ref*tilt*y`: `-nabla phi`, normalized. it is `+y` on a flat map and bends around hills; `S_i` above is the same potential measured along the channel. the growing tip steers by it, the body of the channel is carried by migration.
+
+water surface 0.45 and a carved bed (`0.45 - d`) arrive with `0.4`; in `0.1`-`0.3` the bed is virtual and `d` only enters `v = Q/(w*d)`.
 
 ## the law (shared by every mode, defined here once)
 
@@ -39,7 +45,9 @@ two derived rates per cross-section, px/s:
 	m = k_m * v * k_eff * w * g_turn                              migration: shore-normal rate, signed + toward the outer bank
 
 	hard(x) = max(0, x)
-	k_eff = k / (1 + (3*k*w)^2),  with k first clamped to |k| <= k_max = 2/w
+	k_eff = kt / (1 + (3*kt*w)^2),  with kt first clamped to |kt| <= k_max = 2/w
+
+`m` reads the lagged curvature `kt`, never the raw `k`: `kt_i = kt_{i-1} + (k_i - kt_{i-1}) * ds_i/(2.5*w_i)`, one causal pass downstream. local `m ~ k` cannot translate a bend (it grows or flattens in place) and rings at the 2*ds grid scale; the lag puts the peak cut just downstream of the apex, which translates bends downstream and selects the bend band around `lambda ~ 10 w` with no wavelength parameter. bend amplitude saturates near `1.25 w` where `k_eff` peaks; the belt then coarsens toward map scale until the cutoff cycle (`0.2`) recycles it. `k` is signed so that `k > 0` puts the outer bank on the `+n` side (`L` in `0.2`), which is what makes `m`'s sign mean "toward the outer bank".
 
 `e - a` is the width rate, `m` is the translation rate. the two are always applied separately, never summed into one offset (a sign bug hides in the sum):
 
@@ -85,7 +93,7 @@ one setting, `sourceFeed`, decides what a source injects (draft: "source loop wi
 | constant | value | why |
 |---|---|---|
 | `Q_ref`, `w_ref` | 3, 6 px | reference channel: `Q = w*d*v` at `v = 1`, `d = 0.5` |
-| `d0` | 0.5 at `Q_ref` | depth from `d = d0*sqrt(Q/Q_ref)`, capped at 1.2 — virtual until `0.4`, where the cap is 0.40 so a carved bed stays in `[0, 0.45]` |
+| `d0` | 0.5 at `Q_ref` | depth from `d = d0*sqrt(Q/Q_ref)`, uncapped so `w_eq ~ sqrt(Q)` holds at any `Q`; virtual until `0.4`, where `d` is capped at 0.40 so a carved bed stays in `[0, 0.45]` |
 | `S_ref` | 1/2560 | slope at tilt 1: a 0.1 drop over 256 rows; `v_eq = sqrt(S/S_ref)`, so `v_eq = 1` at reference |
 | `k_e` | 0.05 /s | 10% width error opens 0.005 px/s, 0.3 px/min: visible in a minute, calm in a frame |
 | `k_d` | 0.1 /s | deposition is the faster half of the balance, so a wide seed closes before it looks stuck; `k_d = 2*k_e` settles 3, 12, 24 and 40 px seeds with zero overshoot |
