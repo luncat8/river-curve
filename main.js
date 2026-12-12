@@ -18,6 +18,7 @@ var SETTINGS_DEFAULTS = {
 	k_d: 0.1,
 	d0: 0.5,
 	sourceFeed: 'loop',
+	mode: 'shores',
 	view: 'none'
 };
 
@@ -29,6 +30,12 @@ var pickPt = { x: 0, y: 0 };
 function buildMap() {
 	mapRebuild(mapSeed, settings.noiseAmp);
 	mapHill(34, 100, 34, 0.08);
+}
+
+// shores -> central is free (cv is the synced medial); central -> shores offsets w/2 along n (0.2)
+function modeConvert() {
+	if (settings.mode !== 'shores') return;
+	for (var i = 0; i < rivers.length; i++) shoresFromMedial(rivers[i]);
 }
 
 function bindCanvas() {
@@ -62,6 +69,7 @@ function boot() {
 	}, key => {
 		if (key === 'noiseAmp') buildMap();
 		else if (key === 'Q') riverSetQ(settings.Q);
+		else if (key === 'mode') modeConvert();
 	});
 	bindCanvas();
 	requestAnimationFrame(frame);

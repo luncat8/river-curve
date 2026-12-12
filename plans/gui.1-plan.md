@@ -22,7 +22,7 @@ the draft's control list, plus the four showings it asks for. every entry is one
 | law | shore erosion: `k_e`, `k_d` | 0-0.2 | 0.05 / 0.1 | law |
 | physics | depth factor `d0` | 0.2-1 | 0.5 | law |
 | mass | sourceFeed: loop / graded / clear | - | loop | river |
-| mode | water solver: central line / 2 shores / P1 gas / wet region | - | central line | main |
+| mode | water solver: central line / 2 shores / P1 gas / wet region | - | 2 shores (from `0.2`; gas and wet region join with `0.3`/`0.4`) | main |
 
 the thresholds sit in `[0, 2]` because `thr_e = thr_d = 1` is the plain law that settles at `w_eq`: `thr_e` down or `thr_d` up shifts the settled width, `thr_e` above `thr_d` opens the hysteresis dead band (`index.md`'s calibration). bed erosion (`k_e_bed`, `k_d_bed`) joins the table with `0.4`, when the bed starts to carve.
 

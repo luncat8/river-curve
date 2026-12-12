@@ -50,20 +50,6 @@ function renderMap() {
 	vctx.putImageData(mapImg, 0, 0);
 }
 
-function renderLake(cv, color) {
-	var n = cv.n;
-	if (n < 2) return;
-	vctx.beginPath();
-	for (var i = 0; i < n; i++) {
-		if (i === 0) vctx.moveTo(cv.xy[2 * i] * CELL, cv.xy[2 * i + 1] * CELL);
-		else vctx.lineTo(cv.xy[2 * i] * CELL, cv.xy[2 * i + 1] * CELL);
-	}
-	vctx.strokeStyle = color;
-	vctx.lineWidth = Math.max(cv.w[0] * CELL, 3);
-	vctx.stroke();
-	vctx.lineWidth = 1;
-}
-
 // bands are added to one path and filled once: crossing rivers read as one wet shape (0.2)
 function renderBandTo(cv, geoIn) {
 	var n = cv.n;
@@ -76,6 +62,29 @@ function renderBandTo(cv, geoIn) {
 		vctx.lineTo((cv.xy[2 * i] - geoIn.nx[i] * cv.w[i] / 2) * CELL, (cv.xy[2 * i + 1] - geoIn.ny[i] * cv.w[i] / 2) * CELL);
 	}
 	vctx.closePath();
+}
+
+// the drawn band is the true shore pair, not a medial offset (0.2)
+function renderShoresBand(L, R) {
+	var n = L.n;
+	if (n < 2) return;
+	vctx.moveTo(L.xy[0] * CELL, L.xy[1] * CELL);
+	for (var i = 1; i < n; i++) vctx.lineTo(L.xy[2 * i] * CELL, L.xy[2 * i + 1] * CELL);
+	for (i = n - 1; i >= 0; i--) vctx.lineTo(R.xy[2 * i] * CELL, R.xy[2 * i + 1] * CELL);
+	vctx.closePath();
+}
+
+// every oxbow is a closed {L, R} pair in both modes (0.2)
+function renderLake(ob) {
+	var L = ob.L, R = ob.R, n = L.n;
+	if (n < 2) return;
+	vctx.beginPath();
+	vctx.moveTo(L.xy[0] * CELL, L.xy[1] * CELL);
+	for (var i = 1; i < n; i++) vctx.lineTo(L.xy[2 * i] * CELL, L.xy[2 * i + 1] * CELL);
+	for (i = n - 1; i >= 0; i--) vctx.lineTo(R.xy[2 * i] * CELL, R.xy[2 * i + 1] * CELL);
+	vctx.closePath();
+	vctx.fillStyle = 'rgba(70,130,200,0.85)';
+	vctx.fill();
 }
 
 function renderTrace(cv) {
@@ -131,13 +140,16 @@ function renderDraw(riversIn, geoIn, wtrIn, pickIn) {
 	var r, riv, i;
 	for (r = 0; r < riversIn.length; r++) {
 		riv = riversIn[r];
-		for (i = 0; i < riv.oxbows.length; i++) renderLake(riv.oxbows[i], 'rgba(70,130,200,0.8)');
+		for (i = 0; i < riv.oxbows.length; i++) renderLake(riv.oxbows[i]);
 	}
 	vctx.beginPath();
 	for (r = 0; r < riversIn.length; r++) {
 		riv = riversIn[r];
-		curveGeometry(riv.cv);
-		renderBandTo(riv.cv, geoIn);
+		if (settings.mode === 'shores') renderShoresBand(riv.L, riv.R);
+		else {
+			curveGeometry(riv.cv);
+			renderBandTo(riv.cv, geoIn);
+		}
 	}
 	vctx.fillStyle = 'rgba(60,120,220,0.85)';
 	vctx.fill();
@@ -147,8 +159,13 @@ function renderDraw(riversIn, geoIn, wtrIn, pickIn) {
 		// step scratch holds only the last river stepped, so v is refreshed per river
 		if (settings.view === 'v') {
 			curveGeometry(riv.cv);
-			waterGround(riv.cv, geoIn);
-			waterRates(riv.cv, geoIn, riv.src.Q);
+			if (settings.mode === 'shores') {
+				waterGroundShores(riv);
+				waterRatesShores(riv, riv.src.Q);
+			} else {
+				waterGround(riv.cv, geoIn);
+				waterRates(riv.cv, geoIn, riv.src.Q);
+			}
 		}
 		renderDebug(riv.cv, geoIn, wtrIn);
 	}

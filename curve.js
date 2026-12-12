@@ -1,5 +1,5 @@
 // owns: one curve's section series: resample, grow, neighbours, curvature, cutoff
-// edit for: arc-length grid, curvature/lag formulas, neck detection
+// edit for: arc-length grid, curvature/lag formulas, neck detection, paired resample/split
 
 var CURVE_CAP = 4096;
 
@@ -16,6 +16,7 @@ var geo = {
 };
 
 var rsXY = new Float32Array(2 * CURVE_CAP);
+var rsXY2 = new Float32Array(2 * CURVE_CAP);
 var rsW = new Float32Array(CURVE_CAP);
 var rsC = new Float32Array(CURVE_CAP);
 
@@ -68,6 +69,58 @@ function curveResample(cv, minDs, maxDs) {
 		cv.c[p] = rsC[p];
 	}
 	cv.n = m;
+}
+
+// both shores interpolate at the same medial (j, t): section i stays one cross-section (0.2)
+function curveResamplePair(A, B, C, minDs, maxDs) {
+	var n = A.n;
+	if (n < 3 || B.n !== n) return;
+	var arc = geo.arc;
+	arc[0] = 0;
+	for (var i = 1; i < n; i++) {
+		var dx = 0.5 * (A.xy[2 * i] + B.xy[2 * i]) - 0.5 * (A.xy[2 * i - 2] + B.xy[2 * i - 2]);
+		var dy = 0.5 * (A.xy[2 * i + 1] + B.xy[2 * i + 1]) - 0.5 * (A.xy[2 * i - 1] + B.xy[2 * i - 1]);
+		arc[i] = arc[i - 1] + Math.sqrt(dx * dx + dy * dy);
+	}
+	var L = arc[n - 1];
+	if (L < minDs) return;
+	var m = Math.max(2, Math.round(L / (0.5 * (minDs + maxDs))) + 1);
+	if (m > CURVE_CAP) m = CURVE_CAP;
+	var j = 0;
+	for (var s = 0; s < m; s++) {
+		var target = L * s / (m - 1);
+		while (j < n - 2 && arc[j + 1] < target) j++;
+		var s0 = arc[j], s1 = arc[j + 1];
+		var t = s1 > s0 ? (target - s0) / (s1 - s0) : 0;
+		rsXY[2 * s] = A.xy[2 * j] + (A.xy[2 * j + 2] - A.xy[2 * j]) * t;
+		rsXY[2 * s + 1] = A.xy[2 * j + 1] + (A.xy[2 * j + 3] - A.xy[2 * j + 1]) * t;
+		rsXY2[2 * s] = B.xy[2 * j] + (B.xy[2 * j + 2] - B.xy[2 * j]) * t;
+		rsXY2[2 * s + 1] = B.xy[2 * j + 1] + (B.xy[2 * j + 3] - B.xy[2 * j + 1]) * t;
+		rsC[s] = C[j] + (C[j + 1] - C[j]) * t;
+	}
+	for (var p = 0; p < m; p++) {
+		A.xy[2 * p] = rsXY[2 * p];
+		A.xy[2 * p + 1] = rsXY[2 * p + 1];
+		B.xy[2 * p] = rsXY2[2 * p];
+		B.xy[2 * p + 1] = rsXY2[2 * p + 1];
+		C[p] = rsC[p];
+	}
+	A.n = m;
+	B.n = m;
+}
+
+// dst takes sections j..end inclusive, src keeps 0..j: the shared section is the split point (0.2)
+function curveSplit(src, j, dst) {
+	var m = src.n - j;
+	for (var s = 0; s < m; s++) {
+		var from = j + s;
+		dst.xy[2 * s] = src.xy[2 * from];
+		dst.xy[2 * s + 1] = src.xy[2 * from + 1];
+		dst.w[s] = src.w[from];
+		dst.c[s] = src.c[from];
+	}
+	dst.n = m;
+	src.n = j + 1;
 }
 
 function curveGeometry(cv) {
@@ -172,4 +225,4 @@ function curveCutRange(cv, i, j, target) {
 	cv.n = i + 1 + tail;
 }
 
-if (typeof module !== 'undefined') module.exports = { CURVE_CAP, geo, curveMake, curveGrow, curveResample, curveGeometry, curveFindNeck, curveCutRange };
+if (typeof module !== 'undefined') module.exports = { CURVE_CAP, geo, curveMake, curveGrow, curveResample, curveResamplePair, curveSplit, curveGeometry, curveFindNeck, curveCutRange };
