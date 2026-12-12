@@ -15,15 +15,21 @@ var wtr = {
 };
 
 function waterStep(dt) {
-	var cv = river.cv;
+	for (var r = 0; r < rivers.length; r++) waterStepRiver(rivers[r], dt);
+}
+
+function waterStepRiver(riv, dt) {
+	// a click only registers the source; the step seeds its reach (gui.1)
+	if (riv.cv.n === 0) riverSeed(riv);
+	var cv = riv.cv;
 	curveResample(cv, 1, 2);
 	curveGeometry(cv);
 	waterGround(cv, geo);
-	waterRates(cv, geo);
+	waterRates(cv, geo, riv.src.Q);
 	waterApply(cv, geo, dt);
-	riverGrow(dt);
+	riverGrow(riv, dt);
 	riverAdvect(cv, wtr.bal, wtr.v, dt);
-	riverCutoff(cv);
+	riverCutoff(riv);
 }
 
 function waterSlope(x, y, tx, ty) {
@@ -47,14 +53,20 @@ function waterGround(cv, geoIn) {
 	}
 }
 
-function waterRates(cv, geoIn) {
-	var q = settings.Q, n = cv.n;
-	var dRef = settings.d0 * Math.sqrt(q / Q_REF);
+function waterHydro(cv, q) {
+	var n = cv.n, dRef = settings.d0 * Math.sqrt(q / Q_REF);
 	for (var i = 0; i < n; i++) {
 		wtr.d[i] = dRef;
 		wtr.v[i] = Math.max(q / (Math.max(cv.w[i], 1) * dRef), V_FLOOR);
 		wtr.veq[i] = Math.sqrt(wtr.s[i] / S_REF);
 		wtr.weq[i] = W_REF * Math.sqrt(q / Q_REF) * Math.sqrt(S_REF / wtr.s[i]);
+	}
+}
+
+function waterRates(cv, geoIn, q) {
+	waterHydro(cv, q);
+	var n = cv.n;
+	for (var i = 0; i < n; i++) {
 		wtr.bal[i] = lawBalance(wtr.v[i], wtr.veq[i], cv.c[i], wtr.ero[i]);
 		wtr.mig[i] = lawMig(wtr.v[i], geoIn.keff[i], cv.w[i], geoIn.theta[i]) * wtr.ero[i];
 	}

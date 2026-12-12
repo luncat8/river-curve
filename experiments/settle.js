@@ -32,10 +32,10 @@ function run(r) {
 	sim.settings.tilt = r.tilt;
 	sim.mapRebuild(0, 0);
 	sim.riverInit(64, 8);
-	const cv = sim.river.cv;
+	const cv = sim.rivers[0].cv;
 	cv.n = 0;
 	for (let y = 8; y <= 248; y += 1.5) sim.curveGrow(cv, 64, y, r.w0, 0);
-	sim.river.growing = false;
+	sim.rivers[0].growing = false;
 	const wEq = wEqOf(r.Q, r.tilt);
 	const sign0 = Math.sign(r.w0 - wEq) || 1;
 	let crossed = false;

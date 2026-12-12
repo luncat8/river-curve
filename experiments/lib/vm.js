@@ -15,6 +15,7 @@ function makeCtx2d() {
 		moveTo: noop,
 		lineTo: noop,
 		closePath: noop,
+		arc: noop,
 		fill: noop,
 		stroke: noop,
 		save: noop,

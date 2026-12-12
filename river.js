@@ -1,49 +1,122 @@
 // owns: rivers, sources, Q, growth, load advection, sourceFeed, oxbows
 // edit for: source handling, growth steering, advection, cutoffs
 
-var river = {
-	cv: null,
-	oxbows: [],
-	tipX: 0,
-	tipY: 0,
-	growing: false
-};
+var sources = []; // {x, y, Q} — where water enters the map, index-parallel to rivers
+var rivers = [];
+var rivPick = { on: false, src: -1, x: 0, y: 0 };
+
+var PICK_SRC_R2 = 36; // 6 px: a click this close to a source removes it
+var PICK_CURVE_R2 = 16;
 
 var rivGrad = { x: 0, y: 0 };
 var rivNeck = { i: -1, j: -1 };
 var advArc = new Float32Array(CURVE_CAP);
 var advCn = new Float32Array(CURVE_CAP);
 
+function riverSpawn(x, y, q) {
+	var src = { x: x, y: y, Q: q };
+	sources.push(src);
+	rivers.push({
+		src: src,
+		cv: curveMake(),
+		oxbows: [],
+		tipX: x,
+		tipY: y,
+		growing: true
+	});
+	// the click only registers the source; the next step's network seeds the reach (gui.1)
+}
+
+function riverSeed(riv) {
+	var src = riv.src;
+	curveGrow(riv.cv, src.x, src.y, waterSpawnW(src.x, src.y, src.Q), riverSourceC());
+}
+
 function riverInit(x, y) {
-	river.cv = curveMake();
-	river.oxbows.length = 0;
-	river.tipX = x;
-	river.tipY = y;
-	river.growing = true;
-	curveGrow(river.cv, x, y, waterSpawnW(x, y, settings.Q), riverSourceC());
+	sources.length = 0;
+	rivers.length = 0;
+	riverPickOff();
+	riverSpawn(x, y, settings.Q);
 }
 
-function riverSourceC() {
-	if (settings.sourceFeed === 'graded') return settings.c_ref;
-	return 0;
+function riverRemove(i) {
+	sources.splice(i, 1);
+	rivers.splice(i, 1);
+	riverPickOff();
 }
 
-function riverGrow(dt) {
-	if (!river.growing) return;
-	var cv = river.cv;
-	mapGrad(river.tipX, river.tipY, rivGrad);
+// the Q slider drives every source live; spawn snapshots it for provenance
+function riverSetQ(q) {
+	for (var i = 0; i < sources.length; i++) sources[i].Q = q;
+}
+
+function riverClick(x, y, q) {
+	riverPickAt(x, y);
+	if (rivPick.src >= 0) riverRemove(rivPick.src);
+	else riverSpawn(x, y, q);
+}
+
+function riverPickAt(x, y) {
+	riverPickOff();
+	var best = PICK_SRC_R2;
+	for (var i = 0; i < sources.length; i++) {
+		var dx = sources[i].x - x, dy = sources[i].y - y;
+		var d2 = dx * dx + dy * dy;
+		if (d2 < best) {
+			best = d2;
+			rivPick.src = i;
+		}
+	}
+	if (rivPick.src >= 0) {
+		rivPick.x = sources[rivPick.src].x;
+		rivPick.y = sources[rivPick.src].y;
+		rivPick.on = true;
+		return true;
+	}
+	best = PICK_CURVE_R2;
+	var bx = 0, by = 0, hit = false;
+	for (var r = 0; r < rivers.length; r++) {
+		var cv = rivers[r].cv;
+		for (var j = 0; j < cv.n; j++) {
+			var ex = cv.xy[2 * j] - x, ey = cv.xy[2 * j + 1] - y;
+			var e2 = ex * ex + ey * ey;
+			if (e2 < best) {
+				best = e2;
+				bx = cv.xy[2 * j];
+				by = cv.xy[2 * j + 1];
+				hit = true;
+			}
+		}
+	}
+	if (hit) {
+		rivPick.x = bx;
+		rivPick.y = by;
+		rivPick.on = true;
+	}
+	return rivPick.on;
+}
+
+function riverPickOff() {
+	rivPick.on = false;
+	rivPick.src = -1;
+}
+
+function riverGrow(riv, dt) {
+	if (!riv.growing) return;
+	var cv = riv.cv;
+	mapGrad(riv.tipX, riv.tipY, rivGrad);
 	var sx = rivGrad.x, sy = rivGrad.y - S_REF * settings.tilt;
 	var sl = Math.sqrt(sx * sx + sy * sy) || 1;
-	river.tipX += -sx / sl * 30 * dt;
-	river.tipY += -sy / sl * 30 * dt;
-	if (river.tipX < 1 || river.tipX > MAPW - 2 || river.tipY < 1 || river.tipY > MAPH - 2) {
-		river.growing = false;
+	riv.tipX += -sx / sl * 30 * dt;
+	riv.tipY += -sy / sl * 30 * dt;
+	if (riv.tipX < 1 || riv.tipX > MAPW - 2 || riv.tipY < 1 || riv.tipY > MAPH - 2) {
+		riv.growing = false;
 		return;
 	}
 	var last = cv.n - 1;
-	var dx = river.tipX - cv.xy[2 * last], dy = river.tipY - cv.xy[2 * last + 1];
+	var dx = riv.tipX - cv.xy[2 * last], dy = riv.tipY - cv.xy[2 * last + 1];
 	if (dx * dx + dy * dy >= 0.25) {
-		curveGrow(cv, river.tipX, river.tipY, waterSpawnW(river.tipX, river.tipY, settings.Q), cv.c[last]);
+		curveGrow(cv, riv.tipX, riv.tipY, waterSpawnW(riv.tipX, riv.tipY, riv.src.Q), cv.c[last]);
 	}
 }
 
@@ -71,15 +144,25 @@ function riverAdvect(cv, bal, v, dt) {
 	for (i = 0; i < n; i++) cv.c[i] = advCn[i];
 }
 
+function riverSourceC() {
+	if (settings.sourceFeed === 'graded') return settings.c_ref;
+	return 0;
+}
+
 var neckTick = 0;
 
-function riverCutoff(cv) {
+function riverCutoff(riv) {
 	// necks close at migration speed; a scan every 16 steps cannot miss one
 	if ((neckTick++ & 15) !== 0) return;
+	var cv = riv.cv;
 	if (curveFindNeck(cv, rivNeck) < 0) return;
 	var ob = curveMake();
-	river.oxbows.push(ob);
+	riv.oxbows.push(ob);
 	curveCutRange(cv, rivNeck.i, rivNeck.j, ob);
 }
 
-if (typeof module !== 'undefined') module.exports = { river, riverInit, riverGrow, riverAdvect, riverCutoff };
+if (typeof module !== 'undefined') module.exports = {
+	sources, rivers, rivPick,
+	riverInit, riverSpawn, riverSeed, riverRemove, riverSetQ, riverClick,
+	riverPickAt, riverPickOff, riverGrow, riverAdvect, riverSourceC, riverCutoff
+};

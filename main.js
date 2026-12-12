@@ -4,7 +4,7 @@
 var $ = id => document.getElementById(id);
 
 var SETTINGS_DEFAULTS = {
-	simSpeed: 1,
+	simSpeed: 8,
 	Q: 3,
 	tilt: 1,
 	noiseAmp: 0.05,
@@ -24,10 +24,26 @@ var SETTINGS_DEFAULTS = {
 var settings = Object.assign({}, SETTINGS_DEFAULTS);
 var paused = false;
 var mapSeed = 12345;
+var pickPt = { x: 0, y: 0 };
 
 function buildMap() {
 	mapRebuild(mapSeed, settings.noiseAmp);
 	mapHill(34, 100, 34, 0.08);
+}
+
+function bindCanvas() {
+	var canv = $('canv');
+	canv.addEventListener('pointerdown', function (e) {
+		if (renderPick(e.clientX, e.clientY, pickPt)) riverClick(pickPt.x, pickPt.y, settings.Q);
+	});
+	canv.addEventListener('pointermove', function (e) {
+		var hit = renderPick(e.clientX, e.clientY, pickPt) && riverPickAt(pickPt.x, pickPt.y);
+		canv.style.cursor = hit ? 'pointer' : '';
+	});
+	canv.addEventListener('pointerleave', function () {
+		riverPickOff();
+		canv.style.cursor = '';
+	});
 }
 
 function boot() {
@@ -45,13 +61,15 @@ function boot() {
 		}
 	}, key => {
 		if (key === 'noiseAmp') buildMap();
+		else if (key === 'Q') riverSetQ(settings.Q);
 	});
+	bindCanvas();
 	requestAnimationFrame(frame);
 }
 
 function frame() {
 	if (!paused) waterStep(settings.simSpeed / 60);
-	renderDraw(river, geo, wtr);
+	renderDraw(rivers, geo, wtr, rivPick);
 	requestAnimationFrame(frame);
 }
 

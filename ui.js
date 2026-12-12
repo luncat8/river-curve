@@ -2,7 +2,7 @@
 // edit for: controls layout, row specs
 
 var PANEL_ROWS = [
-	{ key: 'simSpeed', label: 'sim speed', min: 0.25, max: 8, step: 0.25, group: 'motion' },
+	{ key: 'simSpeed', label: 'sim speed', min: 0.25, max: 32, step: 0.25, group: 'motion' },
 	{ kind: 'actions', group: 'motion' },
 	{ key: 'Q', label: 'source Q', min: 0.5, max: 64, step: 0.5, group: 'source' },
 	{ key: 'tilt', label: 'tilt', min: 0, max: 4, step: 0.05, group: 'terrain' },

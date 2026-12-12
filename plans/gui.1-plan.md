@@ -6,7 +6,7 @@ the draft's control list, plus the four showings it asks for. every entry is one
 
 | group | setting | range | default | owner |
 |---|---|---|---|---|
-| motion | simSpeed (step size, dt = simSpeed/60) | 0.25-8 | 1 | main |
+| motion | simSpeed (step size, dt = simSpeed/60) | 0.25-32 | 8 | main |
 | motion | pause / step / reset | - | - | main |
 | source | click: add or remove a water source | - | one at the top | main |
 | source | Q near the source (slider) | 0.5-64 | 3 | river |

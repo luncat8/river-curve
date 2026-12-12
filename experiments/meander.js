@@ -84,20 +84,20 @@ function run(seed) {
 	sim.settings.noiseAmp = 0.05;
 	sim.mapRebuild(seed, 0.05);
 	sim.riverInit(64, 8);
-	const cv = sim.river.cv;
+	const cv = sim.rivers[0].cv;
 	cv.n = 0;
 	let h = seed * 7919 | 0;
 	for (let y = 8; y <= 248; y += 1.5) {
 		h = (h * 1103515245 + 12345) & 0x7fffffff;
 		sim.curveGrow(cv, 64 + 0.6 * ((h / 0x7fffffff) * 2 - 1), y, 12, 0);
 	}
-	sim.river.growing = false;
+	sim.rivers[0].growing = false;
 	const steps = Math.round(T / DT);
 	const mark = steps / 2 | 0;
 	const t0 = process.hrtime.bigint();
 	for (let s = 0; s < steps; s++) {
 		sim.waterStep(DT);
-		if (s === mark) sampleX(sim.river.cv, p1);
+		if (s === mark) sampleX(sim.rivers[0].cv, p1);
 	}
 	const ns = Number(process.hrtime.bigint() - t0);
 	const L = sampleX(cv, p2);
@@ -124,7 +124,7 @@ function run(seed) {
 		' amp=' + amp.toFixed(1) +
 		' shift=' + shift.toFixed(2) + 'w' +
 		' mig=' + mig.toFixed(2) +
-		' cutoff=' + sim.river.oxbows.length +
+		' cutoff=' + sim.rivers[0].oxbows.length +
 		' step_ms=' + stepMs.toFixed(2) + bad
 	);
 }

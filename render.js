@@ -4,6 +4,7 @@
 var CELL = 2;
 
 var vctx = null;
+var vcanv = null;
 var mapImg = null;
 var mapImg32 = null;
 var RAMP = [];
@@ -13,12 +14,23 @@ function renderInit() {
 		var t = i / 63;
 		RAMP.push('rgb(' + (40 + 215 * t | 0) + ',' + (90 + 60 * (1 - t) | 0) + ',' + (220 - 180 * t | 0) + ')');
 	}
-	var canv = document.getElementById('canv');
-	canv.width = MAPW * CELL;
-	canv.height = MAPH * CELL;
-	vctx = canv.getContext('2d');
+	vcanv = document.getElementById('canv');
+	vcanv.width = MAPW * CELL;
+	vcanv.height = MAPH * CELL;
+	vctx = vcanv.getContext('2d');
 	mapImg = vctx.createImageData(MAPW * CELL, MAPH * CELL);
 	mapImg32 = new Uint32Array(mapImg.data.buffer);
+}
+
+// canvas client point -> map cell, undoing the object-fit letterbox
+function renderPick(cx, cy, out) {
+	if (!vcanv) return false;
+	var r = vcanv.getBoundingClientRect();
+	var s = Math.min(r.width / vcanv.width, r.height / vcanv.height);
+	if (!(s > 0)) return false;
+	out.x = (cx - r.left - (r.width - vcanv.width * s) / 2) / (s * CELL);
+	out.y = (cy - r.top - (r.height - vcanv.height * s) / 2) / (s * CELL);
+	return out.x >= 0 && out.x < MAPW && out.y >= 0 && out.y < MAPH;
 }
 
 function renderMap() {
@@ -38,24 +50,6 @@ function renderMap() {
 	vctx.putImageData(mapImg, 0, 0);
 }
 
-function renderBand(cv, geoIn, color) {
-	var n = cv.n;
-	if (n < 2) return;
-	vctx.beginPath();
-	for (var i = 0; i < n; i++) {
-		var x = (cv.xy[2 * i] + geoIn.nx[i] * cv.w[i] / 2) * CELL;
-		var y = (cv.xy[2 * i + 1] + geoIn.ny[i] * cv.w[i] / 2) * CELL;
-		if (i === 0) vctx.moveTo(x, y);
-		else vctx.lineTo(x, y);
-	}
-	for (i = n - 1; i >= 0; i--) {
-		vctx.lineTo((cv.xy[2 * i] - geoIn.nx[i] * cv.w[i] / 2) * CELL, (cv.xy[2 * i + 1] - geoIn.ny[i] * cv.w[i] / 2) * CELL);
-	}
-	vctx.closePath();
-	vctx.fillStyle = color;
-	vctx.fill();
-}
-
 function renderLake(cv, color) {
 	var n = cv.n;
 	if (n < 2) return;
@@ -68,6 +62,20 @@ function renderLake(cv, color) {
 	vctx.lineWidth = Math.max(cv.w[0] * CELL, 3);
 	vctx.stroke();
 	vctx.lineWidth = 1;
+}
+
+// bands are added to one path and filled once: crossing rivers read as one wet shape (0.2)
+function renderBandTo(cv, geoIn) {
+	var n = cv.n;
+	if (n < 2) return;
+	vctx.moveTo((cv.xy[0] + geoIn.nx[0] * cv.w[0] / 2) * CELL, (cv.xy[1] + geoIn.ny[0] * cv.w[0] / 2) * CELL);
+	for (var i = 1; i < n; i++) {
+		vctx.lineTo((cv.xy[2 * i] + geoIn.nx[i] * cv.w[i] / 2) * CELL, (cv.xy[2 * i + 1] + geoIn.ny[i] * cv.w[i] / 2) * CELL);
+	}
+	for (i = n - 1; i >= 0; i--) {
+		vctx.lineTo((cv.xy[2 * i] - geoIn.nx[i] * cv.w[i] / 2) * CELL, (cv.xy[2 * i + 1] - geoIn.ny[i] * cv.w[i] / 2) * CELL);
+	}
+	vctx.closePath();
 }
 
 function renderTrace(cv) {
@@ -102,15 +110,49 @@ function renderDebug(cv, geoIn, wtrIn) {
 	vctx.lineWidth = 1;
 }
 
-function renderDraw(riverIn, geoIn, wtrIn) {
-	var cv = riverIn.cv;
-	renderMap();
-	for (var i = 0; i < riverIn.oxbows.length; i++) {
-		renderLake(riverIn.oxbows[i], 'rgba(70,130,200,0.8)');
+function renderSources(pickIn) {
+	for (var i = 0; i < sources.length; i++) {
+		vctx.beginPath();
+		vctx.arc(sources[i].x * CELL, sources[i].y * CELL, 4, 0, 6.2831853);
+		vctx.fillStyle = 'rgba(255,206,110,0.95)';
+		vctx.fill();
 	}
-	renderBand(cv, geoIn, 'rgba(60,120,220,0.85)');
-	renderTrace(cv);
-	renderDebug(cv, geoIn, wtrIn);
+	if (!pickIn.on) return;
+	vctx.beginPath();
+	vctx.arc(pickIn.x * CELL, pickIn.y * CELL, pickIn.src >= 0 ? 8 : 4, 0, 6.2831853);
+	vctx.strokeStyle = '#ffffff';
+	vctx.lineWidth = 2;
+	vctx.stroke();
+	vctx.lineWidth = 1;
 }
 
-if (typeof module !== 'undefined') module.exports = { CELL, renderInit, renderDraw };
+function renderDraw(riversIn, geoIn, wtrIn, pickIn) {
+	renderMap();
+	var r, riv, i;
+	for (r = 0; r < riversIn.length; r++) {
+		riv = riversIn[r];
+		for (i = 0; i < riv.oxbows.length; i++) renderLake(riv.oxbows[i], 'rgba(70,130,200,0.8)');
+	}
+	vctx.beginPath();
+	for (r = 0; r < riversIn.length; r++) {
+		riv = riversIn[r];
+		curveGeometry(riv.cv);
+		renderBandTo(riv.cv, geoIn);
+	}
+	vctx.fillStyle = 'rgba(60,120,220,0.85)';
+	vctx.fill();
+	for (r = 0; r < riversIn.length; r++) {
+		riv = riversIn[r];
+		renderTrace(riv.cv);
+		// step scratch holds only the last river stepped, so v is refreshed per river
+		if (settings.view === 'v') {
+			curveGeometry(riv.cv);
+			waterGround(riv.cv, geoIn);
+			waterRates(riv.cv, geoIn, riv.src.Q);
+		}
+		renderDebug(riv.cv, geoIn, wtrIn);
+	}
+	renderSources(pickIn);
+}
+
+if (typeof module !== 'undefined') module.exports = { CELL, renderInit, renderDraw, renderPick };
