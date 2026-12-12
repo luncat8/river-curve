@@ -52,10 +52,12 @@ function waterStepShores(riv, dt) {
 	shoresSync(riv);
 	curveGeometry(cv);
 	waterGroundShores(riv);
-	waterRatesShores(riv, riv.src.Q);
+	// the network's Q carries a junction's through-flow; src.Q is the single-source case (0.5)
+	var q = riv.Q || riv.src.Q;
+	waterRatesShores(riv, q);
 	waterApplyShores(riv, dt);
 	riverGrow(riv, dt);
-	waterHydro(cv, riv.src.Q); // post-apply v for the pull, see waterStepRiver
+	waterHydro(cv, q); // post-apply v for the pull, see waterStepRiver
 	riverAdvect(riv, wtr.bal, wtr.v, dt);
 	riverCutoff(riv);
 }

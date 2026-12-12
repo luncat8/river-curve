@@ -1,4 +1,4 @@
-// owns: two-reach scenarios: crossing keeps Q and creates no link, confluence sums Q
+// owns: two-reach scenarios: crossing forms a mixing junction (0.5), confluence sums Q
 // edit for: run matrix, metrics, run length
 
 const path = require('path');
@@ -37,12 +37,24 @@ function crossing() {
 	const A = seedReach(20, 80, 108, 80, 6, 3); // tips sit past the other band: mid-body crossing
 	const B = seedReach(64, 30, 64, 130, 6, 3);
 	step(T);
+	const pool = sim.rivers.find(r => r.outs);
+	const formed = !!pool && pool.outs.length === 2;
 	const links = sim.rivers.filter(r => r.down).length;
 	const qOk = Math.abs(A.Q - 3) < 1e-6 && Math.abs(B.Q - 3) < 1e-6;
+	let mix = 0, bal = 0;
+	if (formed) {
+		const [o1, o2] = pool.outs.map(o => o.reach);
+		mix = Math.abs(o1.cv.c[0] - o2.cv.c[0]) < 1e-6 ? 1 : 0;
+		const outQ = pool.outs.reduce((s, o) => s + o.reach.Q, 0);
+		bal = Math.abs(outQ - pool.Q) < 1e-6 && Math.abs(pool.Q - 6) < 1e-6 ? 1 : 0;
+	}
 	console.log(
 		'mode=shores seed=crossing Q=3 t=' + T +
 		' rivers=' + sim.rivers.length +
 		' links=' + links +
+		' pool=' + (formed ? 1 : 0) +
+		' mix=' + mix +
+		' balance=' + bal +
 		' q_preserved=' + (qOk ? 1 : 0) +
 		' wA=' + A.cv.w[10].toFixed(2) + ' wB=' + B.cv.w[10].toFixed(2)
 	);
