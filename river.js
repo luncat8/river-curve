@@ -19,6 +19,10 @@ function riverSpawn(x, y, q) {
 	rivers.push({
 		src: src,
 		cv: curveMake(),
+		L: null,
+		R: null,
+		sn: 0,
+		mode: MODE_CENTRAL,
 		oxbows: [],
 		tipX: x,
 		tipY: y,
@@ -150,15 +154,24 @@ function riverSourceC() {
 }
 
 var neckTick = 0;
+var cutScr = null;
 
 function riverCutoff(riv) {
 	// necks close at migration speed; a scan every 16 steps cannot miss one
 	if ((neckTick++ & 15) !== 0) return;
 	var cv = riv.cv;
 	if (curveFindNeck(cv, rivNeck) < 0) return;
-	var ob = curveMake();
-	riv.oxbows.push(ob);
-	curveCutRange(cv, rivNeck.i, rivNeck.j, ob);
+	var i = rivNeck.i, j = rivNeck.j;
+	if (riv.mode === MODE_SHORES) {
+		riv.oxbows.push(shoresCutPair(riv, i, j, cv.n));
+		// the loop lives as the pair now; this only bridges the medial (and its load)
+		if (!cutScr) cutScr = curveMake();
+		curveCutRange(cv, i, j, cutScr);
+	} else {
+		var ob = curveMake();
+		riv.oxbows.push(ob);
+		curveCutRange(cv, i, j, ob);
+	}
 }
 
 if (typeof module !== 'undefined') module.exports = {

@@ -78,6 +78,14 @@ function renderBandTo(cv, geoIn) {
 	vctx.closePath();
 }
 
+function renderShoresTo(L, R, n) {
+	if (n < 2) return;
+	vctx.moveTo(L[0] * CELL, L[1] * CELL);
+	for (var i = 1; i < n; i++) vctx.lineTo(L[2 * i] * CELL, L[2 * i + 1] * CELL);
+	for (i = n - 1; i >= 0; i--) vctx.lineTo(R[2 * i] * CELL, R[2 * i + 1] * CELL);
+	vctx.closePath();
+}
+
 function renderTrace(cv) {
 	var n = cv.n;
 	if (n < 2) return;
@@ -131,13 +139,24 @@ function renderDraw(riversIn, geoIn, wtrIn, pickIn) {
 	var r, riv, i;
 	for (r = 0; r < riversIn.length; r++) {
 		riv = riversIn[r];
-		for (i = 0; i < riv.oxbows.length; i++) renderLake(riv.oxbows[i], 'rgba(70,130,200,0.8)');
+		for (i = 0; i < riv.oxbows.length; i++) {
+			var ob = riv.oxbows[i];
+			if (ob.pair) {
+				vctx.beginPath();
+				renderShoresTo(ob.L, ob.R, ob.n);
+				vctx.fillStyle = 'rgba(70,130,200,0.8)';
+				vctx.fill();
+			} else renderLake(ob, 'rgba(70,130,200,0.8)');
+		}
 	}
 	vctx.beginPath();
 	for (r = 0; r < riversIn.length; r++) {
 		riv = riversIn[r];
-		curveGeometry(riv.cv);
-		renderBandTo(riv.cv, geoIn);
+		if (riv.mode === MODE_SHORES) renderShoresTo(riv.L, riv.R, riv.sn);
+		else {
+			curveGeometry(riv.cv);
+			renderBandTo(riv.cv, geoIn);
+		}
 	}
 	vctx.fillStyle = 'rgba(60,120,220,0.85)';
 	vctx.fill();

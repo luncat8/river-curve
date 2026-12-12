@@ -54,7 +54,7 @@ getObj().data().action()
 	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
 	law.js     — owns the law constants and the rates of one section. edit for rate formulas, thresholds, turn damping.
 	curve.js   — owns one curve's section series: resample, grow, curvature, k-lag, cutoff. edit for arc-length grid, curvature/lag formulas, neck detection.
-	water.js   — owns the step pipeline and the central-line solver. edit for step order, hydraulics, solver modes.
+	water.js   — owns the step pipeline and the solver of the running mode (central / shores). edit for step order, hydraulics, solver modes.
 	river.js   — owns rivers, sources, Q, growth, load advection, sourceFeed, oxbows. edit for source handling, advection, cutoffs.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
 	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
@@ -137,7 +137,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 
 [rewritten each phase, never accumulated. only constraints that matter right now. delete lines that stopped mattering.]
 
-0.1 central line is closed; next is 0.2 two shores. the calibration table in plans/index.md holds measured constants — do not retune silently, a changed number needs a run in the worklog. the experiment loader derives scripts from index.html and runs them in one VM context.
+0.1 central line is closed; gui.1 click-source (spawn/remove rivers by hand, simSpeed default 8 max 32) and 0.2 two shores (mode row: central line / 2 shores) are in. next: gui.1 showings + cursor readout, then circle nodes (0.1 step 9) or 0.3 gas. the calibration table in plans/index.md holds measured constants — do not retune silently, a changed number needs a run in the worklog. the experiment loader derives scripts from index.html and runs them in one VM context.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

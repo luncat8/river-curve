@@ -17,6 +17,7 @@ var PANEL_ROWS = [
 	{ key: 'k_d', label: 'deposition k_d', min: 0, max: 0.2, step: 0.005, group: 'law' },
 	{ key: 'd0', label: 'depth factor', min: 0.2, max: 1, step: 0.05, group: 'physics' },
 	{ key: 'sourceFeed', label: 'source feed', kind: 'enum', options: ['loop', 'graded', 'clear'], group: 'mass' },
+	{ key: 'mode', label: 'water solver', kind: 'enum', options: ['central line', '2 shores'], group: 'mode' },
 	{ key: 'view', label: 'debug view', kind: 'enum', options: ['none', 'v', 'c', 'w'], group: 'view' }
 ];
 

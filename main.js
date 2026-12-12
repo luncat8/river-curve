@@ -18,6 +18,7 @@ var SETTINGS_DEFAULTS = {
 	k_d: 0.1,
 	d0: 0.5,
 	sourceFeed: 'loop',
+	mode: 'central line',
 	view: 'none'
 };
 
@@ -62,6 +63,7 @@ function boot() {
 	}, key => {
 		if (key === 'noiseAmp') buildMap();
 		else if (key === 'Q') riverSetQ(settings.Q);
+		else if (key === 'mode') waterSyncAll();
 	});
 	bindCanvas();
 	requestAnimationFrame(frame);

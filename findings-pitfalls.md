@@ -20,6 +20,12 @@ notes for agents. one entry = the lesson, the numbers, what to do.
 - geometry on a 1-2 point curve: `theta[n-1] = theta[n-2]` reads `undefined`, `g_turn` returns NaN, and `0 * NaN = NaN` poisons `xy` — then the resample spreads NaN everywhere and growth stops appending. early-return geometry for `n < 3`.
 - hump-blind metrics: a coarsened single bend, detrended, has zero sign changes and self-correlates at every lag — autocorrelation lambda and correlation shift both report 0 on the state that matters. measure wavelength by inflection spacing (`2 * mean gap`), translation by cross-correlation of detrended profiles with the lag sign checked against a known wave.
 
+## multi-river / two shores
+
+- the step scratch (`wtr`, `geo`) is single-river: after stepping N rivers it holds only the last one. the renderer must recompute geometry per river for the band and refresh `v` per river for the debug view, or river A silently draws river B's numbers.
+- a cutoff must bridge `L`, `R` and `cv.c` together: the load array is indexed by section, so bridging the banks alone leaves `c` riding the looped sections and the next resample pairs each position with the wrong load.
+- per-shore apply keeps `m`'s two terms exactly opposite (`rateL += mig`, `rateR -= mig` with the same value), so migration preserves `w` by construction — a `w` drift under a pure bend is a sign bug in that pair, not in the law.
+
 ## meander lifecycle (constants as calibrated)
 
 - noise seed -> bend band selection at `lambda ~ 6-11w` (mean 8.4w, t~300s at Q=12) -> amplitude saturates at `~1.25w` where `k_eff` peaks -> belt coarsens toward map scale until the cutoff cycle (0.2) recycles it. a run that only looks at the end state sees one map-scale bend, not the selection.
