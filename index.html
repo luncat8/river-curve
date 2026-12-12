@@ -3,9 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<title>river-curve</title>
+<style>
+body {
+	margin: 0;
+	display: flex;
+	min-height: 100vh;
+	background: #14171c;
+	color: #cdd3dc;
+	font: 13px/1.4 system-ui, sans-serif;
+}
+#panel {
+	width: 264px;
+	flex: 0 0 264px;
+	padding: 10px 12px 24px;
+	box-sizing: border-box;
+	overflow-y: auto;
+	max-height: 100vh;
+}
+#canv {
+	flex: 1;
+	min-width: 0;
+	max-height: 100vh;
+	object-fit: contain;
+	image-rendering: pixelated;
+	background: #0b0d10;
+}
+h2 {
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	color: #7d8794;
+	margin: 16px 0 6px;
+}
+.row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 4px 0;
+}
+.row label {
+	flex: 0 0 96px;
+	color: #aeb7c2;
+}
+.row input[type="range"] {
+	flex: 1;
+	min-width: 0;
+}
+.row .val {
+	flex: 0 0 42px;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.row select {
+	flex: 1;
+	min-width: 0;
+}
+button {
+	flex: 1;
+	padding: 4px 0;
+	background: #232a33;
+	color: #cdd3dc;
+	border: 1px solid #38424e;
+	border-radius: 4px;
+	cursor: pointer;
+}
+button:hover {
+	background: #2d3742;
+}
+</style>
 </head>
 <body>
+<div id="panel"></div>
 <canvas id="canv"></canvas>
+<script src="map.js"></script>
+<script src="law.js"></script>
+<script src="curve.js"></script>
+<script src="water.js"></script>
+<script src="river.js"></script>
+<script src="render.js"></script>
+<script src="ui.js"></script>
+<script src="main.js"></script>
 </body>
 </html>
