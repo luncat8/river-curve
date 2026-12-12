@@ -123,7 +123,7 @@ the `spline flow path + contour-derived shores` compromise of the draft is a var
 - nodes exist in exactly one place: the draft's central-line crossing, where a single curve has no second shore to carry the water. everywhere else the rules below hold without one.
 - a shore collapses only when it has no water on one side; in every 2-curve mode that cannot happen, because the two curves bound the same water body.
 - a curve is never deleted: a cutoff closes a loop into an oxbow (`0.2`) or the wet region simply stops being wet there (`0.4`); the array keeps a closed loop that carries no flow.
-- merging two curves is a topology event of the water, not of the array: the curves are joined at the contact point and relaxed by the same law.
+- merging two curves is a topology event of the water, not of the array: the curves are joined at the contact point and relaxed by the same law. `0.5` turns a mid-body contact into a shared pool that mixes the inflow and splits it by ground gradient.
 
 ## the tight-angle selector (draft: `Sin law | Elastic banks | Damp+cut`)
 
@@ -147,7 +147,8 @@ the draft asks for erosion of shores and of the bed to be separate settings. sho
 2. `gui.1` core in the same pass: the settings table and its sliders, the ones every later mode reuses. the rest of `gui.1` (click sources, showings, cursor readout) follows.
 3. `0.2` two shores: the main model, cutoffs and oxbows.
 4. `exp.1` grows alongside: `settle` and `meander` land with `0.1`, the rest with the modes they test.
-5. `0.3` gas, then `0.4` wet region: both are alternative water solvers under the same curves and law.
+5. `0.5` junctions on `0.2`'s network: mid-body curve contacts become mixing pools, flow splits by ground gradient.
+6. `0.3` gas, then `0.4` wet region: both are alternative water solvers under the same curves and law.
 
 each plan names its own acceptance in `exp.1` terms, so "done" is a number, not a look.
 
