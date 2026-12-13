@@ -54,6 +54,7 @@ getObj().data().action()
 	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
 	law.js     — owns hydraulics, section rates, source capacity, turn damping. edit for speed/erosion/deposition formulas and constants.
 	curve.js   — owns one curve's section series: resample (single and L/R pair), Q width scaling, grow, curvature, k-lag, cutoff. edit for arc-length grid, hydraulics, curvature/lag formulas.
+	spine.js   — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity. edit for projections, crossings, and spine buffers.
 	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
 	river.js   — owns rivers, sources, Q, growth, load advection, sourceFeed. edit for source handling, advection, cutoffs, network.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
