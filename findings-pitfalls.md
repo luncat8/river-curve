@@ -62,3 +62,25 @@ Retry halving multiplies the displacement factor in `SHORE.step`; the per-sectio
 2. unit-test Q changes alone: `setQ()` scales width by the Manning reference-width ratio and updates actual speed without changing sediment.
 3. unit-test advection alone: put a blob in a straight pipe, run, check `blob = out`. caught a 2x outflow bug immediately.
 4. only then run the coupled loop. every coupled diagnostic was ambiguous until the halves were proven.
+
+## a splice compared against its own output cannot detect deletion
+
+`SHORE.validate` pairs the candidate and then checks that the paired domain reaches both ends of the *candidate* shore. A splice that bridges a neck shortens both banks first, so the deleted source-end sections are no longer there to be missed: the check compares the shortened shore against the shortened spine and passes. The first neck fixture passed with 143 of 295 bank points unpaired (49%) and a 65-point hole at position 0.
+
+rule: a candidate is judged against the coverage the reach already had. `SHORE.preserves` compares `trial.leftPos[0]`/`rightPos[0]` to the committed `spine.leftPos[0]`/`rightPos[0]`, not to the candidate's own length. Any candidate that moves either end inward is refused.
+
+## a neck's two limbs must be aligned, and a single spine cannot carry the swap
+
+A cutoff removes the loop between two limbs of one bend, so the limbs run either with the current (chute, parallel tangents) or against it (oxbow, anti-parallel). A pinch between unrelated bends meets near right angles; bridging it installs a 90-degree corner in the channel and pairs badly (`crossed`, `inverted`). Measured: a wide evolved reach produced its closest approach at 92 degrees, and a 1.25-turn spiral fixture produced a 0-degree switchback with 90-degree corners. Neither is a cutoff.
+
+Even for a true neck, one spine cannot represent the result: the bank that approaches from the head continues into the opposite bank of the tail, so the reconnect requires a bank-side swap at the throat. Attempting it in one spine inverts the cross-sections (`inv=161` on a U-neck at gap 2w). The correct model is two reaches joined at a node, which is the 0.4.0 graph; the single-reach splice can only express a chute where the banks already match.
+
+## arc-grid fallback permanently doubles ds
+
+`SPINE.output` used to sample at the raw merged count whenever `maxGap > window + 1`. A merge gap is a skipped pair, and the guard treated it as a reason to stop resampling. Result: `ds` jumped 0.5 -> 1.05 mid-run and the spine fell from 799 to 389 points, losing half its resolution permanently (`rawN` stays near the merged count on every later step). The reach then had 66-71% of bank points unpaired and could never form the neck that would have relieved it.
+
+rule: keep the grid tied to arc length, not to how many pairs the merge happened to produce. Interpolating across a merge gap is exactly what the resampler already does; `capacity` is the only legitimate clamp.
+
+## pair() writes into its output spine, including rawW
+
+`SPINE.pair(..., spine, ...)` resets and fills `spine.rawW`, `rawL`, `rawR`, `rawS` as scratch. Staging candidate widths in `trial.rawW` and then pairing into `trial` destroys the staged values. `cutoffCandidate` survives only because it calls `fromCenterline` (which reads `rawW`) before `validate` (which pairs into `trial`). Record any reordering of those two calls in the worklog, or the widths silently become the previous spine's.

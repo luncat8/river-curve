@@ -259,6 +259,15 @@ var SHORE = {
 		}
 	},
 
+	// A splice must keep the coverage the reach already had. Testing the spliced shores
+	// against their own ends cannot catch this: a bridge across the neck shortens both
+	// banks, so the dropped source-end sections look like they never existed.
+	preserves(sh) {
+		const s = sh.spine, t = sh.trial;
+		if (t.leftPos[0] > s.leftPos[0] + SHORE.opts.ds || t.rightPos[0] > s.rightPos[0] + SHORE.opts.ds) return false;
+		return t.leftPos[t.n - 1] >= s.leftPos[s.n - 1] - SHORE.opts.ds && t.rightPos[t.n - 1] >= s.rightPos[s.n - 1] - SHORE.opts.ds;
+	},
+
 	cutoffCandidate(sh, i, j) {
 		const s = sh.spine;
 		if (!s.valid || i < 2 || j <= i || j >= s.n - 1) return false;
@@ -273,7 +282,18 @@ var SHORE = {
 		}
 		if (!SPINE.fromCenterline(sh.tmpLX, sh.tmpLY, sh.trial.rawW, n, sh.nextLX, sh.nextLY, sh.nextRX, sh.nextRY, sh.nmax)) return false;
 		if (!SHORE.resampleCandidate(sh, n, n)) return false;
-		return !!SHORE.validate(sh, sh.nextLN, sh.nextRN);
+		return !!SHORE.validate(sh, sh.nextLN, sh.nextRN) && SHORE.preserves(sh);
+	},
+
+	// A neck joins limbs travelling either with the current (chute) or against it (oxbow),
+	// so their tangents are parallel or anti-parallel. A pinch across unrelated bends meets
+	// near right angles; bridging it would install a 90-degree corner in the channel.
+	neckAngle(s, i, j) {
+		const a = Math.max(0, i - 1), b = Math.min(s.n - 1, i + 1);
+		const c = Math.max(0, j - 1), d = Math.min(s.n - 1, j + 1);
+		const ti = Math.atan2(s.y[b] - s.y[a], s.x[b] - s.x[a]);
+		const tj = Math.atan2(s.y[d] - s.y[c], s.x[d] - s.x[c]);
+		return Math.abs(Math.cos(LAW.wrap(tj - ti)));
 	},
 
 	neckScan(sh) {
@@ -282,9 +302,11 @@ var SHORE = {
 		if (n < 24 || !(s.ds > 0)) return false;
 		const skip = Math.max(4, Math.round(4 * s.w[(n / 2) | 0] / s.ds));
 		for (let i = 2; i < n - skip - 4; i++) {
-			for (let j = i + skip; j < Math.min(n - 3, i + 4 * skip); j++) {
+			for (let j = i + skip; j < Math.min(n - 3, i + 8 * skip); j++) {
 				const gap = Math.hypot(s.x[j] - s.x[i], s.y[j] - s.y[i]);
-				if (gap < SHORE.opts.cutoffK * 0.5 * (s.w[i] + s.w[j]) && gap < out.gap) { out.i = i; out.j = j; out.gap = gap; }
+				if (gap >= SHORE.opts.cutoffK * 0.5 * (s.w[i] + s.w[j]) || gap >= out.gap) continue;
+				if (SHORE.neckAngle(s, i, j) < 0.5) continue;
+				out.i = i; out.j = j; out.gap = gap;
 			}
 		}
 		return out.i >= 0;

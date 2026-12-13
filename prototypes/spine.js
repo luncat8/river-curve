@@ -356,7 +356,9 @@ var SPINE = {
 		const length = spine.rawS[raw - 1];
 		const sampled = ds > 0 && Number.isFinite(ds) && length > 0;
 		const target = sampled ? Math.max(2, Math.round(length / ds) + 1) : Math.max(grid.ln, grid.rn);
-		const n = Math.min(spine.capacity, sampled && raw > 1 && spine.maxGap <= spine.window + 1 ? target : raw, target);
+		// A gap in the merged pairs is interpolated across, not a reason to coarsen the grid:
+		// dropping to the raw count doubles ds and the spine never recovers its resolution.
+		const n = Math.min(spine.capacity, target);
 		if (n < 1 || raw > 1 && !(length > 0)) return 0;
 		// Validate in scratch so a rejected update cannot overwrite the prior spine.
 		let j = 0, outLength = 0;

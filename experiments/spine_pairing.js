@@ -50,9 +50,13 @@ straight(fine, 81);
 
 const [shiftX, shiftY] = line(n, 1, 21, -2);
 const shifted = SPINE.create(n);
-assert.equal(SPINE.pair(lx, ly, n, shiftX, shiftY, n, shifted, 3), n - 2);
+// A shifted outlet shortens the merged pairs, but the grid keeps its arc resolution:
+// sampling at the merged length is what stops ds from creeping on every long run.
+const shiftedN = SPINE.pair(lx, ly, n, shiftX, shiftY, n, shifted, 3);
+assert.equal(shiftedN, n);
 assert.ok(shifted.unmatched > 0);
-for (let i = 0; i < shifted.n; i++) { near(shifted.x[i], 1 + i * 0.5); near(shifted.w[i], 4); }
+assert.ok(shifted.ds > 0.45 && shifted.ds < 0.49, 'ds=' + shifted.ds);
+for (let i = 0; i < shifted.n; i++) { near(shifted.x[i], 1 + i * shifted.L / (shifted.n - 1)); near(shifted.w[i], 4); }
 
 const arcN = 81, arcLeftX = new Float64Array(arcN), arcLeftY = new Float64Array(arcN);
 const arcRightX = new Float64Array(arcN), arcRightY = new Float64Array(arcN);
