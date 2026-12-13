@@ -2,7 +2,7 @@
 // edit for: shore state, hydraulic scaling, geometry retries, neck splices, reach slices
 
 var SHORE = {
-	opts: { ds: 0.5, dt: 0.5, window: 64, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, resist: null, commonSmooth: 1 },
+	opts: { ds: 0.5, dt: 0.5, window: 64, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, neckEndMargin: 8, resist: null, commonSmooth: 1 },
 
 	create(nmax, q = 20) {
 		nmax = Math.max(2, Math.floor(nmax) || 2);
@@ -296,17 +296,21 @@ var SHORE = {
 		return Math.abs(Math.cos(LAW.wrap(tj - ti)));
 	},
 
-	// A neck can meet the inlet: an oxbow throat is where two limbs part at section 0, so the
-	// lower bound is 0, not 2. A detach keeps the upstream half, which would otherwise be empty.
+	// A throat can meet one end, but a pair near both ends pinches the whole reach. For equal
+	// gaps prefer the shorter loop so parallel limbs do not tie at the end of the reach.
 	neckScan(sh) {
 		const s = sh.spine, n = s.n, out = sh.neck;
 		out.i = -1; out.j = -1; out.gap = Infinity;
 		if (n < 24 || !(s.ds > 0)) return false;
 		const skip = Math.max(4, Math.round(4 * s.w[(n / 2) | 0] / s.ds));
+		const endMargin = SHORE.opts.neckEndMargin;
 		for (let i = 0; i < n - skip - 4; i++) {
 			for (let j = i + skip; j < Math.min(n - 3, i + 8 * skip); j++) {
+				if (i < endMargin && j > n - 1 - endMargin) continue;
 				const gap = Math.hypot(s.x[j] - s.x[i], s.y[j] - s.y[i]);
-				if (gap >= SHORE.opts.cutoffK * 0.5 * (s.w[i] + s.w[j]) || gap >= out.gap) continue;
+				if (gap >= SHORE.opts.cutoffK * 0.5 * (s.w[i] + s.w[j])) continue;
+				if (gap > out.gap + 1e-9) continue;
+				if (Math.abs(gap - out.gap) <= 1e-9 && j - i >= out.j - out.i) continue;
 				if (SHORE.neckAngle(s, i, j) < 0.5) continue;
 				out.i = i; out.j = j; out.gap = gap;
 			}

@@ -24,6 +24,15 @@ dragging the slider is instant and the heightmap is untouched. A Q change rescal
 the Manning reference-width ratio; it does not snap the channel back to a target width between
 Q changes.
 
+## deferred lake-hold comparison
+
+Add GUI settings to compare lake sediment retention visually without resetting the scenario:
+settled-only retention at 5% and 20% per routed step, retention of 5% of total inlet load,
+and per-lake settled-only fractions (default 5%). Show retained load and release per lake,
+with a common oxbow and a chain of lakes; compare sediment plumes and conservation. The current
+settled-only rule retains all stored load when flow or conducting outlets are absent. A total-inlet
+mode must define and account for storage of incoming sediment rather than silently discarding it.
+
 ## sources
 
 Click on the map spawns a source at that cell with the current `Q`; click on an existing source

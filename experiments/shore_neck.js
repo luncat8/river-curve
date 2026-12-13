@@ -49,6 +49,21 @@ const cross = { n: 5, x: [0, 1, 2, 2, 2], y: [0, 0, 0, 1, 2] };
 const crossAngle = SHORE.neckAngle(cross, 1, 3);
 assert.ok(crossAngle < 0.5, 'a right-angle pinch must not pass the neck test angle=' + crossAngle);
 
+const sample = { spine: { n: 30, ds: 1, x: new Float64Array(30), y: new Float64Array(30), w: new Float64Array(30).fill(0.01) }, neck: {} };
+for (let k = 0; k < 30; k++) sample.spine.x[k] = 100 * k;
+sample.spine.x[1] = 1;
+sample.spine.x[25] = -1; sample.spine.x[26] = 0; sample.spine.x[27] = 1;
+sample.spine.y[25] = sample.spine.y[26] = sample.spine.y[27] = 0.5;
+sample.spine.w[0] = sample.spine.w[26] = 1;
+assert.equal(SHORE.neckScan(sample), false, 'both free ends are not a throat');
+for (let k = 25; k <= 27; k++) { sample.spine.x[k] = 100 * k; sample.spine.y[k] = 0; }
+sample.spine.w[26] = 0.01;
+sample.spine.x[19] = -1; sample.spine.x[20] = 0; sample.spine.x[21] = 1;
+sample.spine.y[19] = sample.spine.y[20] = sample.spine.y[21] = 0.5;
+sample.spine.w[20] = 1;
+assert.equal(SHORE.neckScan(sample), true);
+assert.equal(sample.neck.i, 0); assert.equal(sample.neck.j, 20);
+
 // --- a splice that bridges the loop must be refused: it cannot keep both banks
 assert.equal(SHORE.cutoffCandidate(sh, i, j), false, 'bridging an oxbow must not be accepted');
 assert.equal(sh.spine.n, u.n, 'a refused candidate must leave the spine intact');

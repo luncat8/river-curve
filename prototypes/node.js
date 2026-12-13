@@ -5,7 +5,8 @@ var NODE = {
 	// Scans for a throat every N steps per reach. Separate from RIVER.cutoffEvery, which still owns
 	// the single-spine splice: a graph reach is cut by detaching a ring, never by splicing one spine.
 	cutoffEvery: 20,
-	loopSpanMax: 0.75,
+	// The retained fraction makes a dead ring's sediment drain over multiple routed steps.
+	holdFraction: 0.05,
 
 	create() {
 		return { nodes: [], edges: [], order: new Int32Array(0), ready: false };
@@ -91,26 +92,27 @@ var NODE = {
 		return graph.ready;
 	},
 
-	// useSent feeds each node from upstream export. edge.load is the inlet assigned this pass.
-	// A node's settled load joins this pass's inlet, so detached sediment drains downstream in one
-	// move instead of piling up at the lake.
+	// Ring export is already parked in settled; routing its self-edge again would duplicate it.
 	walk(graph, useSent) {
 		if (!graph.ready) throw new Error('compile an acyclic graph before routing');
 		for (let i = 0; i < graph.order.length; i++) {
 			const node = graph.nodes[graph.order[i]];
-			let q = node.sourceQ, load = node.sourceLoad + node.settled, total = 0;
+			let q = node.sourceQ, load = node.sourceLoad, total = 0;
 			for (let k = 0; k < node.incoming.length; k++) {
 				const edge = node.incoming[k];
+				if (edge.from === node) continue;
 				q += edge.q;
 				load += useSent ? edge.sent : edge.load;
 			}
 			for (let k = 0; k < node.outgoing.length; k++) total += NODE.conductance(node.outgoing[k]);
+			const routed = total > 0 && q > 0;
+			const released = routed ? node.settled * (1 - NODE.holdFraction) : 0;
+			load += released;
 			node.q = q; node.load = load;
 			// No conducting outlet retains the input instead of losing it or dividing by zero.
 			node.retainedQ = total > 0 ? 0 : q;
-			node.retainedLoad = total > 0 && q > 0 ? 0 : load;
-			const routed = total > 0 && q > 0;
-			if (routed) { node.settledTotal += node.settled; node.settled = 0; }
+			node.retainedLoad = routed ? 0 : load;
+			if (routed) { node.settledTotal += released; node.settled -= released; }
 			for (let k = 0; k < node.outgoing.length; k++) {
 				const edge = node.outgoing[k];
 				const fraction = total > 0 ? NODE.conductance(edge) / total : 0;
@@ -189,9 +191,8 @@ var NODE = {
 	cut(graph, edge, i, j, bridge) {
 		if (!graph.edges.includes(edge) || !edge.reach) return null;
 		const src = edge.reach, s = src.shore.spine, n = s.n;
-		// The scan also reports the reach's own free ends as a closest pair when a bend's head sits
-		// near its inlet. Cutting there would turn the whole reach into one dead ring.
-		if (!s.valid || !(i >= 0) || !(j > i) || j >= n || j - i > NODE.loopSpanMax * (n - 1)) return null;
+		if (!s.valid || !(i >= 0) || !(j > i) || j >= n) return null;
+		if (i < SHORE.opts.neckEndMargin && j > n - 1 - SHORE.opts.neckEndMargin) return null;
 		const up = RIVER.create(src.shore.nmax, src.shore.q);
 		const loop = RIVER.create(src.shore.nmax, src.shore.q);
 		const down = RIVER.create(src.shore.nmax, src.shore.q);

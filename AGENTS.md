@@ -138,7 +138,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 
 ## current workstream
 
-0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; `NODE.split` is transactional and conserves sediment. `NODE.cutoffs` scans bound reaches every `NODE.cutoffEvery` steps and detaches a neck into a `Q = 0` ring at a lake node (`NODE.cut`), whose load settles and then leaves with the node's next routed inlet; `RIVER.cutoffEvery` stays 0 because that splice is single-spine only. Next: make a lake hold load instead of passing every settled amount on in one step, so a chain of declines exists, and give the scan pair a separation rule that prefers a real throat over a free-end pinch.
+0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; `NODE.split` is transactional. `NODE.detachAll` scans every `NODE.cutoffEvery` steps and detaches a neck into a `Q = 0` ring. Ring load settles at the lake and 5% remains on each routed step; incoming self-edge export is not counted twice. The scan rejects both-ends pinches and breaks equal-gap ties by shorter span. `RIVER.cutoffEvery` stays 0 because that splice is single-spine only. Next: add global graph ledger checks across several lakes and implement inter-reach intersection detection.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

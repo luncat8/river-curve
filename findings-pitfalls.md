@@ -103,7 +103,7 @@ rule: when a transaction refuses, check each of its three outputs independently 
 
 `compile` counted a self-edge once as incoming and once as outgoing. Kahn then decremented the ring's node for the same edge that had raised its indegree, and the node never reached zero: every graph with a ring was uncompilable. Skip `edge.to === edge.from`.
 
-A ring at `Q = 0` holds load it can never export. Booking that load as the ring's `sumSent` closes the ring's ledger but loses it from every later pass. Parking it at the node as `settled`, which the next routed pass folds into the node's inlet, keeps it in the graph and drains it in one step. The cost is that a lake is a pass-through, not a settling basin: a chain of declines needs a hold fraction the plan does not have yet.
+A ring at `Q = 0` holds load it can never export. Booking it as the ring's `sumSent` closes the ring's ledger; park that export at the node as `settled` and release it gradually. Do not also include the self-edge's `sent` in the next node inlet: that duplicates the entire settled amount even though every individual reach ledger still closes. On the oxbow fixture this duplicated 155.70 units; the node-to-reach transfer must equal the upstream export plus the released fraction.
 
 ## `pull` reads the reach, so it cannot run before the edges that read it
 
