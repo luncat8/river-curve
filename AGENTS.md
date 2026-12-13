@@ -57,7 +57,8 @@ getObj().data().action()
 	spine.js   — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity. edit for projections, crossings, Q scaling, and centerline conversion.
 	shore.js   — owns two shore curves, resampling, section displacements, and neck diagnostics. edit for geometry retries and shore state.
 	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
-	river.js   — owns rivers, sources, Q, growth, load advection, sourceFeed. edit for source handling, advection, cutoffs, network.
+	river.js   — owns a shore reach, source feed, load advection, ledger, and cutoff retirement.
+	node.js    — owns directed graph topology and conservative node flow and load routing.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
 	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
 	main.js    — owns boot and wiring only. edit for load order, boot, wiring.

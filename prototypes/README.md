@@ -9,6 +9,7 @@ curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoff
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
 shore.js   owns two shore curves, resampling, section displacements, and cutoff candidates.
 river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement.
+node.js    owns directed graph ordering and node flow and load distribution.
 water.js   owns engine step dispatch and centerline-to-shore state conversion.
 ```
 
@@ -22,6 +23,7 @@ node experiments/spine_pairing.js        # correspondence, crossings, and spine 
 node experiments/shore_geometry.js       # shore motion, Q scaling, and conversion
 node experiments/shore_long_run.js        # 10k clear and low-discharge geometry stability
 node experiments/river_ledger.js          # shore-reach feed, advection, ledger, retirement
+node experiments/node_graph.js            # graph ordering and conservative routing
 node experiments/shore_cutoff.js          # cutoff transaction and ledger
 node experiments/shore_neck.js            # open-reach neck splice and ledger
 node experiments/engine_compare.js        # step-5000 engine switch, width and ledger continuity
@@ -76,3 +78,12 @@ to `RIVER.step` when handed a reach instead of a bare shore state.
 
 The straight scenario is a control: zero curvature means zero bank erosion. A seeded curve is
 used for the clear-water widening check.
+
+## node routing prototype
+
+`NODE.create`, `addNode`, and `addReach` build a directed graph; `compile` rejects cycles
+and computes flow order. `route` distributes source flow and load by reach conductance and
+records inputs with no conducting outlet as `retainedQ` and `retainedLoad`. These are rates
+for the current routing pass, not accumulated lake storage. A node with no water retains its
+load. Graph routing is not yet coupled to `RIVER.step`: reach transport, geometric
+intersections, and cutoff detachment remain separate work. Automatic cutoff scans stay off.
