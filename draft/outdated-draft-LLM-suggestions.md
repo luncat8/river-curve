@@ -1,5 +1,10 @@
 
+
 # review & refined architecture
+
+> **status: superseded in part.** the prototype (`prototypes/`, `experiments/law_probe.js`)
+> measured the claims below. what held up, what did not, and what replaced it is recorded at the
+> end under "measured corrections". plans `0.1.0` .. `0.4.0` are the current design.
 
 ## verdict — is this good for a game?
 
@@ -60,3 +65,53 @@ standalone plans in root:
 - any bend exceeding `~150°` resolves via damping or neck cutoff — never grows unbounded or freezes as a jagged kink.
 - intersections (confluences, crossings, cutoffs) satisfy `ΣQ_out = ΣQ_in + Q_src` and `ΣLoad_out = ΣLoad_in + Load_src` at every node.
 - reproducible headless scenario suite runs identically on Engine A and Engine B.
+
+---
+
+# measured corrections
+
+the prototype ran the law end to end. these are the places the review above was wrong or incomplete.
+
+**1. a curvature lag filter is not sufficient, and a centered window is not optional.**
+`migration ∝ v · κ` with stencil curvature is anti-diffusion at every resolved wavelength; the
+discrete Laplacian eigenvalue is `(2cos(q·ds) − 2)/ds²`, so a positive coefficient amplifies all
+modes with no preferred scale. a causal lag alone leaves that intact. the measured fix is a
+**centered box average over `winW` widths** on top of the lag, plus one explicit diffusion sweep,
+plus constant-`ds` resampling. with all three the law is stable but it does **not** select a preferred wavelength: measured
+growth is monotone in wavelength with a damping threshold at `λ/w ≈ 1.5` and no upper cutoff.
+also: a fixed-`n` grid lets `ds` creep 1.12 → 1.65 as meanders lengthen, and every rate expressed
+per step creeps with it. judge the model by bounded sinuosity, not by a wavelength peak.
+
+**2. the turn-damping floor is the bug, not the safety net.**
+`g = max(0.2, 1/(1+u²))` keeps every hard bend migrating at 20% forever. measured over 15k steps:
+sinuosity **268**, 27 cutoffs, grid saturated. dropping the floor so the gain reaches zero
+(`(1−u)²`) gives sinuosity **20**, **zero** cutoffs, drift `1.3e-9`. elastic is the default;
+damp+cut is a comparison mode, not the safe one.
+
+**3. `'graded'` must be the default feed, and clear water must be documented as widening.**
+with clear feed the channel never settles: `w` 10 → 15.2, `wStd` 5.8, speed 0.66, still drifting
+at 30k steps. graded feed pins `w = 10.01`, `wStd = 0.02`, speed 0.998, drift `1.6e-4`. the review
+called clear water "optional"; it is a mode with a known consequence, not an equal default.
+
+**4. the mass ledger is the hardest part and the review understates it.**
+four unit errors produced phantom mass: erosion summed in volume while `m` was a density; income
+summed `flux·ds` while the receiver took `flux`; resample's `0/0` renormalization injected mass;
+and `sumEro += sumE` / `sumDep += sumD` were dropped in a rewrite. rule: one unit (density sum)
+for resample, advection and ledger; renormalize after interpolating, not before; cutoffs need a
+`sumRetired` term. straight channel reaches drift `2e-17`; with graded feed and cutoffs `6e-5`.
+
+**5. `d0 = 0.10` in the review is wrong for a 10-cell reference channel.** the rating curve is
+`dRef · (Q/qRef)^0.3` with `dRef` solved from `wEq(qRef) = wRef`. solving gives `dRef ≈ 0.598` at
+`wRef = 10, n = 0.03, S = 0.02`, which keeps `Q`–width scaling exact from `Q = 4` (`w = 4.48`) to
+`Q = 120` (`w = 24.60`) with no per-scenario tuning.
+
+**6. centreline first was the right call, and the reason is the law, not the geometry.**
+the whole first milestone is 500 lines because the geometry is a debug vehicle: the width balance,
+the bend wavelength selection and the ledger are all provable on one line. two shores inherits the
+law unchanged (`0.2.0`). the review's "both engines from day one" would have doubled the code
+before any of those three numbers existed.
+
+**7. keep the roadmap, reorder the milestones.**
+`0.1.0` is now the law and the centerline engine (not scaffolding). the heightmap moves to
+`0.3.0` because `resist(x, y)` is already the seam in the law and needs no new physics. the lake
+node graph stays last, where it belongs.
