@@ -259,22 +259,20 @@ var SHORE = {
 		}
 	},
 
-	spliceLine(x, y, n, a, b, outX, outY) {
-		if (!(a >= 0 && b > a && b <= n - 1) || Math.floor(a) + 3 + n - 1 - Math.floor(b) > outX.length) return 0;
-		let count = 0;
-		for (let k = 0; k <= Math.floor(a); k++) { outX[count] = x[k]; outY[count++] = y[k]; }
-		if (a % 1) { outX[count] = SPINE.at(x, n, a); outY[count++] = SPINE.at(y, n, a); }
-		outX[count] = SPINE.at(x, n, b); outY[count++] = SPINE.at(y, n, b);
-		for (let k = Math.floor(b) + 1; k < n; k++) { outX[count] = x[k]; outY[count++] = y[k]; }
-		return count;
-	},
-
 	cutoffCandidate(sh, i, j) {
 		const s = sh.spine;
 		if (!s.valid || i < 2 || j <= i || j >= s.n - 1) return false;
-		const nl = SHORE.spliceLine(sh.lx, sh.ly, sh.ln, s.leftPos[i], s.leftPos[j], sh.nextLX, sh.nextLY);
-		const nr = SHORE.spliceLine(sh.rx, sh.ry, sh.rn, s.rightPos[i], s.rightPos[j], sh.nextRX, sh.nextRY);
-		if (nl < 2 || nr < 2 || !SHORE.resampleCandidate(sh, nl, nr)) return false;
+		const n = i + 1 + s.n - j;
+		if (n > sh.nmax) return false;
+		let k = 0;
+		for (let a = 0; a <= i; a++) {
+			sh.tmpLX[k] = s.x[a]; sh.tmpLY[k] = s.y[a]; sh.trial.rawW[k++] = s.w[a];
+		}
+		for (let a = j; a < s.n; a++) {
+			sh.tmpLX[k] = s.x[a]; sh.tmpLY[k] = s.y[a]; sh.trial.rawW[k++] = s.w[a];
+		}
+		if (!SPINE.fromCenterline(sh.tmpLX, sh.tmpLY, sh.trial.rawW, n, sh.nextLX, sh.nextLY, sh.nextRX, sh.nextRY, sh.nmax)) return false;
+		if (!SHORE.resampleCandidate(sh, n, n)) return false;
 		return !!SHORE.validate(sh, sh.nextLN, sh.nextRN);
 	},
 

@@ -23,6 +23,7 @@ node experiments/shore_geometry.js       # shore motion, Q scaling, and conversi
 node experiments/shore_long_run.js        # 10k clear and low-discharge geometry stability
 node experiments/river_ledger.js          # shore-reach feed, advection, ledger, retirement
 node experiments/shore_cutoff.js          # cutoff transaction and ledger
+node experiments/shore_neck.js            # open-reach neck splice and ledger
 node experiments/engine_compare.js        # step-5000 engine switch, width and ledger continuity
 ```
 
@@ -53,9 +54,10 @@ passes that load to `SHORE.step` (so deposition is load-capped), applies the com
 `eroAmt`/`depAmt` on the old spine, advects there with the same source-ghost and sub-cycled flux
 form as `curve.js`, then remaps the sediment by arc length onto the committed spine and
 renormalizes the `i>=2` sum. A rejected shore step changes no sediment and no ledger term.
-`RIVER.cutoff` prepares and validates a shore splice before retiring the interior load and
-remapping the remainder. Automatic scans are disabled by default (`RIVER.cutoffEvery = 0`);
-the splice still needs validation against a realistic, evolving neck before enabling them.
+`RIVER.cutoff` removes the candidate loop from the paired spine, rebuilds both shores around
+the shortened centerline, validates that geometry, then retires interior load and remaps the
+remainder. `shore_neck.js` verifies an open spiral reach with approaching banks. Automatic scans
+remain disabled (`RIVER.cutoffEvery = 0`) until evolving reaches produce and survive necks.
 `WATER.toRiver` converts a centerline reach whole — shores via `WATER.toShores`, sediment adopted
 by remap, `sumIn`/`sumOut`/`sumRetired` carried over — and `WATER.step('shores', reach)` dispatches
 to `RIVER.step` when handed a reach instead of a bare shore state.
