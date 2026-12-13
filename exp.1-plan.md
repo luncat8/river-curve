@@ -17,22 +17,25 @@ No scenario contains a callback and no scenario reads another's state.
 One line per checkpoint, `key=value`, fixed keys, fixed units, nothing a human has to parse:
 
 ```
-scenario=mild step=24000 t=12000 n=6929 amp=106.73 sin=14.41 w=10.01 wStd=0.02 v=0.998 lamW=30.1 cuts=21 drift=1.6e-4
-scenario=mild done=1 steps=30000 ms=24748 cuts=38 oxbows=38
+scenario=clear step=6000 t=3000 n=483 amp=1.85 sin=1.00 w=13.54 wStd=2.67 v=0.764 speed=0.764 lamW=11.9 cuts=0 residual=-2.1e-12 drift=2.1e-15
+scenario=clear done=1 steps=30000 ms=2058 cuts=0 oxbows=0
 ```
 
-Keys never change meaning between scenarios. A key that does not apply prints `na`, never `0`.
+`v` is speed relative to the current Q's equilibrium; `speed` is actual speed relative to the
+reference discharge and width. Keys never change meaning between scenarios. A key that does not
+apply prints `na`, never `0`.
 
 ## scenarios
 
 | name | purpose |
 |---|---|
 | `straight` | nothing must happen: `amp = 0`, `wStd = 0`, drift `1e-16` |
-| `mild` | seeded bends grow, translate, cut off |
-| `strong` | gross over-turn: damping holds, width stays |
-| `lowq` | `Q = 4`: narrow channel, same constants |
-| `flood` | `Q = 120`: wide channel, same constants |
-| `clear` | no feed: channel widens, documented and expected |
+| `mild` | seeded bends grow and translate under the elastic bend rule |
+| `strong` | larger initial bends exercise elastic resistance without a width bound |
+| `lowq` | `Q = 4`: hydraulic width and actual-speed response |
+| `flood` | `Q = 120`: hydraulic width and actual-speed response |
+| `clear` | no feed: curved channel widens with a decaying positive erosion rate |
+| `qdrop` | change `Q = 20` to `Q = 4`: width follows the Manning reference-width ratio |
 | `hills` | resistant row: bends deflect, never enter |
 | `confluence` | T junction: flow split and ledger |
 | `switch` | engine conversion at step 5000 |
@@ -43,22 +46,24 @@ Keys never change meaning between scenarios. A key that does not apply prints `n
 sentence with numbers goes to findings; the raw logs stay. Use it for engine A against engine B,
 and for a law constant change against its baseline.
 
-## what a decision looks like
+## decisions to keep measured
 
-A tuning change ships only with a before/after pair of logs and one number that moved. The
-prototype already produced three such decisions:
+Every law change ships with before/after logs and a number that moved. The width regression
+checks the current rules directly:
 
-| decision | evidence |
+| behavior | check |
 |---|---|
-| centered window, not lag alone | short-wave growth 4.3 -> 0.39 with window on |
-| elastic damping, not a gain floor | sinuosity 268 -> 20, cutoffs 27 -> 0 |
-| graded feed, not clear water | `wStd` 5.8 -> 0.02, speed 0.66 -> 1.00 |
+| clear curved reach | width grows at every checkpoint while the positive erosion rate falls |
+| no artificial stop | at very large finite width, erosion remains positive and is lower than at reference width |
+| lower discharge | `Q = 20 -> 4` scales width by `wEq(4) / wEq(20)` and lowers actual speed |
+| conservation | clear-water ledger drift stays below `1e-9` |
 
-Anything that cannot be shown this way is a preference, and preferences are cheap to reverse.
+Old width-equilibrium measurements are historical and are not acceptance bands for this law.
 
 ## validation
 
 - the suite runs green on a fresh checkout with no setup.
+- `node experiments/width_behavior.js` checks unbounded clear growth, a decaying rate, positive erosion at large finite width, Q scaling, and ledger closure.
 - every scenario finishes inside 60 s.
 - `compare.js` on a log against itself reports zero deltas at every key.
 

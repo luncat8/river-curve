@@ -14,25 +14,26 @@ three things are needed together, not one:
 2. **an explicit stabilizer** — one diffusion sweep, `k <= 0.25` for stability, and `k >= migK * w^2 / ds^2` to beat the anti-diffusion. the window is narrow; check both ends.
 3. **constant `ds` resampling** — a grid that follows `L` lets `ds` creep; every rate then creeps with it. meanders must not inflate the step.
 
-with all three the law is stable: measured growth is monotone in wavelength and **modes below
-`lambda/w ~ 1.5` are damped** (0.46 at `lambda/w = 1.0`, 21.7 at `lambda/w = 24`). there is no
-upper cutoff. a true preferred wavelength needs the migration term to fall off for gentle bends
-too, which `attack()` does in `kw` but reach-scale geometry dominates at long wavelength.
-consequence: judge the behaviour by bounded sinuosity, not by "the growth peak is at N widths" —
-that claim is easy to make and false. the outdated draft called the lag filter "mandatory"; the
-lag alone is not enough, the centered window is the stabilizer.
+with all three, the previous section law measured monotone growth in wavelength and **modes
+below `lambda/w ~ 1.5` were damped** (0.46 at `lambda/w = 1.0`, 21.7 at `lambda/w = 24`). Those
+numbers are historical, not acceptance bands for the current speed-scaled law. The current
+migration response is linear in curvature magnitude and actual speed; it has no curvature
+saturation and does not impose a preferred wavelength or width. Rerun the mode sweep before
+changing the filter constants. The lag shifts the signal; the centered window is the stabilizer.
 
 ## turn damping must reach zero, not a floor
 
-`gain = max(floor, 1/(1+(theta/thetaMax)^2))` keeps a hard bend migrating at `floor` forever. sinuosity then grows without bound because nothing stops the bend from winding. measured: sinuosity 268 after 15k steps, 27 cutoffs, grid saturated.
+`gain = max(floor, 1/(1+(theta/thetaMax)^2))` keeps a hard bend migrating at `floor` forever. sinuosity then grows without bound because nothing stops the bend from winding. The old-law measurement was sinuosity 268 after 15k steps, 27 cutoffs, grid saturated.
 
 vanishing gain (`(1-u)^2`, elastic mode) bounds it: sinuosity 20, **zero** cutoffs, drift 1.3e-9. the bend stalls and the reach relaxes around it. recommended default.
 
-## width balance is exact when supply is matched to capacity
+## width has no equilibrium target; speed controls erosion
 
-a channel whose speed exceeds equilibrium erodes both banks, which widens it, which slows it. that is negative feedback and it works. but deposition is capped by locally suspended sediment, so **clear water widens forever** — measured: `w` 10 -> 15.2, `wStd` 5.8, speed 0.66, never settling.
+the first width law had a `wEq` feedback band and curvature saturation. it pulled channels toward a target width and made the clear-water result depend on an extra controller. those rules are not part of the current design.
 
-`'graded'` source feed (inject what the flow can carry near equilibrium) fixes it exactly: `w = 10.01`, `wStd = 0.02`, `v = 0.998` over 30k steps, drift 1.6e-4. this was the expected result, confirmed by measurement, not by argument.
+current section rates are `E = migK * (v/vRef) * abs(kappa*wRef)` and `D = min(supply * migK * abs(kappa*wRef) / (v/vRef), m/(d*dt))`. Clear source (`supply = 0`) has no depositional budget: all eroded load is carried to the sink. At constant Q, width can only grow from bank erosion; because `v = Q/(w*d)`, the positive erosion rate falls continuously as width expands. There is no `wMin`, `wMax`, width-relaxation term, dead band, or curvature saturation. The elastic turn gain remains an independent bend-resistance rule.
+
+measured with a seeded clear-water reach and cutoff disabled: `w` 10 -> 15.338 over 10k steps, the mean growth rate fell from `1.255e-3` to `8.511e-4` cells per simulated time, and density-sum ledger drift was `2.4e-15`. At finite width `1e6`, the law still returns positive erosion (`2.0e-7` at the probe curvature). A Q change `20 -> 4` scales width by `0.447214` through the Manning reference width.
 
 ## mass ledger: density vs volume nearly cost a day
 
@@ -41,15 +42,17 @@ four distinct leaks, all from mixing units:
 - `sumIn += flux[1] * ds` while the receiving segment got `flux[1]` as density.
 - resample interpolates a density onto a new grid; the integral is not preserved, so renormalize to the measured total **after** interpolating, and guard `newTotal > 1e-12` (a `0/0` there silently injects mass every step).
 - `ch.sumEro += sumE` / `ch.sumDep += sumD` were **dropped entirely** in a rewrite. mass appeared from nowhere for hours of debugging. `grep` the ledger keys after any rewrite of the step loop.
+- the source ghost cell (segment 1) is refilled on each advection substep. Do not erode it: that load is overwritten before it can enter the reach, leaking mass at the inlet.
 
 rule: pick one unit for the ledger (density sum), use it in resample, ledger, and advection. cutoffs retire sediment: `sumRetired` must be a ledger term or every cutoff looks like a leak.
 
 ## measure the ledger as an absolute residual, not a ratio
 
-`drift = residual / income` divides by zero when there is no erosion and no feed, and prints `4e11` for a channel that is perfectly conservative. print `residual` in volume units and the ratio separately, and treat income below a threshold as "ratio undefined".
+`drift = residual / income` divides by zero when there is no erosion and no feed, and prints `4e11` for a channel that is perfectly conservative. print the absolute residual in the ledger's density-sum units and the ratio separately, and treat income below a threshold as "ratio undefined".
 
 ## verification order that would have been faster
 
-1. unit-test the section law alone with hand values (`w < wEq` widens, `w > wEq` narrows, bend shifts without widening).
-2. unit-test advection alone: put a blob in a straight pipe, run, check `blob = out`. caught a 2x outflow bug immediately.
-3. only then run the coupled loop. every coupled diagnostic was ambiguous until the two halves were proven.
+1. unit-test the section law alone: erosion scales with actual speed and curvature; clear supply has no deposition; supplied deposition is inverse-speed and load-capped.
+2. unit-test Q changes alone: `setQ()` scales width by the Manning reference-width ratio and updates actual speed without changing sediment.
+3. unit-test advection alone: put a blob in a straight pipe, run, check `blob = out`. caught a 2x outflow bug immediately.
+4. only then run the coupled loop. every coupled diagnostic was ambiguous until the halves were proven.

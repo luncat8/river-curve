@@ -1,6 +1,6 @@
 # my idea (keep changes minimal, and short)
 
-Goal: game river simulation, self-balancing, smooth behavior
+Goal: game river simulation, self-regulating, smooth behavior
 
 River = two bank curves: left and right (no segments, no central curve). Optional mode (version E1): centerline + per-segment width (is segments good?).
 River bed height is assumed equal between banks.
@@ -10,22 +10,23 @@ River start from source in center of top half of map with Water amount Q
 the river eats the heightmap sideways, along the normal of the outer curve: bigger
 curvature (water wrapping toward the shore) → faster erosion.
 
-- erosion ~ curvature  (outer bank) × water speed.
-- deposition ~ 1/water speed: big curvature (shore bulging toward water = inner bank)
-  deposits heightmap material and shrinks river width → natural balance: shrink →
-  faster water → less deposition, so the river should settle at a stable width.
-- water speed ~ heightmap difference along river flow direction
-- water speed ~ 1/river width (distance between curves)
+- erosion ~ bank curvature × actual water speed. Keep elastic bend resistance as a separate
+  rule; do not add a width cap or curvature saturation to slow erosion.
+- deposition potential ~ 1 / water speed, but actual deposition cannot exceed incoming
+  suspended sediment. A clear-water source has no depositional budget; eroded load is carried
+  to the sink, so constant-Q clear water cannot narrow the channel.
+- water speed responds to the head difference along the flow; with depth and head slope fixed,
+  `v = Q / (w * d)`, so speed falls as width grows.
+- at constant Q, a curved clear-water channel widens through erosion without an upper bound.
+  Since erosion ~ speed, the widening rate tends toward zero but is never cut off by width.
+- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in
+  the Manning reference width; the eroded widening history remains as a relative excess.
 
-shores cant cross each other by design because it is just surround of water. except central_line mode.
+shores cannot cross by construction; zero separation is contact, not a positive width floor.
 
 no disappearing of water or removing curves
 
 curve point count: resample by arc length;
-
-With constant discharge and no incoming sediment, the channel must not narrow - because need sediments to build shore from deposition. it may widen through erosion, with erosion slowing as speed falls.
-if current decrease - width decrease because main variables are width~speed~water amount but speed depends on dH, so width ~ amount
-and erosion ~ speed.
 
 ## water solver modes
 

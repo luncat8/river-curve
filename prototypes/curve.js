@@ -1,10 +1,9 @@
-// owns: one centerline channel — arc-length resample, lagged curvature, section drive, cutoff, mass ledger
-// edit for: step order, lag and window lengths, cutoff rule, source feed
+// owns: one centerline channel — Q width scaling, resample, lagged curvature, section drive, cutoff, ledger
+// edit for: Q width scaling, step order, lag and window lengths, cutoff rule, source feed
 //
-// consumes LAW.section() per cross-section. mass ledger, all cells^3:
-//   eroded + fed_in = deposited + exported + suspended_now   (drift is the residual / income)
-// m[i] is suspended DENSITY, cells^2 (volume per unit length), so resampling by interpolation
-// is conservative: total suspended = sum(m) * ds.
+// consumes LAW.section() per cross-section. the ledger uses one density-sum unit throughout:
+//   eroded + fed_in = deposited + exported + suspended_now + retired
+// m[i] and each section's contribution are cells^2; resampling preserves sum(m).
 
 var CURVE = {
 	opts: {
@@ -12,7 +11,7 @@ var CURVE = {
 		lagW: 2.0,          // lag length of the bend measurement, in widths
 		winW: 4.0,          // half-width of the box average, in widths
 		cutoffK: 1.1,       // neck pinches when gap < cutoffK * width
-		cutoffEvery: 10,
+		cutoffEvery: 10,    // zero disables the topology scan for isolated law tests
 		resist: null        // (x, y) -> 0..1 erodibility multiplier from the heightmap
 	},
 
@@ -28,7 +27,7 @@ var CURVE = {
 			flux: new Float64Array(nmax),
 			oxbows: [],
 			sumEro: 0, sumDep: 0, sumOut: 0, sumIn: 0, sumRetired: 0, L0: 0, dsGrid: 0,
-			stat: { t: 0, steps: 0, amp: 0, wMean: 0, wStd: 0, vMean: 0, kMax: 0, lam: 0, cuts: 0, drift: 0, sin: 1 }
+			stat: { t: 0, steps: 0, amp: 0, wMean: 0, wStd: 0, vMean: 0, speedMean: 0, kMax: 0, lam: 0, cuts: 0, drift: 0, sin: 1 }
 		};
 	},
 
@@ -54,8 +53,18 @@ var CURVE = {
 		return ch;
 	},
 
+	// Hydraulic geometry rescales the wet width when discharge changes; erosion remains
+	// cumulative between changes, so reducing Q does not reset a channel's widening history.
+	setQ(ch, q) {
+		if (q === ch.q) return;
+		const slope = LAW.p.slope;
+		const scale = LAW.wEq(q, slope) / LAW.wEq(ch.q, slope);
+		for (let i = 0; i < ch.n; i++) ch.w[i] *= scale;
+		ch.q = q;
+		CURVE.measure(ch);
+	},
+
 	step(ch) {
-		const p = LAW.p;
 		const o = CURVE.opts;
 		const n = ch.n;
 		if (n < 8) return;
@@ -64,7 +73,7 @@ var CURVE = {
 		const resist = o.resist;
 		const ds = ch.L / (n - 1);
 		const d = LAW.depth(ch.q);
-		const wEq = LAW.wEq(ch.q, p.slope);
+		const wEq = LAW.wEq(ch.q, LAW.p.slope);
 		const lagC = 1 - Math.exp(-ds / (o.lagW * wEq));
 		const kWin = Math.max(1, Math.round(o.winW * wEq / ds));
 
@@ -85,37 +94,36 @@ var CURVE = {
 		CURVE.boxAvg(kTmp, kLag, n, kWin);
 
 		let sumE = 0, sumD = 0;
-		for (let i = 1; i < n - 1; i++) {
+		for (let i = 2; i < n - 1; i++) {
 			const wi = w[i];
-			const sN = wEq / wi;
+			const speedNorm = LAW.speedNorm(ch.q, wi);
 			const j0 = i - kWin < 1 ? 1 : i - kWin;
 			const j1 = i + kWin > n - 2 ? n - 2 : i + kWin;
 			const turn = Math.abs(LAW.wrap(hd[j1] - hd[j0])) * 180 / Math.PI;
 			const gain = LAW.turnGain(turn);
-			const avail = m[i] / d;
-			const kw = kLag[i] * wi;
+			const availRate = m[i] / (d * o.dt);
+			const kappa = kLag[i];
 			const hx = -Math.sin(hd[i]), hy = Math.cos(hd[i]);
-			const outerLeft = kw < 0;
+			const outerLeft = kappa < 0;
 			let rOut = 1, rIn = 1;
 			if (resist) {
 				const t = outerLeft ? 1 : -1;
 				rOut = resist(x[i] + hx * t * 0.5 * wi, y[i] + hy * t * 0.5 * wi);
 				rIn = resist(x[i] - hx * t * 0.5 * wi, y[i] - hy * t * 0.5 * wi);
 			}
-			const r = LAW.section(sN, kw, avail);
+			const r = LAW.section(speedNorm, kappa, availRate);
 			const eOut = r.eOut * gain * o.dt * rOut;
-			const eIn = r.eIn * gain * o.dt * rIn;
+			const eIn = r.eIn * gain * o.dt;
 			const dOut = r.dOut * gain * o.dt;
-			const dIn = r.dIn * gain * o.dt;
+			const dIn = r.dIn * gain * o.dt * rIn;
 			sumE += (eOut + eIn) * d;
 			sumD += (dOut + dIn) * d;
-			// shores move outward by their own rate: left shore by dl, right by dr.
-			// width = dl + dr, centerline shift = (dl - dr) / 2 along the left normal.
+			// Width has no target or positive floor; zero is only the bank-contact state.
 			const dl = outerLeft ? eOut - dOut : eIn - dIn;
 			const dr = outerLeft ? eIn - dIn : eOut - dOut;
 			x[i] += hx * 0.5 * (dl - dr);
 			y[i] += hy * 0.5 * (dl - dr);
-			w[i] = Math.max(p.wMin, wi + dl + dr);
+			w[i] = Math.max(0, wi + dl + dr);
 			m[i] = Math.max(0, m[i] + ((eOut + eIn) - (dOut + dIn)) * d);
 		}
 		ch.t += o.dt;
@@ -126,7 +134,7 @@ var CURVE = {
 		CURVE.advect(ch, ds, d, wEq);
 		CURVE.relax(ch);
 		CURVE.resample(ch);
-		if (ch.steps % o.cutoffEvery === 0) CURVE.cutoffs(ch);
+		if (o.cutoffEvery > 0 && ch.steps % o.cutoffEvery === 0) CURVE.cutoffs(ch);
 		CURVE.measure(ch);
 	},
 
@@ -146,9 +154,9 @@ var CURVE = {
 			// refill the ghost so every substep injects exactly feed through segment 1's edge
 			m[1] = feed;
 			for (let i = 1; i < n; i++) flux[i] = Math.min(0.9, ch.q / (w[i] * d) * sub / ds) * m[i];
-			// income in density units: segment 2 receives exactly flux[1] density
+			// The source and every segment transfer the same density-sum unit.
 			ch.sumIn += flux[1];
-			// m is a density; volume crossing edge i is flux[i]*ds, so the density change is (flux in - flux out)
+			// Flux moves that unit between sections; no ledger term is converted by ds.
 			for (let i = n - 1; i > 1; i--) m[i] += flux[i - 1] - flux[i];
 			out += flux[n - 1];
 		}
@@ -230,8 +238,7 @@ var CURVE = {
 		x.set(xs.subarray(0, n));
 		y.set(ys.subarray(0, n));
 		w.set(ws.subarray(0, n));
-		// m is a density; interpolating onto a new grid does not preserve the integral exactly,
-		// so renormalize to the mass measured before the resample
+		// Interpolation changes the density sum slightly, so restore the measured sum.
 		let newTotal = 0;
 		for (let i = 2; i < n; i++) newTotal += ms[i];
 		const scale = newTotal > 1e-12 ? oldTotal / newTotal : 1;
@@ -293,12 +300,17 @@ var CURVE = {
 		const x = ch.x, y = ch.y, w = ch.w;
 		const st = ch.stat;
 		const vEq = LAW.vEq(ch.q, LAW.p.slope);
+		const vRef = LAW.vEq(LAW.p.qRef, LAW.p.slope);
 		st.t = ch.t;
 		st.steps = ch.steps;
 		st.cuts = ch.cuts;
-		let wm = 0, sus = 0;
+		let wm = 0, sus = 0, speedSum = 0;
 		// ledger works in density-sum units: resample preserves this exactly
-		for (let i = 0; i < n; i++) { wm += w[i]; if (i !== 1) sus += ch.m[i]; }
+		for (let i = 0; i < n; i++) {
+			wm += w[i];
+			speedSum += LAW.speed(ch.q, w[i]);
+			if (i !== 1) sus += ch.m[i];
+		}
 		wm /= n;
 		const ax = x[0], ay = y[0];
 		const bx = x[n - 1] - ax, by = y[n - 1] - ay;
@@ -316,7 +328,8 @@ var CURVE = {
 		st.amp = Math.sqrt(sy / n);
 		st.wMean = wm;
 		st.wStd = Math.sqrt(sw / n);
-		st.vMean = ch.q / (wm * LAW.depth(ch.q)) / vEq;
+		st.vMean = speedSum / n / vEq;
+		st.speedMean = speedSum / n / vRef;
 		st.kMax = km;
 		st.lam = cross > 0 ? (2 * ch.L) / cross : 0;
 		st.sin = ch.L0 ? ch.L / ch.L0 : 1;

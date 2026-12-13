@@ -7,22 +7,22 @@ no simulation state.
 
 | row | control | binds to | range |
 |---|---|---|---|
-| flow | Q slider | source `Q` | 1 .. 200 |
+| flow | Q slider | source `Q`, applied through `CURVE.setQ()` | 1 .. 200 |
 | terrain | global tilt | map gradient | 0 .. 0.1 |
 | terrain | noise amplitude | map noise | 0 .. 0.2 |
-| law | erosion threshold | `eBand` | 0 .. 0.3 |
-| law | deposition threshold | `dBand` | 0 .. 0.3 |
-| law | migration rate | `migK` | 0 .. 0.3 |
+| law | bank erosion rate | `migK` | 0 .. 0.3 |
 | law | turn limit | `turnMax` | 60 .. 200 |
 | law | damping mode | `turnMode` | elastic / sin / damp+cut |
-| supply | source feed | `supply` | clear / graded |
+| supply | source sediment | `supply` | clear / graded |
 | sim | speed | steps per frame | 1 .. 8 |
 | view | mode | render layer | water / speed / width / suspended / pressure |
 | action | reset | reseed map and reach | — |
 | action | engine | centerline / shores | — |
 
 Live tilt is a view rotation, not a heightmap rebuild: the gradient is applied at sample time, so
-dragging the slider is instant and the heightmap is untouched.
+dragging the slider is instant and the heightmap is untouched. A Q change rescales wet width by
+the Manning reference-width ratio; it does not snap the channel back to a target width between
+Q changes.
 
 ## sources
 
@@ -36,8 +36,8 @@ is a node removal and the graph re-derives flow on the next order rebuild.
 | mode | what is drawn |
 |---|---|
 | water | shores filled, deposit bars tinted, oxbows painted by `h < level` |
-| speed | per-section `sNorm` through a cool-to-warm ramp |
-| width | per-section `w` through a ramp, with the equilibrium width marked |
+| speed | per-section actual speed and `sNorm` through a cool-to-warm ramp |
+| width | per-section `w` through a ramp, with the hydraulic reference width marked (not a target) |
 | suspended | `m` through a ramp, log scale |
 | pressure | node `Q_in` as circle radius, flow split as edge thickness |
 
@@ -58,7 +58,10 @@ draw path to two passes: fill, then overlays.
 
 ## validation
 
-- dragging every slider while the sim runs: no NaN, no stall, width stays bounded.
+- dragging every slider while the sim runs: no NaN or stall; clear curved reaches widen while
+  actual speed and erosion rate fall, with no positive width ceiling.
+- lower Q on a clear reach: wet width contracts by the Manning reference-width ratio without
+  adding or removing sediment in the ledger.
 - spawn and remove 20 sources: graph order rebuilds, no leak in the node table.
 - each view mode renders within one frame at 8 steps per frame.
 - reset returns to the seeded state bit-for-bit from the same seed.

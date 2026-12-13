@@ -115,3 +115,15 @@ before any of those three numbers existed.
 `0.1.0` is now the law and the centerline engine (not scaffolding). the heightmap moves to
 `0.3.0` because `resist(x, y)` is already the seam in the law and needs no new physics. the lake
 node graph stays last, where it belongs.
+
+---
+
+# current width rule
+
+The measured corrections above describe the earlier width-relaxation law; they are historical,
+not the current acceptance target. The current section law has no width target, dead band, width
+floor, or curvature saturation. At constant Q and with no incoming sediment, erosion is
+proportional to actual speed and curvature, deposition has no available source budget, and the
+clear-water reach widens at a continuously decreasing positive rate. A Q decrease contracts
+wet width by the Manning reference-width ratio. See `0.1.0-plan.md` and
+`findings-pitfalls.md` for the current formulas and measurements.

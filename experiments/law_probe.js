@@ -11,10 +11,12 @@
 //   sin       sinuosity L / L0
 //   w         mean width, cells
 //   wStd      width standard deviation, cells
-//   v         mean speed, units of equilibrium speed
+//   v         mean speed / equilibrium speed at this Q
+//   speed     mean speed / reference speed at qRef and wRef
 //   lamW      meander wavelength / mean width
 //   cuts      neck cutoffs taken
-//   drift     |income - dep - out - suspended - retired| / income
+//   residual  absolute density-sum ledger residual, cells^2 units
+//   drift     |residual| / (eroded + source input)
 
 global.LAW = require('../prototypes/law.js');
 var CURVE = require('../prototypes/curve.js');
@@ -56,8 +58,10 @@ function line(name, step, ch, s) {
 		' w=' + s.wMean.toFixed(2) +
 		' wStd=' + s.wStd.toFixed(2) +
 		' v=' + s.vMean.toFixed(3) +
+		' speed=' + s.speedMean.toFixed(3) +
 		' lamW=' + (s.lam && s.wMean > 0 ? (s.lam / s.wMean).toFixed(1) : 'na') +
 		' cuts=' + s.cuts +
+		' residual=' + s.residual.toExponential(1) +
 		' drift=' + s.drift.toExponential(1);
 }
 
