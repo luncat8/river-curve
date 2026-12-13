@@ -7,6 +7,7 @@
 // and renormalizes the i>=2 sum, exactly as CURVE.resample does.
 
 var RIVER = {
+	cutoffEvery: 0,
 	create(nmax, q) {
 		return {
 			shore: SHORE.create(nmax, q),
@@ -58,6 +59,10 @@ var RIVER = {
 		}
 		let newTotal = 0;
 		for (let i = 2; i < dstN; i++) newTotal += dst[i];
+		if (newTotal <= 1e-12 && oldTotal > 0 && dstN > 2) {
+			for (let i = 2; i < dstN; i++) dst[i] = oldTotal / (dstN - 2);
+			return;
+		}
 		const scale = newTotal > 1e-12 ? oldTotal / newTotal : 1;
 		for (let i = 0; i < dstN; i++) dst[i] *= scale;
 	},
@@ -101,6 +106,30 @@ var RIVER = {
 		SPINE.arc(s1.x, s1.y, s1.n, reach.arcNew);
 		RIVER.remap(m, reach.arcNew, s1.n, mOld, reach.arcOld, n0);
 		m[0] = 0;
+		if (RIVER.cutoffEvery > 0 && sh.steps % RIVER.cutoffEvery === 0) RIVER.cutoff(reach);
+		RIVER.measure(reach);
+		return true;
+	},
+
+	cutoff(reach) {
+		const sh = reach.shore, s = sh.spine;
+		if (!SHORE.neckScan(sh)) return false;
+		const i = sh.neck.i, j = sh.neck.j, n = s.n;
+		if (!SHORE.cutoffCandidate(sh, i, j)) return false;
+		SPINE.arc(s.x, s.y, n, reach.arcOld);
+		const bridge = Math.hypot(s.x[j] - s.x[i], s.y[j] - s.y[i]);
+		const removed = reach.arcOld[j] - reach.arcOld[i] - bridge;
+		RIVER.retire(reach, i + 1, j - 1);
+		let count = 0;
+		for (let k = 0; k < n; k++) {
+			if (k > i && k < j) continue;
+			reach.mOld[count] = reach.m[k];
+			reach.arcOld[count++] = reach.arcOld[k] - (k >= j ? removed : 0);
+		}
+		SHORE.commit(sh, sh.nextLN, sh.nextRN);
+		SPINE.arc(sh.spine.x, sh.spine.y, sh.spine.n, reach.arcNew);
+		RIVER.remap(reach.m, reach.arcNew, sh.spine.n, reach.mOld, reach.arcOld, count);
+		reach.m[0] = 0;
 		RIVER.measure(reach);
 		return true;
 	},

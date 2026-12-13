@@ -7,7 +7,7 @@ is only a scaffold; the law probes run headlessly and use the same classic scrip
 law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
-shore.js   owns two shore curves, resampling, section displacements, and neck diagnostics.
+shore.js   owns two shore curves, resampling, section displacements, and cutoff candidates.
 river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement.
 water.js   owns engine step dispatch and centerline-to-shore state conversion.
 ```
@@ -22,6 +22,7 @@ node experiments/spine_pairing.js        # correspondence, crossings, and spine 
 node experiments/shore_geometry.js       # shore motion, Q scaling, and conversion
 node experiments/shore_long_run.js        # 10k clear and low-discharge geometry stability
 node experiments/river_ledger.js          # shore-reach feed, advection, ledger, retirement
+node experiments/shore_cutoff.js          # cutoff transaction and ledger
 node experiments/engine_compare.js        # step-5000 engine switch, width and ledger continuity
 ```
 
@@ -52,8 +53,9 @@ passes that load to `SHORE.step` (so deposition is load-capped), applies the com
 `eroAmt`/`depAmt` on the old spine, advects there with the same source-ghost and sub-cycled flux
 form as `curve.js`, then remaps the sediment by arc length onto the committed spine and
 renormalizes the `i>=2` sum. A rejected shore step changes no sediment and no ledger term.
-`RIVER.retire` moves a segment's load into `sumRetired`; the shore cutoff splice that will call
-it does not exist yet, so neck detection stays diagnostic (`SHORE.neckScan`).
+`RIVER.cutoff` prepares and validates a shore splice before retiring the interior load and
+remapping the remainder. Automatic scans are disabled by default (`RIVER.cutoffEvery = 0`);
+the splice still needs validation against a realistic, evolving neck before enabling them.
 `WATER.toRiver` converts a centerline reach whole — shores via `WATER.toShores`, sediment adopted
 by remap, `sumIn`/`sumOut`/`sumRetired` carried over — and `WATER.step('shores', reach)` dispatches
 to `RIVER.step` when handed a reach instead of a bare shore state.

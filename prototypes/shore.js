@@ -1,5 +1,5 @@
-// owns: two shore curves, resampling, section displacements, and neck diagnostics
-// edit for: shore state, hydraulic scaling, geometry retries, and neck scans
+// owns: two shore curves, resampling, section displacements, and neck cutoff candidates
+// edit for: shore state, hydraulic scaling, geometry retries, and neck splices
 
 var SHORE = {
 	opts: { ds: 0.5, dt: 0.5, window: 64, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, resist: null, commonSmooth: 1 },
@@ -257,6 +257,25 @@ var SHORE = {
 			st.speedMean = speed / n / LAW.vEq(LAW.p.qRef, LAW.p.slope);
 			st.vMean = speed / n / LAW.vEq(sh.q, LAW.p.slope);
 		}
+	},
+
+	spliceLine(x, y, n, a, b, outX, outY) {
+		if (!(a >= 0 && b > a && b <= n - 1) || Math.floor(a) + 3 + n - 1 - Math.floor(b) > outX.length) return 0;
+		let count = 0;
+		for (let k = 0; k <= Math.floor(a); k++) { outX[count] = x[k]; outY[count++] = y[k]; }
+		if (a % 1) { outX[count] = SPINE.at(x, n, a); outY[count++] = SPINE.at(y, n, a); }
+		outX[count] = SPINE.at(x, n, b); outY[count++] = SPINE.at(y, n, b);
+		for (let k = Math.floor(b) + 1; k < n; k++) { outX[count] = x[k]; outY[count++] = y[k]; }
+		return count;
+	},
+
+	cutoffCandidate(sh, i, j) {
+		const s = sh.spine;
+		if (!s.valid || i < 2 || j <= i || j >= s.n - 1) return false;
+		const nl = SHORE.spliceLine(sh.lx, sh.ly, sh.ln, s.leftPos[i], s.leftPos[j], sh.nextLX, sh.nextLY);
+		const nr = SHORE.spliceLine(sh.rx, sh.ry, sh.rn, s.rightPos[i], s.rightPos[j], sh.nextRX, sh.nextRY);
+		if (nl < 2 || nr < 2 || !SHORE.resampleCandidate(sh, nl, nr)) return false;
+		return !!SHORE.validate(sh, sh.nextLN, sh.nextRN);
 	},
 
 	neckScan(sh) {
