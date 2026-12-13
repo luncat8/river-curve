@@ -81,6 +81,14 @@ Even for a true neck, one spine cannot represent the result: the bank that appro
 
 rule: keep the grid tied to arc length, not to how many pairs the merge happened to produce. Interpolating across a merge gap is exactly what the resampler already does; `capacity` is the only legitimate clamp.
 
+## routed discharge is applied with setQ, so the split keeps moving
+
+Conductance uses the current width, then `setQ` scales that width to the discharge just assigned. A branch that starts wider therefore takes a larger share on the next step as well. From widths 4 and 8 at total Q 18 the first split is 6/12; after 20 steps it is about 0.56/17.44. The sum stays 18 and neither reach is rejected. Do not freeze the first split, and do not treat that drift as a leak.
+
+## algebraic node load plus reach injection creates sediment
+
+`NODE.route` splits `edge.load` as a steady flux. If that same number is also injected into the downstream reach while the upstream reach still holds the in-transit load, the node has created a second copy. The coupled walk must feed `edge.sent` — the upstream reach's export this step — and book it once as downstream `sumIn`. A bound reach ignores `LAW.p.supply` for the same reason: source feed belongs on the source node, not in both places.
+
 ## pair() writes into its output spine, including rawW
 
 `SPINE.pair(..., spine, ...)` resets and fills `spine.rawW`, `rawL`, `rawR`, `rawS` as scratch. Staging candidate widths in `trial.rawW` and then pairing into `trial` destroys the staged values. `cutoffCandidate` survives only because it calls `fromCenterline` (which reads `rawW`) before `validate` (which pairs into `trial`). Record any reordering of those two calls in the worklog, or the widths silently become the previous spine's.

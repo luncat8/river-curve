@@ -8,9 +8,9 @@ law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
 shore.js   owns two shore curves, resampling, section displacements, and cutoff candidates.
-river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement.
-node.js    owns directed graph ordering and node flow and load distribution.
-water.js   owns engine step dispatch and centerline-to-shore state conversion.
+river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement, slice transfer.
+node.js    owns directed graph ordering, node flow, reach binding, and transactional splits.
+water.js   owns engine step dispatch, including the graph walk, and centerline-to-shore conversion.
 ```
 
 ## run
@@ -24,6 +24,7 @@ node experiments/shore_geometry.js       # shore motion, Q scaling, and conversi
 node experiments/shore_long_run.js        # 10k clear and low-discharge geometry stability
 node experiments/river_ledger.js          # shore-reach feed, advection, ledger, retirement
 node experiments/node_graph.js            # graph ordering and conservative routing
+node experiments/node_reach.js            # reach split, sediment transfer, coupled steps
 node experiments/shore_cutoff.js          # cutoff transaction and ledger
 node experiments/shore_neck.js            # open-reach neck splice and ledger
 node experiments/engine_compare.js        # step-5000 engine switch, width and ledger continuity
@@ -85,5 +86,12 @@ used for the clear-water widening check.
 and computes flow order. `route` distributes source flow and load by reach conductance and
 records inputs with no conducting outlet as `retainedQ` and `retainedLoad`. These are rates
 for the current routing pass, not accumulated lake storage. A node with no water retains its
-load. Graph routing is not yet coupled to `RIVER.step`: reach transport, geometric
-intersections, and cutoff detachment remain separate work. Automatic cutoff scans stay off.
+load.
+
+`addReach(..., reach)` binds a shore reach. `NODE.step` refreshes conductance from that
+reach, walks in flow order, and injects each node's inlet from upstream `sent` (this step's
+export), not from the algebraic `load`. Bound reaches ignore `LAW.p.supply`; `sourceLoad` is
+the inlet. `NODE.split(graph, edge, at)` cuts the banks at a spine index, moves sediment
+only after the new chain compiles, and leaves the graph and the parent load unchanged on
+failure. `WATER.step('graph', graph)` dispatches to `NODE.step`. Automatic cutoff scans stay
+off (`RIVER.cutoffEvery = 0`); a neck still needs a detached loop rather than a splice.

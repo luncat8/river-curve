@@ -1,5 +1,5 @@
 // owns: two shore curves, resampling, section displacements, and neck cutoff candidates
-// edit for: shore state, hydraulic scaling, geometry retries, and neck splices
+// edit for: shore state, hydraulic scaling, geometry retries, neck splices, reach slices
 
 var SHORE = {
 	opts: { ds: 0.5, dt: 0.5, window: 64, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, resist: null, commonSmooth: 1 },
@@ -310,6 +310,40 @@ var SHORE = {
 			}
 		}
 		return out.i >= 0;
+	},
+
+	// A subset of a reach is the bank polylines between two spine sections. Rebuilding
+	// those banks from the spine would drop shape the medial axis does not store.
+	cutPoly(x, y, n, a, b, outX, outY, capacity) {
+		if (!(b > a) || n < 2 || capacity < 2) return 0;
+		const start = Math.max(0, Math.min(n - 1, a)), end = Math.max(0, Math.min(n - 1, b));
+		if (!(end > start)) return 0;
+		let k = 0;
+		const push = (px, py) => {
+			if (k >= capacity) return false;
+			if (k > 0 && px === outX[k - 1] && py === outY[k - 1]) return true;
+			outX[k] = px; outY[k] = py; k++;
+			return true;
+		};
+		if (!push(SPINE.at(x, n, start), SPINE.at(y, n, start))) return 0;
+		for (let i = Math.ceil(start - 1e-9); i <= Math.floor(end + 1e-9); i++) {
+			if (i <= start + 1e-9 || i >= end - 1e-9 || i < 0 || i >= n) continue;
+			if (!push(x[i], y[i])) return 0;
+		}
+		if (!push(SPINE.at(x, n, end), SPINE.at(y, n, end))) return 0;
+		return k >= 2 ? k : 0;
+	},
+
+	slice(src, i0, i1, dst) {
+		const s = src.spine;
+		if (!s.valid || i0 < 0 || i1 <= i0 || i1 >= s.n) return false;
+		if (!(s.leftPos[i1] > s.leftPos[i0]) || !(s.rightPos[i1] > s.rightPos[i0])) return false;
+		const ln = SHORE.cutPoly(src.lx, src.ly, src.ln, s.leftPos[i0], s.leftPos[i1], dst.nextLX, dst.nextLY, dst.nmax);
+		const rn = SHORE.cutPoly(src.rx, src.ry, src.rn, s.rightPos[i0], s.rightPos[i1], dst.nextRX, dst.nextRY, dst.nmax);
+		if (ln < 2 || rn < 2 || !SHORE.resampleCandidate(dst, ln, rn) || !SHORE.validate(dst, dst.nextLN, dst.nextRN)) return false;
+		SHORE.commit(dst, dst.nextLN, dst.nextRN);
+		dst.q = src.q;
+		return true;
 	}
 };
 

@@ -56,9 +56,9 @@ getObj().data().action()
 	curve.js   — owns one curve's section series: resample (single and L/R pair), Q width scaling, grow, curvature, k-lag, cutoff. edit for arc-length grid, hydraulics, curvature/lag formulas.
 	spine.js   — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity. edit for projections, crossings, Q scaling, and centerline conversion.
 	shore.js   — owns two shore curves, resampling, section displacements, and neck diagnostics. edit for geometry retries and shore state.
-	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
-	river.js   — owns a shore reach, source feed, load advection, ledger, and cutoff retirement.
-	node.js    — owns directed graph topology and conservative node flow and load routing.
+	water.js   — owns the step pipeline and engine dispatch (centerline, shores, graph). edit for step order, solver modes, shore rates.
+	river.js   — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
+	node.js    — owns directed graph topology, conservative node flow, reach binding, and transactional splits.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
 	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
 	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
@@ -138,10 +138,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 
 ## current workstream
 
-[rewritten each phase, never accumulated. only constraints that matter right now. delete lines that stopped mattering.]
-
-e.g. splitting ui.js per plan 0.4: dom_smoke after each move, benches at end only.
-e.g. experiment loader derives scripts from index.html and runs them in one VM context.
+0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; `NODE.split` is transactional and conserves sediment. `RIVER.cutoffEvery` stays 0. Do not enable scans until a neck detaches into a Q=0 loop whose load is absorbed by the lake node, instead of splicing one spine.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

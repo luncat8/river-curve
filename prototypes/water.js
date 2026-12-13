@@ -11,6 +11,7 @@ var WATER = {
 			if (state && state.shore) return RIVER.step(state);
 			return SHORE.step(state, load);
 		}
+		if (engine === 'graph') return NODE.step(state);
 		return false;
 	},
 

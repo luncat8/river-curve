@@ -1,10 +1,11 @@
-// owns: one shore reach's suspended sediment — source feed, advection, ledger, retirement
-// edit for: feed and flux form, spine-grid sediment remapping, ledger terms
+// owns: one shore reach's suspended sediment — source feed, advection, ledger, retirement, slice transfer
+// edit for: feed and flux form, spine-grid sediment remapping, ledger terms, graph inlet
 //
 // sediment lives on spine sections, in curve.js's density-sum unit:
-// eroded + fed_in = deposited + exported + suspended + retired. each step mutates
+// eroded + fed_in = deposited + exported + suspended + retired + sent. each step mutates
 // sediment on the old spine, advects there, then remaps onto the committed spine
 // and renormalizes the i>=2 sum, exactly as CURVE.resample does.
+// a graph-bound reach (coupled) takes its inlet from pending and ignores LAW.p.supply.
 
 var RIVER = {
 	cutoffEvery: 0,
@@ -14,14 +15,14 @@ var RIVER = {
 			m: new Float64Array(nmax), mOld: new Float64Array(nmax),
 			wOld: new Float64Array(nmax), flux: new Float64Array(nmax),
 			arcOld: new Float64Array(nmax), arcNew: new Float64Array(nmax),
-			sumIn: 0, sumOut: 0, sumRetired: 0,
+			sumIn: 0, sumOut: 0, sumRetired: 0, sumSent: 0, pending: 0, coupled: false,
 			stat: { suspended: 0, residual: 0, drift: 0 }
 		};
 	},
 
 	initLine(reach, x0, y0, x1, y1, width, seedAmp, seedWaves) {
 		if (!SHORE.initLine(reach.shore, x0, y0, x1, y1, width, seedAmp, seedWaves)) return 0;
-		reach.m.fill(0); reach.sumIn = 0; reach.sumOut = 0; reach.sumRetired = 0;
+		reach.m.fill(0); reach.sumIn = 0; reach.sumOut = 0; reach.sumRetired = 0; reach.sumSent = 0; reach.pending = 0;
 		RIVER.measure(reach);
 		return reach.shore.n;
 	},
@@ -38,7 +39,7 @@ var RIVER = {
 		for (let i = 0; i < n; i++) if (i !== 1) sus += m[i];
 		const income = sh.sumEro + reach.sumIn;
 		st.suspended = sus;
-		st.residual = income - sh.sumDep - reach.sumOut - sus - reach.sumRetired;
+		st.residual = income - sh.sumDep - reach.sumOut - sus - reach.sumRetired - reach.sumSent;
 		st.drift = Math.abs(st.residual) / Math.max(1e-9, income);
 		return st;
 	},
@@ -73,7 +74,7 @@ var RIVER = {
 		if (n < 2 || !(ds > 0)) return;
 		const sh = reach.shore, p = LAW.p, dt = SHORE.opts.dt;
 		const d = LAW.depth(sh.q), wEq = LAW.wEq(sh.q, p.slope);
-		const feed = p.supply * LAW.capacity(1) * w[1] * d;
+		const feed = reach.coupled ? 0 : p.supply * LAW.capacity(1) * w[1] * d;
 		const vAdv = sh.q / (wEq * d);
 		const nSub = Math.max(1, Math.ceil(vAdv * dt / ds / 0.9));
 		const sub = dt / nSub;
@@ -90,7 +91,19 @@ var RIVER = {
 		m[0] = 0;
 	},
 
+	// Failed geometry still keeps the inlet, or the upstream export would vanish.
+	hold(reach, amount) {
+		if (!(amount > 0)) return 0;
+		if (!(reach.shore.spine.n > 2)) { reach.pending += amount; return 0; }
+		reach.m[2] += amount;
+		reach.sumIn += amount;
+		RIVER.measure(reach);
+		return amount;
+	},
+
 	step(reach) {
+		const pending = reach.coupled ? reach.pending || 0 : 0;
+		reach.pending = 0;
 		const sh = reach.shore, s = sh.spine, m = reach.m, mOld = reach.mOld;
 		const ready = s.valid && s.n >= 3;
 		let n0 = 0, ds0 = 0;
@@ -99,8 +112,12 @@ var RIVER = {
 			for (let i = 0; i < n0; i++) { reach.wOld[i] = s.w[i]; mOld[i] = m[i]; }
 			SPINE.arc(s.x, s.y, n0, reach.arcOld);
 		}
-		if (!SHORE.step(sh, m)) return false;
+		if (!SHORE.step(sh, m)) {
+			if (pending > 0) RIVER.hold(reach, pending);
+			return false;
+		}
 		for (let i = 2; i < n0; i++) mOld[i] = Math.max(0, mOld[i] + sh.eroAmt[i] - sh.depAmt[i]);
+		if (pending > 0 && n0 > 2) { mOld[2] += pending; reach.sumIn += pending; }
 		RIVER.advect(reach, mOld, reach.wOld, ds0, n0);
 		const s1 = sh.spine;
 		SPINE.arc(s1.x, s1.y, s1.n, reach.arcNew);
@@ -148,6 +165,89 @@ var RIVER = {
 		reach.sumIn = ch.sumIn; reach.sumOut = ch.sumOut; reach.sumRetired = ch.sumRetired;
 		RIVER.measure(reach);
 		return true;
+	},
+
+	// Fold samples that land on the ghost cells into section 2, then restore `total`.
+	lay(dst, dstArc, dstN, src, srcArc, srcN, total) {
+		if (!(total > 0)) return true;
+		if (dstN < 3) return false;
+		if (srcN < 2 || !(dstArc[dstN - 1] > 0)) {
+			for (let i = 2; i < dstN; i++) dst[i] = total / (dstN - 2);
+			dst[0] = 0; dst[1] = 0;
+			return true;
+		}
+		const srcL = srcArc[srcN - 1];
+		let j = 1;
+		for (let i = 0; i < dstN; i++) {
+			const s = srcL > 0 ? Math.min(dstArc[i], srcL) : 0;
+			while (j < srcN - 1 && srcArc[j] < s) j++;
+			const span = srcArc[j] - srcArc[j - 1];
+			const f = span > 0 ? Math.max(0, Math.min(1, (s - srcArc[j - 1]) / span)) : 0;
+			dst[i] = src[j - 1] + (src[j] - src[j - 1]) * f;
+		}
+		dst[2] += dst[0] + dst[1];
+		dst[0] = 0; dst[1] = 0;
+		let sum = 0;
+		for (let i = 2; i < dstN; i++) sum += dst[i];
+		if (sum <= 1e-12) {
+			for (let i = 2; i < dstN; i++) dst[i] = total / (dstN - 2);
+			return true;
+		}
+		const scale = total / sum;
+		for (let i = 2; i < dstN; i++) dst[i] *= scale;
+		return true;
+	},
+
+	geometry(reach) {
+		const sh = reach.shore, s = sh.spine;
+		if (!s.valid || s.n < 2 || !(s.L > 0)) return null;
+		let w = 0;
+		for (let i = 0; i < s.n; i++) w += s.w[i];
+		w /= s.n;
+		const slope = reach.slope === undefined ? LAW.p.slope : reach.slope;
+		const depth = LAW.depth(sh.q);
+		if (!(w > 0) || !(depth > 0) || !Number.isFinite(slope)) return null;
+		return { width: w, depth, slope, length: s.L };
+	},
+
+	copySlice(dst, src, i0, i1) {
+		if (!SHORE.slice(src.shore, i0, i1, dst.shore)) return false;
+		dst.shore.sumEro = 0; dst.shore.sumDep = 0;
+		dst.sumIn = 0; dst.sumOut = 0; dst.sumRetired = 0; dst.sumSent = 0; dst.pending = 0;
+		dst.m.fill(0);
+		return true;
+	},
+
+	place(dst, src, i0, i1, sedLo, sedHi) {
+		const count = i1 - i0 + 1;
+		if (count < 2 || !dst.shore.spine.valid) return -1;
+		const tmpM = new Float64Array(count), tmpArc = new Float64Array(count);
+		SPINE.arc(src.shore.spine.x, src.shore.spine.y, src.shore.spine.n, src.arcOld);
+		const a0 = src.arcOld[i0];
+		let total = 0;
+		for (let i = 0; i < count; i++) {
+			const si = i0 + i;
+			tmpArc[i] = src.arcOld[si] - a0;
+			const take = si >= 2 && si >= sedLo && si <= sedHi ? src.m[si] : 0;
+			tmpM[i] = take;
+			total += take;
+		}
+		SPINE.arc(dst.shore.spine.x, dst.shore.spine.y, dst.shore.spine.n, dst.arcNew);
+		if (!RIVER.lay(dst.m, dst.arcNew, dst.shore.spine.n, tmpM, tmpArc, count, total)) return -1;
+		dst.sumIn += total;
+		dst.m[0] = 0;
+		RIVER.measure(dst);
+		return total;
+	},
+
+	take(reach, lo, hi) {
+		const n = reach.shore.spine.n, m = reach.m;
+		const a = Math.max(2, lo), b = Math.min(n - 1, hi);
+		let sum = 0;
+		if (a <= b) for (let k = a; k <= b; k++) { sum += m[k]; m[k] = 0; }
+		reach.sumSent += sum;
+		RIVER.measure(reach);
+		return sum;
 	},
 
 	retire(reach, i, j) {
