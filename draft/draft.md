@@ -1,6 +1,3 @@
-
-
-
 # my idea (keep changes minimal, and short)
 
 Goal: game river simulation, self-balancing, smooth behavior
@@ -26,11 +23,9 @@ no disappearing of water or removing curves
 
 curve point count: resample by arc length;
 
-QA:
-wide channel with clear water never narrows
-and this is proper behavior with constant current. if current decrease - width decrease because as i told main variables are width~speed~water amount but speed depends on dH, so width ~ amount
-and erosion ~ speed
-
+With constant discharge and no incoming sediment, the channel must not narrow - because need sediments to build shore from deposition. it may widen through erosion, with erosion slowing as speed falls.
+if current decrease - width decrease because main variables are width~speed~water amount but speed depends on dH, so width ~ amount
+and erosion ~ speed.
 
 ## water solver modes
 
@@ -53,7 +48,8 @@ other things similar to existing model : erosion and deposition depends on shore
 
 ### central_line mode
 
-it cant simulate river properly in general scope. but it may be easy and simple to implement
+it cant simulate river properly in general scope. but it may be easy and simple to implement.
+Centerline good for first because we can debug erosion rate and see visual behavior of just central line without care of shores intersection.
 crossing node split flow:
 according to width and speeds of streams 
 or
