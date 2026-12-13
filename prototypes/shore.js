@@ -14,6 +14,7 @@ var SHORE = {
 			leftArc: new Float64Array(nmax), rightArc: new Float64Array(nmax),
 			hd: new Float64Array(nmax), kap: new Float64Array(nmax), kLag: new Float64Array(nmax), kTmp: new Float64Array(nmax),
 			leftDx: new Float64Array(nmax), leftDy: new Float64Array(nmax), rightDx: new Float64Array(nmax), rightDy: new Float64Array(nmax),
+			eroAmt: new Float64Array(nmax), depAmt: new Float64Array(nmax),
 			commonDx: new Float64Array(nmax), commonDy: new Float64Array(nmax),
 			spine: SPINE.create(nmax), trial: SPINE.create(nmax), kWin: 1, kValid: false,
 			ero: 0, dep: 0, sumEro: 0, sumDep: 0,
@@ -114,6 +115,7 @@ var SHORE = {
 		SHORE.commit(sh, sh.nextLN, sh.nextRN);
 		sh.t = 0; sh.steps = 0; sh.rejected = 0; sh.retries = 0; sh.rejectedQ = 0;
 		sh.ero = 0; sh.dep = 0; sh.sumEro = 0; sh.sumDep = 0; sh.stat.rejected = 0;
+		sh.eroAmt.fill(0); sh.depAmt.fill(0);
 		return sh.n;
 	},
 
@@ -165,6 +167,7 @@ var SHORE = {
 		let sumE = 0, sumD = 0;
 		for (let i = 0; i < n; i++) {
 			sh.leftDx[i] = 0; sh.leftDy[i] = 0; sh.rightDx[i] = 0; sh.rightDy[i] = 0;
+			sh.eroAmt[i] = 0; sh.depAmt[i] = 0;
 			if (i < 2 || i >= n - 1) continue;
 			const j0 = Math.max(1, i - sh.kWin), j1 = Math.min(n - 2, i + sh.kWin);
 			const turn = Math.abs(LAW.wrap(sh.hd[j1] - sh.hd[j0])) * 180 / Math.PI;
@@ -186,7 +189,8 @@ var SHORE = {
 			const nx = -Math.sin(sh.hd[i]), ny = Math.cos(sh.hd[i]);
 			sh.leftDx[i] = nx * dl; sh.leftDy[i] = ny * dl;
 			sh.rightDx[i] = -nx * dr; sh.rightDy[i] = -ny * dr;
-			sumE += (eOut + eIn) * d; sumD += (dOut + dIn) * d;
+			sh.eroAmt[i] = (eOut + eIn) * d; sh.depAmt[i] = (dOut + dIn) * d;
+			sumE += sh.eroAmt[i]; sumD += sh.depAmt[i];
 		}
 		// Filter only shared motion; the law's differential component still controls width.
 		const smooth = o.commonSmooth;
@@ -210,10 +214,12 @@ var SHORE = {
 	step(sh, load) {
 		if (!sh.spine.valid) { sh.rejected++; sh.stat.rejected = sh.rejected; return false; }
 		if (!SHORE.rates(sh, load)) { sh.rejected++; sh.stat.rejected = sh.rejected; return false; }
+		const n = sh.spine.n;
 		let factor = 1;
 		for (let attempt = 0; attempt <= SHORE.opts.retries; attempt++) {
 			if (SPINE.move(sh.spine, sh.lx, sh.ly, sh.ln, sh.rx, sh.ry, sh.rn, sh.leftDx, sh.leftDy, sh.rightDx, sh.rightDy, factor, sh.nextLX, sh.nextLY, sh.nextRX, sh.nextRY)) {
 				if (SHORE.resampleCandidate(sh, sh.ln, sh.rn) && SHORE.validate(sh, sh.nextLN, sh.nextRN)) {
+					for (let i = 0; i < n; i++) { sh.eroAmt[i] *= factor; sh.depAmt[i] *= factor; }
 					SHORE.commit(sh, sh.nextLN, sh.nextRN);
 					sh.t += SHORE.opts.dt; sh.steps++; sh.retries = attempt;
 					sh.ero *= factor; sh.dep *= factor; sh.sumEro += sh.ero; sh.sumDep += sh.dep;
@@ -222,6 +228,7 @@ var SHORE = {
 			}
 			factor *= 0.5;
 		}
+		for (let i = 0; i < n; i++) { sh.eroAmt[i] = 0; sh.depAmt[i] = 0; }
 		sh.rejected++; sh.retries = SHORE.opts.retries + 1; sh.ero = 0; sh.dep = 0;
 		sh.stat.rejected = sh.rejected;
 		return false;

@@ -1,0 +1,135 @@
+// owns: one shore reach's suspended sediment — source feed, advection, ledger, retirement
+// edit for: feed and flux form, spine-grid sediment remapping, ledger terms
+//
+// sediment lives on spine sections, in curve.js's density-sum unit:
+// eroded + fed_in = deposited + exported + suspended + retired. each step mutates
+// sediment on the old spine, advects there, then remaps onto the committed spine
+// and renormalizes the i>=2 sum, exactly as CURVE.resample does.
+
+var RIVER = {
+	create(nmax, q) {
+		return {
+			shore: SHORE.create(nmax, q),
+			m: new Float64Array(nmax), mOld: new Float64Array(nmax),
+			wOld: new Float64Array(nmax), flux: new Float64Array(nmax),
+			arcOld: new Float64Array(nmax), arcNew: new Float64Array(nmax),
+			sumIn: 0, sumOut: 0, sumRetired: 0,
+			stat: { suspended: 0, residual: 0, drift: 0 }
+		};
+	},
+
+	initLine(reach, x0, y0, x1, y1, width, seedAmp, seedWaves) {
+		if (!SHORE.initLine(reach.shore, x0, y0, x1, y1, width, seedAmp, seedWaves)) return 0;
+		reach.m.fill(0); reach.sumIn = 0; reach.sumOut = 0; reach.sumRetired = 0;
+		RIVER.measure(reach);
+		return reach.shore.n;
+	},
+
+	setQ(reach, q) {
+		if (!SHORE.setQ(reach.shore, q)) return false;
+		RIVER.measure(reach);
+		return true;
+	},
+
+	measure(reach) {
+		const sh = reach.shore, n = sh.spine.n, m = reach.m, st = reach.stat;
+		let sus = 0;
+		for (let i = 0; i < n; i++) if (i !== 1) sus += m[i];
+		const income = sh.sumEro + reach.sumIn;
+		st.suspended = sus;
+		st.residual = income - sh.sumDep - reach.sumOut - sus - reach.sumRetired;
+		st.drift = Math.abs(st.residual) / Math.max(1e-9, income);
+		return st;
+	},
+
+	// interp src onto dst arc positions, then restore the measured i>=2 sum after interpolating
+	remap(dst, dstArc, dstN, src, srcArc, srcN) {
+		if (srcN < 2 || dstN < 1) return;
+		let oldTotal = 0;
+		for (let i = 2; i < srcN; i++) oldTotal += src[i];
+		const srcL = srcArc[srcN - 1];
+		let j = 1;
+		for (let i = 0; i < dstN; i++) {
+			const s = Math.min(dstArc[i], srcL);
+			while (j < srcN - 1 && srcArc[j] < s) j++;
+			const span = srcArc[j] - srcArc[j - 1];
+			const f = span > 0 ? Math.max(0, Math.min(1, (s - srcArc[j - 1]) / span)) : 0;
+			dst[i] = src[j - 1] + (src[j] - src[j - 1]) * f;
+		}
+		let newTotal = 0;
+		for (let i = 2; i < dstN; i++) newTotal += dst[i];
+		const scale = newTotal > 1e-12 ? oldTotal / newTotal : 1;
+		for (let i = 0; i < dstN; i++) dst[i] *= scale;
+	},
+
+	// flux-form upwind, sub-cycled to transport speed; segment 1 is the source ghost cell,
+	// refilled each substep so flux[1] enters the ledger as income (as in CURVE.advect)
+	advect(reach, m = reach.m, w = reach.shore.spine.w, ds = reach.shore.spine.ds, n = reach.shore.spine.n) {
+		if (n < 2 || !(ds > 0)) return;
+		const sh = reach.shore, p = LAW.p, dt = SHORE.opts.dt;
+		const d = LAW.depth(sh.q), wEq = LAW.wEq(sh.q, p.slope);
+		const feed = p.supply * LAW.capacity(1) * w[1] * d;
+		const vAdv = sh.q / (wEq * d);
+		const nSub = Math.max(1, Math.ceil(vAdv * dt / ds / 0.9));
+		const sub = dt / nSub;
+		const flux = reach.flux;
+		let out = 0;
+		for (let k = 0; k < nSub; k++) {
+			m[1] = feed;
+			for (let i = 1; i < n; i++) flux[i] = Math.min(0.9, sh.q / (w[i] * d) * sub / ds) * m[i];
+			reach.sumIn += flux[1];
+			for (let i = n - 1; i > 1; i--) m[i] += flux[i - 1] - flux[i];
+			out += flux[n - 1];
+		}
+		reach.sumOut += Math.max(0, out);
+		m[0] = 0;
+	},
+
+	step(reach) {
+		const sh = reach.shore, s = sh.spine, m = reach.m, mOld = reach.mOld;
+		const ready = s.valid && s.n >= 3;
+		let n0 = 0, ds0 = 0;
+		if (ready) {
+			n0 = s.n; ds0 = s.ds;
+			for (let i = 0; i < n0; i++) { reach.wOld[i] = s.w[i]; mOld[i] = m[i]; }
+			SPINE.arc(s.x, s.y, n0, reach.arcOld);
+		}
+		if (!SHORE.step(sh, m)) return false;
+		for (let i = 2; i < n0; i++) mOld[i] = Math.max(0, mOld[i] + sh.eroAmt[i] - sh.depAmt[i]);
+		RIVER.advect(reach, mOld, reach.wOld, ds0, n0);
+		const s1 = sh.spine;
+		SPINE.arc(s1.x, s1.y, s1.n, reach.arcNew);
+		RIVER.remap(m, reach.arcNew, s1.n, mOld, reach.arcOld, n0);
+		m[0] = 0;
+		RIVER.measure(reach);
+		return true;
+	},
+
+	// shore geometry was already converted and sumEro/sumDep copied (WATER.toShores);
+	// this adopts the centerline's suspended sediment and remaining ledger terms
+	adoptCenterline(reach, ch) {
+		const sh = reach.shore;
+		if (!sh.spine.valid || ch.n < 2 || ch.n > reach.m.length) return false;
+		if (sh.q !== ch.q || sh.steps !== ch.steps) return false;
+		for (let i = 0; i < ch.n; i++) reach.mOld[i] = ch.m[i];
+		SPINE.arc(ch.x, ch.y, ch.n, reach.arcOld);
+		SPINE.arc(sh.spine.x, sh.spine.y, sh.spine.n, reach.arcNew);
+		RIVER.remap(reach.m, reach.arcNew, sh.spine.n, reach.mOld, reach.arcOld, ch.n);
+		reach.m[0] = 0;
+		reach.sumIn = ch.sumIn; reach.sumOut = ch.sumOut; reach.sumRetired = ch.sumRetired;
+		RIVER.measure(reach);
+		return true;
+	},
+
+	retire(reach, i, j) {
+		const n = reach.shore.spine.n, m = reach.m;
+		const lo = Math.max(2, Math.floor(i)), hi = Math.min(n - 1, Math.floor(j));
+		let sum = 0;
+		for (let k = lo; k <= hi; k++) { sum += m[k]; m[k] = 0; }
+		reach.sumRetired += sum;
+		RIVER.measure(reach);
+		return sum;
+	}
+};
+
+if (typeof module !== 'undefined') module.exports = RIVER;

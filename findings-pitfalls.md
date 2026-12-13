@@ -46,6 +46,12 @@ four distinct leaks, all from mixing units:
 
 rule: pick one unit for the ledger (density sum), use it in resample, ledger, and advection. cutoffs retire sediment: `sumRetired` must be a ledger term or every cutoff looks like a leak.
 
+## shore sediment lives on the spine sections, and retries scale amounts
+
+The shore engine rebuilds its spine — and its section count — on every committed step, so a sediment array indexed by section belongs to the old spine. Working order (in `river.js`): snapshot widths, arc positions, and load; let `SHORE.step` commit geometry; apply `eroAmt - depAmt` and advect on the old grid; remap by arc length onto the new spine and renormalize the `i>=2` sum, exactly as `CURVE.resample` does. Advecting after the remap would need the same remap earlier and breaks the proven centerline step order.
+
+Retry halving multiplies the displacement factor in `SHORE.step`; the per-section `eroAmt`/`depAmt` must be scaled by the same factor on commit. Scaling only the totals leaves geometry and every geometry test green while the ledger silently drifts by the retry fraction. A rejected step must scale nothing: amounts zeroed, sediment and ledger untouched, which `river_ledger.js` asserts byte-for-byte on the sediment array.
+
 ## measure the ledger as an absolute residual, not a ratio
 
 `drift = residual / income` divides by zero when there is no erosion and no feed, and prints `4e11` for a channel that is perfectly conservative. print the absolute residual in the ledger's density-sum units and the ratio separately, and treat income below a threshold as "ratio undefined".

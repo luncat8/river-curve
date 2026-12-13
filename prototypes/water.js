@@ -7,7 +7,10 @@ var WATER = {
 			CURVE.step(state);
 			return true;
 		}
-		if (engine === 'shores') return SHORE.step(state, load);
+		if (engine === 'shores') {
+			if (state && state.shore) return RIVER.step(state);
+			return SHORE.step(state, load);
+		}
 		return false;
 	},
 
@@ -20,6 +23,11 @@ var WATER = {
 		shores.sumEro = centerline.sumEro;
 		shores.sumDep = centerline.sumDep;
 		return true;
+	},
+
+	toRiver(centerline, reach) {
+		if (!WATER.toShores(centerline, reach.shore)) return false;
+		return RIVER.adoptCenterline(reach, centerline);
 	}
 };
 
