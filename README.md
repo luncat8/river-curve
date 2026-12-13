@@ -1,4 +1,5 @@
+# river-curve
 
+open `index.html` .
 
-## this project
 

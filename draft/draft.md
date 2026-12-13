@@ -24,14 +24,24 @@ shores cant cross each other by design because it is just surround of water. exc
 
 no disappearing of water or removing curves
 
+curve point count: resample by arc length;
+
+QA:
+wide channel with clear water never narrows
+and this is proper behavior with constant current. if current decrease - width decrease because as i told main variables are width~speed~water amount but speed depends on dH, so width ~ amount
+and erosion ~ speed
+
+
 ## water solver modes
+
+
 
 ### 2 shores mode
 
-so 'center line' . shores only can surround water, collapse if no water or shrink, subdivide, merge with other shores. if you can do this without spawning 'distribution nodes' - this will be good.
+no 'center line'. shores = curves = only can surround water, collapse if no water or shrink, subdivide, merge with other shores. if you can do this without spawning 'distribution nodes' - this will be good. i told again any intersected lines connect and form proper curves, so no intersection possible by design.
 
 
-### new river solver version P1
+### gas pressure mode P1
 
 2 shores curves, between them compressible gas tha flow as heightmap cause pressure change or gravity. 
 why not liquid:  without 3d geometry of river bed and shores liquid has no room to spread, but gas can compress.
@@ -44,26 +54,55 @@ other things similar to existing model : erosion and deposition depends on shore
 ### central_line mode
 
 it cant simulate river properly in general scope. but it may be easy and simple to implement
+crossing node split flow:
+according to width and speeds of streams 
+or
+according to height difference
+probably both approach will work
 
-### Water body + extracted shores
+
+### Water body + extracted shores mode
+
 Water is the wet region of the heightmap. Each water body's two shores are extracted as its left/right boundary each step. Cannot cross by construction; collapse, shrink, subdivide and merge are just wet-region topology changes. No lake nodes for geometry. Biggest rewrite, most faithful to your description.
 Each water body carries its own water-surface elevation profile that must be monotone non-increasing downstream (no uphill flow, ever). Wet = ground elevation below the local water level. Inclination sets the descent; noise moves the shoreline in/out.
 
 
-### Spline flow path + contour-derived shores
+### Spline flow path + contour-derived shores mode
+
 Keep a spline per reach for migration/sediment math, but draw and validate shores from the actual wet region, so shores merge smoothly and respond to terrain/noise. Compromise: honest shores, existing meander tuning retained.
 
 
 ## this should not create tight angle.
 
+settings selector Tight-angle rule  Sin law| Elastic banks | Damp+cut:
 - sin law with max near 60 degree sounds ok but i prefer more natural calculation, maybe tight angles cause low speed, but i did not find good solution how to solve this without complicated differential speed across river width. same also for deposition speed.
 - curves elastic (version E1), bending resistance grows as a bend's total turn angle approaches a soft limit ~100°, damping the runaway; resist to influence that cause bend shores -> slower erosion and sedimentation.
 
 
-- curve point count: resample by arc length;
-- selector Tight-angle rule  Sin law| Elastic banks | Damp+cut
+
 
 ## intersections of rivers
+
+
+visual example of curves intersection:
+one river with one shore curved:
+|>
+2 rivers with some curve:
+|| ||
+|| <<
+||  \\
+then shores touch:
+|><|
+then collapse to point:
+|x|
+then form new smooth curves by same rules that gradually smooth angles by adjust erosion/deposition:
+|v|
+|^|
+...
+|| //
+||//
+| |
+||\\
 
 No distribution nodes in most modes. pay attention how properly distribute current and calculate water speed in this case.
 visually it is not difficult to connect intersected curves,
@@ -75,15 +114,13 @@ keep distribution nodes for simple mode with central line - create just circle n
 
 
 
+### erosion modes:
+- fixed river bed mode : erosion eat only shores heightmap. river has zero deep with only virtual constant deep (same across all rivers) to calculate current.
+- dynamic heightmap (version E1): river dig bed. i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
 
+amount of water -> river width : use Q + hydraulic geometry
 
-erosion modes:
-- fixed river bed (in this case set heightmap default to 0 and make just some virtual global map inclination instead of heightmap numbers)
-- dynamic heightmap (version E1): river dig bed . i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
-
-- amount of water -> river width : use Q + hydraulic geometry
-
-- **Conserve mass.** Eroded volume = deposited volume + flow out from the map
+**Conserve mass.** Eroded volume = deposited volume + flow out from the map
 - source loop with out of map sink to keep mass.
 - clear water source, lost out of map dissolved in water
 
@@ -119,3 +156,15 @@ problem of water height - i afraid it will not good work without 3d river bed an
   elastic limit, reset)
 
 separate settings for erosion of shores and of river bed
+
+
+canvas px-per-cell - fit to reasonable, keep aspect ratio, right side on horizontal layout
+
+## plan
+
+you may start with central line mode, make universal river formula that determine how curves behave and meandering, then add heightmap and ensure start water gradually frow by smooth height gradient.
+
+
+
+
+
