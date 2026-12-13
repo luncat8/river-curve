@@ -123,7 +123,9 @@ var RIVER = {
 		SPINE.arc(s1.x, s1.y, s1.n, reach.arcNew);
 		RIVER.remap(m, reach.arcNew, s1.n, mOld, reach.arcOld, n0);
 		m[0] = 0;
-		if (RIVER.cutoffEvery > 0 && sh.steps % RIVER.cutoffEvery === 0) RIVER.cutoff(reach);
+		// A graph-bound reach is cut by NODE.detach, which splits it at the throat; splicing one
+		// spine would rejoin the two banks instead of letting the loop go.
+		if (RIVER.cutoffEvery > 0 && !reach.coupled && sh.steps % RIVER.cutoffEvery === 0) RIVER.cutoff(reach);
 		RIVER.measure(reach);
 		return true;
 	},
@@ -185,7 +187,8 @@ var RIVER = {
 			const f = span > 0 ? Math.max(0, Math.min(1, (s - srcArc[j - 1]) / span)) : 0;
 			dst[i] = src[j - 1] + (src[j] - src[j - 1]) * f;
 		}
-		dst[2] += dst[0] + dst[1];
+		// The renormalization below already lands `total` on i>=2, so folding the ghost samples into
+		// section 2 would add the first interior section a second time.
 		dst[0] = 0; dst[1] = 0;
 		let sum = 0;
 		for (let i = 2; i < dstN; i++) sum += dst[i];
@@ -218,6 +221,7 @@ var RIVER = {
 		return true;
 	},
 
+	// Returns -1 without touching dst. The caller decides what a refused span means.
 	place(dst, src, i0, i1, sedLo, sedHi) {
 		const count = i1 - i0 + 1;
 		if (count < 2 || !dst.shore.spine.valid) return -1;
@@ -233,7 +237,8 @@ var RIVER = {
 			total += take;
 		}
 		SPINE.arc(dst.shore.spine.x, dst.shore.spine.y, dst.shore.spine.n, dst.arcNew);
-		if (!RIVER.lay(dst.m, dst.arcNew, dst.shore.spine.n, tmpM, tmpArc, count, total)) return -1;
+		const old = dst.m.slice();
+		if (!RIVER.lay(dst.m, dst.arcNew, dst.shore.spine.n, tmpM, tmpArc, count, total)) { dst.m.set(old); return -1; }
 		dst.sumIn += total;
 		dst.m[0] = 0;
 		RIVER.measure(dst);

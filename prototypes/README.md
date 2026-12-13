@@ -93,5 +93,20 @@ reach, walks in flow order, and injects each node's inlet from upstream `sent` (
 export), not from the algebraic `load`. Bound reaches ignore `LAW.p.supply`; `sourceLoad` is
 the inlet. `NODE.split(graph, edge, at)` cuts the banks at a spine index, moves sediment
 only after the new chain compiles, and leaves the graph and the parent load unchanged on
-failure. `WATER.step('graph', graph)` dispatches to `NODE.step`. Automatic cutoff scans stay
-off (`RIVER.cutoffEvery = 0`); a neck still needs a detached loop rather than a splice.
+failure. `WATER.step('graph', graph)` dispatches to `NODE.step`.
+
+### necks
+
+`NODE.cut(graph, edge, i, j, bridge)` detaches a neck into three spans: upstream to the
+approach point, the ring between `i` and `j`, and the rest downstream. The lake sits at the
+throat with the upstream reach entering it; the ring and the continuing reach both leave it.
+The ring's one edge is a self-edge whose geometry is the throat (`slope = 0`), so it takes
+`Q = 0` and is skipped by `pull`. A self-edge constrains no topological order.
+
+A ring that has stopped flowing holds load it can never deliver. `NODE.drainLoops` books that
+load as the ring's export and parks it at the node as `settled`; the node's next routed inlet
+adds it to the pass, so it leaves with the outlet. `NODE.detach` finds the throat with
+`SHORE.neckScan` every `NODE.cutoffEvery` steps; a pair spanning more than
+`NODE.loopSpanMax` of the spine is refused, because that is the reach's own free ends and
+would turn the whole reach into one dead ring. `RIVER.cutoffEvery` remains `0`: the splice in
+`RIVER.cutoff` rebuilds one spine and cannot express a ring.

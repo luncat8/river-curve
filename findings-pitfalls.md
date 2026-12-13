@@ -92,3 +92,23 @@ Conductance uses the current width, then `setQ` scales that width to the dischar
 ## pair() writes into its output spine, including rawW
 
 `SPINE.pair(..., spine, ...)` resets and fills `spine.rawW`, `rawL`, `rawR`, `rawS` as scratch. Staging candidate widths in `trial.rawW` and then pairing into `trial` destroys the staged values. `cutoffCandidate` survives only because it calls `fromCenterline` (which reads `rawW`) before `validate` (which pairs into `trial`). Record any reordering of those two calls in the worklog, or the widths silently become the previous spine's.
+
+## two fixes can hide each other
+
+The neck detach failed three times in a row for three unrelated reasons, and each fix uncovered the next one: a doubled sample in `RIVER.lay` (folding `dst[0]` into section 2 after the renormalization had already placed the total there), then a doubled node load (`RIVER.place` had already booked the span as `sumIn`, and `addReach` read that accumulated total into the edge), then a tail slice refused because `SHORE.slice(j, n-1)` read `s.leftPos[n-1]`, past the end of a spine that had come out shorter than its banks.
+
+rule: when a transaction refuses, check each of its three outputs independently before suspecting the transaction. Conserving the sum is not enough — the first failure reported a total of 274.65 against an expected 273 because the parts were right and the parent was not.
+
+## a self-edge breaks indegree, and a dead ring cannot spend its load
+
+`compile` counted a self-edge once as incoming and once as outgoing. Kahn then decremented the ring's node for the same edge that had raised its indegree, and the node never reached zero: every graph with a ring was uncompilable. Skip `edge.to === edge.from`.
+
+A ring at `Q = 0` holds load it can never export. Booking that load as the ring's `sumSent` closes the ring's ledger but loses it from every later pass. Parking it at the node as `settled`, which the next routed pass folds into the node's inlet, keeps it in the graph and drains it in one step. The cost is that a lake is a pass-through, not a settling basin: a chain of declines needs a hold fraction the plan does not have yet.
+
+## `pull` reads the reach, so it cannot run before the edges that read it
+
+`NODE.pull` overwrites each edge's geometry from its bound reach. In a detach the halves have just been built and the parent is about to be removed: running `pull` before `addReach` reads whatever the parent still holds into the halves' edges, and running it after removal returns `null` and aborts the detach. `addReach` reads the reach itself; `pull` belongs to later steps.
+
+## a spine can be shorter than its banks, and `leftPos[n-1]` is then not the end
+
+After a shore step the left bank can be longer than the paired spine (`ln=306` against `n=272`). `SHORE.slice` read `s.leftPos[i1]` for the tail span, got `undefined`, and every comparison against it was false, so the slice was refused with no diagnostic. Resolve `i1 === n-1` against `src.ln - 1` / `src.rn - 1` instead. The same guard is why a refused tail no longer yields a zero-length reach that `RIVER.geometry` and `addReach` reject.

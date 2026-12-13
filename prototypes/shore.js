@@ -296,12 +296,14 @@ var SHORE = {
 		return Math.abs(Math.cos(LAW.wrap(tj - ti)));
 	},
 
+	// A neck can meet the inlet: an oxbow throat is where two limbs part at section 0, so the
+	// lower bound is 0, not 2. A detach keeps the upstream half, which would otherwise be empty.
 	neckScan(sh) {
 		const s = sh.spine, n = s.n, out = sh.neck;
 		out.i = -1; out.j = -1; out.gap = Infinity;
 		if (n < 24 || !(s.ds > 0)) return false;
 		const skip = Math.max(4, Math.round(4 * s.w[(n / 2) | 0] / s.ds));
-		for (let i = 2; i < n - skip - 4; i++) {
+		for (let i = 0; i < n - skip - 4; i++) {
 			for (let j = i + skip; j < Math.min(n - 3, i + 8 * skip); j++) {
 				const gap = Math.hypot(s.x[j] - s.x[i], s.y[j] - s.y[i]);
 				if (gap >= SHORE.opts.cutoffK * 0.5 * (s.w[i] + s.w[j]) || gap >= out.gap) continue;
@@ -334,12 +336,15 @@ var SHORE = {
 		return k >= 2 ? k : 0;
 	},
 
+	// i1 === n-1 must resolve, not read past a shore that has come out longer than its spine.
 	slice(src, i0, i1, dst) {
 		const s = src.spine;
-		if (!s.valid || i0 < 0 || i1 <= i0 || i1 >= s.n) return false;
-		if (!(s.leftPos[i1] > s.leftPos[i0]) || !(s.rightPos[i1] > s.rightPos[i0])) return false;
-		const ln = SHORE.cutPoly(src.lx, src.ly, src.ln, s.leftPos[i0], s.leftPos[i1], dst.nextLX, dst.nextLY, dst.nmax);
-		const rn = SHORE.cutPoly(src.rx, src.ry, src.rn, s.rightPos[i0], s.rightPos[i1], dst.nextRX, dst.nextRY, dst.nmax);
+		if (!s.valid || i0 < 0 || i1 <= i0 || i1 > s.n - 1) return false;
+		const l1 = i1 < s.n - 1 ? s.leftPos[i1] : src.ln - 1;
+		const r1 = i1 < s.n - 1 ? s.rightPos[i1] : src.rn - 1;
+		if (!(l1 > s.leftPos[i0]) || !(r1 > s.rightPos[i0])) return false;
+		const ln = SHORE.cutPoly(src.lx, src.ly, src.ln, s.leftPos[i0], l1, dst.nextLX, dst.nextLY, dst.nmax);
+		const rn = SHORE.cutPoly(src.rx, src.ry, src.rn, s.rightPos[i0], r1, dst.nextRX, dst.nextRY, dst.nmax);
 		if (ln < 2 || rn < 2 || !SHORE.resampleCandidate(dst, ln, rn) || !SHORE.validate(dst, dst.nextLN, dst.nextRN)) return false;
 		SHORE.commit(dst, dst.nextLN, dst.nextRN);
 		dst.q = src.q;

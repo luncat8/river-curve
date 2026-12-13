@@ -1,5 +1,5 @@
-// owns: regression checks for reach splits, sediment transfer, and graph-coupled steps
-// edit for: split rollback, series transport, and discharge split scenarios
+// owns: regression checks for reach splits, neck detaches, sediment transfer, and graph-coupled steps
+// edit for: split rollback, series transport, discharge split, loop settling, and scan scenarios
 
 const assert = require('node:assert/strict');
 global.LAW = require('../prototypes/law.js');
@@ -13,6 +13,35 @@ const LAW = global.LAW, SHORE = global.SHORE, RIVER = global.RIVER, NODE = globa
 const close = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, a + ' != ' + b);
 LAW.p.supply = 1;
 assert.equal(RIVER.cutoffEvery, 0);
+
+const DS = 0.5;
+// two limbs joined by a hairpin: an oxbow whose throat is section 0, where the limbs part.
+function oxbow(gap, leg, width) {
+	const nLeg = Math.round(leg / DS), nArc = Math.max(8, Math.round(Math.PI * gap / 2 / DS));
+	const xs = [], ys = [];
+	for (let k = nLeg; k >= 1; k--) { xs.push(0); ys.push(-k * DS); }
+	xs.push(0); ys.push(0);
+	for (let k = 1; k <= nArc; k++) { const a = Math.PI - Math.PI * k / nArc; xs.push(gap / 2 + gap / 2 * Math.cos(a)); ys.push(gap / 2 * Math.sin(a)); }
+	for (let k = 1; k <= nLeg; k++) { xs.push(gap); ys.push(-k * DS); }
+	const n = xs.length, x = new Float64Array(n), y = new Float64Array(n), w = new Float64Array(n).fill(width);
+	for (let k = 0; k < n; k++) { x[k] = xs[k]; y[k] = ys[k]; }
+	return { x, y, w, n, leg };
+}
+
+function fromPolyline(poly, q) {
+	const reach = RIVER.create(poly.n + 4000, q);
+	assert.ok(SHORE.fromCenterline(reach.shore, poly.x, poly.y, poly.w, poly.n));
+	return reach;
+}
+
+function nearest(spine, tx, ty) {
+	let best = -1, bestD = Infinity;
+	for (let k = 0; k < spine.n; k++) {
+		const d = Math.hypot(spine.x[k] - tx, spine.y[k] - ty);
+		if (d < bestD) { bestD = d; best = k; }
+	}
+	return best;
+}
 
 function line(x0, y0, x1, y1, q, width, amp = 0) {
 	const len = Math.hypot(x1 - x0, y1 - y0);
@@ -137,4 +166,105 @@ close(curvedParts.up.reach.stat.suspended + curvedParts.down.reach.stat.suspende
 close(curved.stat.residual, 0);
 assert.equal(curved.shore.spine.n > 2, true);
 
+// neck detach: the loop hangs off the lake with zero drop, so its water stops and its load settles
+// into the node, then leaves with the node's next routed inlet. Nothing is spliced into one spine.
+RIVER.cutoffEvery = 0;
+const oxGap = 10.7, oxLeg = 60, oxWidth = 10;
+const bend = fromPolyline(oxbow(oxGap, oxLeg, oxWidth), 20);
+const bs = bend.shore.spine;
+const oxN = bs.n;
+for (let k = 2; k < oxN; k++) bend.m[k] = 1;
+bend.sumIn = oxN - 2;
+RIVER.measure(bend);
+const bendHeld = bend.stat.suspended;
+const oxGraph = NODE.create();
+const oxSrc = NODE.addNode(oxGraph, 'source', 20, 5);
+const oxSink = NODE.addNode(oxGraph, 'sink');
+const oxEdge = NODE.addReach(oxGraph, oxSrc, oxSink, 1, 1, 0.02, 1, bend);
+assert.equal(NODE.compile(oxGraph), true);
+assert.equal(NODE.step(oxGraph), true);
+assert.equal(NODE.detach(oxGraph, oxEdge), null, 'no detach before the scan cadence is hit');
+NODE.cutoffEvery = 10;
+assert.equal(NODE.detach(oxGraph, oxEdge), null, 'no detach before the scan cadence is hit');
+const throatI = nearest(bs, 0, -oxLeg / 2), throatJ = nearest(bs, oxGap, -oxLeg / 2);
+const throat = Math.hypot(bs.x[throatJ] - bs.x[throatI], bs.y[throatJ] - bs.y[throatI]);
+assert.ok(Math.abs(throat - oxGap) < 0.5, 'throat gap=' + throat);
+assert.equal(RIVER.cutoffEvery, 0, 'the graph path must not depend on the splice scan');
+const oxHeldBefore = Float64Array.from(bend.m);
+const oxSuspended = bend.stat.suspended;
+const compileOx = NODE.compile;
+NODE.compile = () => false;
+assert.equal(NODE.cut(oxGraph, oxEdge, throatI, throatJ, throat), null, 'a failed compile must refuse the detach');
+NODE.compile = compileOx;
+assert.equal(oxGraph.edges.length, 1);
+assert.equal(oxGraph.nodes.length, 2);
+assert.equal(bend.sumSent, 0);
+for (let k = 0; k < bend.m.length; k++) assert.equal(bend.m[k], oxHeldBefore[k]);
+
+assert.equal(NODE.cut(oxGraph, oxEdge, 2, oxN - 2, throat), null, 'a whole-reach pinch must be refused');
+assert.equal(oxGraph.edges.length, 1);
+assert.equal(bend.sumSent, 0);
+const ox = NODE.cut(oxGraph, oxEdge, throatI, throatJ, throat);
+assert.ok(ox, 'neck detach');
+const oxUp = ox.up.reach, oxLoop = ox.loop.reach, oxDown = ox.down.reach;
+const oxSplit = bend.sumSent;
+close(oxUp.sumIn + oxLoop.sumIn + oxDown.sumIn, oxSplit);
+close(oxUp.stat.suspended + oxLoop.stat.suspended + oxDown.stat.suspended, oxSplit);
+close(bend.stat.suspended, 0);
+close(bend.sumSent, oxSuspended);
+close(bend.stat.residual, 0);
+assert.equal(oxLoop.shore.spine.n > 2, true);
+assert.ok(ox.loop.from === ox.node && ox.loop.to === ox.node, 'the loop must hang off the lake');
+assert.equal(ox.loop.slope, 0);
+assert.equal(ox.up.slope, 0.02);
+assert.equal(ox.down.slope, 0.02);
+assert.equal(oxGraph.edges.length, 3);
+
+const loopHeld = oxLoop.stat.suspended;
+assert.equal(NODE.step(oxGraph), true);
+close(ox.loop.q, 0);
+close(oxLoop.stat.suspended, 0);
+close(oxLoop.sumSent, loopHeld);
+close(oxLoop.stat.residual, 0);
+close(ox.node.settled, loopHeld);
+const settled = loopHeld;
+const downBefore = oxDown.sumIn;
+assert.equal(NODE.step(oxGraph), true);
+assert.ok(oxDown.sumIn > downBefore, 'the settled load must reach the outlet');
+close(ox.node.settled, 0);
+assert.equal(ox.loop.slope, 0, 'pull must not give the ring a drop');
+assert.ok(ox.loop.pull === undefined);
+for (let k = 0; k < 30; k++) assert.equal(NODE.step(oxGraph), true);
+close(ox.loop.q, 0);
+assert.ok(oxLoop.stat.drift < 1e-9 && oxUp.stat.drift < 1e-9 && oxDown.stat.drift < 1e-9);
+close(ox.loop.sent, 0);
+assert.equal(oxGraph.edges.filter(e => e.loop).length, 1);
+RIVER.cutoffEvery = 0;
+
+// the scan path: the same throat is found and cut after NODE.cutoffEvery steps, with no splice
+NODE.cutoffEvery = 10;
+const auto = fromPolyline(oxbow(oxGap, oxLeg, oxWidth), 20);
+const autoN = auto.shore.spine.n;
+for (let k = 2; k < autoN; k++) auto.m[k] = 1;
+auto.sumIn = autoN - 2;
+RIVER.measure(auto);
+const autoGraph = NODE.create();
+NODE.addReach(autoGraph, NODE.addNode(autoGraph, 'source', 20, 0), NODE.addNode(autoGraph, 'sink'), 1, 1, 0.02, 1, auto);
+assert.equal(NODE.compile(autoGraph), true);
+for (let k = 0; k < 9; k++) assert.equal(NODE.step(autoGraph), true);
+assert.equal(autoGraph.edges.length, 1, 'the scan must wait for its cadence');
+assert.equal(NODE.step(autoGraph), true);
+assert.equal(autoGraph.edges.length, 3);
+const autoLoop = autoGraph.edges.find(e => e.loop);
+assert.ok(autoLoop && autoLoop.from === autoLoop.to);
+close(autoLoop.q, 0);
+assert.equal(RIVER.cutoffEvery, 0);
+NODE.cutoffEvery = 20;
+
 console.log('scenario=node_reach split=pass rollback=pass series=pass splitq=pass cutoff=off');
+console.log('scenario=node_reach_auto steps=10 loops=' + autoGraph.edges.filter(e => e.loop).length +
+	' loopQ=' + autoLoop.q.toFixed(1) + ' loopArc=' + autoLoop.reach.shore.spine.L.toFixed(1));
+console.log('scenario=node_reach_detach throat=' + throat.toFixed(2) + ' loopQ=' + ox.loop.q.toFixed(1) +
+	' loopIn=' + loopHeld.toFixed(2) + ' settled=' + settled.toFixed(2) +
+	' loopDrift=' + oxLoop.stat.drift.toExponential(1) + ' upIn=' + oxUp.sumIn.toFixed(1) +
+	' downIn=' + oxDown.sumIn.toFixed(1) + ' loopN=' + oxLoop.shore.spine.n);
