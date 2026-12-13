@@ -8,6 +8,7 @@ law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
 shore.js   owns two shore curves, resampling, section displacements, and neck diagnostics.
+water.js   owns engine step dispatch and centerline-to-shore state conversion.
 ```
 
 ## run
@@ -18,6 +19,8 @@ node experiments/law_probe.js clear      # clear-water scenario only
 node experiments/width_behavior.js       # regression checks for widening and Q response
 node experiments/spine_pairing.js        # correspondence, crossings, and spine resampling
 node experiments/shore_geometry.js       # shore motion, Q scaling, and conversion
+node experiments/shore_long_run.js        # 10k clear and low-discharge geometry stability
+node experiments/engine_compare.js        # step-5000 engine switch and width continuity
 ```
 
 ## spine
@@ -34,8 +37,11 @@ spine without re-simulating. `SPINE.scaleWidth` scales the paired separation abo
 
 `SHORE.initLine` builds a reach, `SHORE.step` applies the shared law to independent shores, and
 `SHORE.setQ` applies the Manning width ratio. Failed geometry updates halve displacement and
-retry; `rejected` counts steps that could not be committed. `SHORE.step` reports erosion and
-deposition totals but leaves source feed, advection, and cutoff retirement to `river.js`.
+retry; `rejected` counts steps that could not be committed. A second-difference filter acts only
+on shared bank motion, smoothing the centerline without changing the law's differential width
+motion. The 64-section monotone projection window preserves correspondence through long-run
+shore drift. `SHORE.step` reports erosion and deposition totals but leaves source feed, advection,
+and cutoff retirement to `river.js`.
 
 ## width behavior
 

@@ -2,7 +2,7 @@
 // edit for: shore state, hydraulic scaling, geometry retries, and neck scans
 
 var SHORE = {
-	opts: { ds: 0.5, dt: 0.5, window: 8, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, resist: null, commonRelax: 0 },
+	opts: { ds: 0.5, dt: 0.5, window: 64, retries: 3, lagW: 2, winW: 4, cutoffK: 1.1, resist: null, commonSmooth: 1 },
 
 	create(nmax, q = 20) {
 		nmax = Math.max(2, Math.floor(nmax) || 2);
@@ -14,6 +14,7 @@ var SHORE = {
 			leftArc: new Float64Array(nmax), rightArc: new Float64Array(nmax),
 			hd: new Float64Array(nmax), kap: new Float64Array(nmax), kLag: new Float64Array(nmax), kTmp: new Float64Array(nmax),
 			leftDx: new Float64Array(nmax), leftDy: new Float64Array(nmax), rightDx: new Float64Array(nmax), rightDy: new Float64Array(nmax),
+			commonDx: new Float64Array(nmax), commonDy: new Float64Array(nmax),
 			spine: SPINE.create(nmax), trial: SPINE.create(nmax), kWin: 1, kValid: false,
 			ero: 0, dep: 0, sumEro: 0, sumDep: 0,
 			neck: { i: -1, j: -1, gap: Infinity },
@@ -68,25 +69,6 @@ var SHORE = {
 		SHORE.copy(sh.tmpLX, sh.tmpLY, nl, sh.nextLX, sh.nextLY);
 		SHORE.copy(sh.tmpRX, sh.tmpRY, nr, sh.nextRX, sh.nextRY);
 		sh.nextLN = nl; sh.nextRN = nr;
-		return true;
-	},
-
-	// Smooth only the medial spine, then reconstruct both banks at their existing widths.
-	// This is common-mode regularization: unlike independent shore relaxation it cannot
-	// widen/narrow the channel or introduce a left/right pairing drift.
-	commonRelaxCandidate(sh, factor = 1) {
-		const k = SHORE.opts.commonRelax * factor;
-		if (!(k > 0) || !SHORE.validate(sh, sh.nextLN, sh.nextRN)) return true;
-		const n = sh.trial.n;
-		if (n < 3) return true;
-		for (let i = 0; i < n; i++) {
-			sh.tmpLX[i] = sh.trial.x[i]; sh.tmpLY[i] = sh.trial.y[i];
-		}
-		for (let i = 1; i < n - 1; i++) {
-			sh.tmpLX[i] += k * (sh.trial.x[i - 1] - 2 * sh.trial.x[i] + sh.trial.x[i + 1]);
-			sh.tmpLY[i] += k * (sh.trial.y[i - 1] - 2 * sh.trial.y[i] + sh.trial.y[i + 1]);
-		}
-		if (!SPINE.fromCenterline(sh.tmpLX, sh.tmpLY, sh.trial.w, n, sh.nextLX, sh.nextLY, sh.nextRX, sh.nextRY, sh.nmax)) return false;
 		return true;
 	},
 
@@ -206,6 +188,21 @@ var SHORE = {
 			sh.rightDx[i] = -nx * dr; sh.rightDy[i] = -ny * dr;
 			sumE += (eOut + eIn) * d; sumD += (dOut + dIn) * d;
 		}
+		// Filter only shared motion; the law's differential component still controls width.
+		const smooth = o.commonSmooth;
+		if (smooth > 0 && n > 4) {
+			const commonX = sh.commonDx, commonY = sh.commonDy;
+			for (let i = 0; i < n; i++) {
+				commonX[i] = (sh.leftDx[i] + sh.rightDx[i]) * 0.5;
+				commonY[i] = (sh.leftDy[i] + sh.rightDy[i]) * 0.5;
+			}
+			for (let i = 2; i < n - 2; i++) {
+				const dx = smooth * (commonX[i - 1] - 2 * commonX[i] + commonX[i + 1]);
+				const dy = smooth * (commonY[i - 1] - 2 * commonY[i] + commonY[i + 1]);
+				sh.leftDx[i] += dx; sh.leftDy[i] += dy;
+				sh.rightDx[i] += dx; sh.rightDy[i] += dy;
+			}
+		}
 		sh.ero = sumE; sh.dep = sumD;
 		return true;
 	},
@@ -216,13 +213,11 @@ var SHORE = {
 		let factor = 1;
 		for (let attempt = 0; attempt <= SHORE.opts.retries; attempt++) {
 			if (SPINE.move(sh.spine, sh.lx, sh.ly, sh.ln, sh.rx, sh.ry, sh.rn, sh.leftDx, sh.leftDy, sh.rightDx, sh.rightDy, factor, sh.nextLX, sh.nextLY, sh.nextRX, sh.nextRY)) {
-				if (SHORE.resampleCandidate(sh, sh.ln, sh.rn)) {
-					if (SHORE.commonRelaxCandidate(sh, factor) && SHORE.validate(sh, sh.nextLN, sh.nextRN)) {
-						SHORE.commit(sh, sh.nextLN, sh.nextRN);
-						sh.t += SHORE.opts.dt; sh.steps++; sh.retries = attempt;
-						sh.ero *= factor; sh.dep *= factor; sh.sumEro += sh.ero; sh.sumDep += sh.dep;
-						return true;
-					}
+				if (SHORE.resampleCandidate(sh, sh.ln, sh.rn) && SHORE.validate(sh, sh.nextLN, sh.nextRN)) {
+					SHORE.commit(sh, sh.nextLN, sh.nextRN);
+					sh.t += SHORE.opts.dt; sh.steps++; sh.retries = attempt;
+					sh.ero *= factor; sh.dep *= factor; sh.sumEro += sh.ero; sh.sumDep += sh.dep;
+					return true;
 				}
 			}
 			factor *= 0.5;
