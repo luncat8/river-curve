@@ -21,6 +21,7 @@ function straight(spine, n) {
 	near(spine.L, 20);
 	assert.equal(spine.unmatched, 0);
 	assert.equal(spine.intersections, 0);
+assert.ok(spine.maxGap <= 1);
 }
 
 const n = 41;

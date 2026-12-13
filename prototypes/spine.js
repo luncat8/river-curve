@@ -14,7 +14,7 @@ var SPINE = {
 			leftSeg: null, leftT: null, leftArc: null, rightSeg: null, rightT: null, rightArc: null,
 			rawL: null, rawR: null, rawX: null, rawY: null, rawW: null, rawS: null,
 			unmatched: 0, leftUnmatched: 0, rightUnmatched: 0, minSeparation: Infinity,
-			inconsistent: 0, crossed: 0, inverted: 0, unordered: 0, outputInvalid: 0, intersections: 0, invalid: 0,
+			inconsistent: 0, crossed: 0, inverted: 0, unordered: 0, outputInvalid: 0, intersections: 0, invalid: 0, maxGap: 0,
 			tmp: { segment: -1, fraction: 0, distance2: Infinity },
 			grid: {
 				head: null, next: null, segment: null, seen: null, long: null,
@@ -144,9 +144,14 @@ var SPINE = {
 		return len > 0 ? (tx * dy - ty * dx) / len : 0;
 	},
 
-	gridBuild(spine, lx, ly, ln, rx, ry, rn, leftLength, rightLength) {
+	bind(spine, lx, ly, ln, rx, ry, rn) {
 		const grid = spine.grid;
 		grid.lx = lx; grid.ly = ly; grid.ln = ln; grid.rx = rx; grid.ry = ry; grid.rn = rn;
+	},
+
+	gridBuild(spine, lx, ly, ln, rx, ry, rn, leftLength, rightLength) {
+		const grid = spine.grid;
+		SPINE.bind(spine, lx, ly, ln, rx, ry, rn);
 		grid.head.fill(-1);
 		grid.seen.fill(0, 0, ln + rn - 2);
 		grid.entries = 0; grid.longCount = 0; grid.stamp = 0;
@@ -300,7 +305,9 @@ var SPINE = {
 			const backPos = back.segment + back.fraction;
 			const difference = Math.abs(SPINE.at(arcA, an, backPos) - arcA[i]);
 			const eps = 1e-12 * Math.max(1, arcA[an - 1], arcB[bn - 1]);
-			const tolerance = pos <= 1e-12 || pos >= bn - 1 - 1e-12 ? eps : 0.5 * Math.max(SPINE.spacing(arcA, an, i), SPINE.spacing(arcB, bn, pos)) + eps;
+			const local = Math.max(SPINE.spacing(arcA, an, i), SPINE.spacing(arcB, bn, pos));
+			// Curved cross-sections need a width-scaled tolerance, still bounded by the scan window.
+			const tolerance = pos <= 1e-12 || pos >= bn - 1 - 1e-12 ? eps : Math.min((window + 1) * local, Math.max(0.5 * local, 0.2 * width)) + eps;
 			if (difference > tolerance) { spine.inconsistent++; continue; }
 			const leftPos = left ? i : pos, rightPos = left ? pos : i;
 			const lx = left ? ax[i] : qx, ly = left ? ay[i] : qy;
@@ -329,6 +336,7 @@ var SPINE = {
 				if (l < lastL - 1e-12 || r < lastR - 1e-12) spine.unordered++;
 				continue;
 			}
+			if (count) spine.maxGap = Math.max(spine.maxGap, l - lastL, r - lastR);
 			const grid = spine.grid;
 			const lx = SPINE.at(grid.lx, ln, l), ly = SPINE.at(grid.ly, ln, l);
 			const rx = SPINE.at(grid.rx, rn, r), ry = SPINE.at(grid.ry, rn, r);
@@ -348,7 +356,7 @@ var SPINE = {
 		const length = spine.rawS[raw - 1];
 		const sampled = ds > 0 && Number.isFinite(ds) && length > 0;
 		const target = sampled ? Math.max(2, Math.round(length / ds) + 1) : Math.max(grid.ln, grid.rn);
-		const n = Math.min(spine.capacity, sampled && raw > 1 ? target : raw, target);
+		const n = Math.min(spine.capacity, sampled && raw > 1 && spine.maxGap <= spine.window + 1 ? target : raw, target);
 		if (n < 1 || raw > 1 && !(length > 0)) return 0;
 		// Validate in scratch so a rejected update cannot overwrite the prior spine.
 		let j = 0, outLength = 0;
@@ -382,7 +390,7 @@ var SPINE = {
 
 	pair(lx, ly, ln, rx, ry, rn, spine, window = 3, ds = 0) {
 		spine.valid = false; spine.rawN = 0; spine.unmatched = 0; spine.leftUnmatched = 0; spine.rightUnmatched = 0;
-		spine.minSeparation = Infinity; spine.inconsistent = 0; spine.crossed = 0; spine.inverted = 0; spine.unordered = 0; spine.outputInvalid = 0; spine.intersections = 0; spine.invalid = 0;
+		spine.minSeparation = Infinity; spine.inconsistent = 0; spine.crossed = 0; spine.inverted = 0; spine.unordered = 0; spine.outputInvalid = 0; spine.intersections = 0; spine.invalid = 0; spine.maxGap = 0;
 		spine.window = Number.isFinite(window) ? Math.max(1, Math.floor(window)) : 3;
 		if (ln < 2 || rn < 2 || spine.capacity < 1) { spine.invalid = 1; return 0; }
 		SPINE.reserve(spine, ln, rn);
@@ -395,14 +403,83 @@ var SPINE = {
 		spine.leftUnmatched = ln - leftValid; spine.rightUnmatched = rn - rightValid;
 		spine.unmatched = spine.leftUnmatched + spine.rightUnmatched;
 		spine.rawN = SPINE.merge(spine, ln, rn);
-		if (spine.intersections || spine.rawN < 1) return 0;
+		if (spine.intersections || spine.rawN < 1 || spine.maxGap > 2 * spine.window + 1) { if (spine.maxGap > 2 * spine.window + 1) spine.invalid = 1; return 0; }
 		return SPINE.output(spine, ds);
 	},
 
 	resample(spine, ds) {
-		if (!(ds > 0) || !Number.isFinite(ds) || spine.rawN < 1) return 0;
+		if (!spine.valid || !(ds > 0) || !Number.isFinite(ds) || spine.rawN < 1) return 0;
 		spine.valid = false; spine.outputInvalid = 0;
 		return SPINE.output(spine, ds);
+	},
+
+	mapShore(positions, n, dx, dy, shoreN, x, y, outX, outY, factor) {
+		let j = 0;
+		for (let i = 0; i < shoreN; i++) {
+			while (j < n - 2 && positions[j + 1] < i) j++;
+			let f = 0, k = j;
+			if (i <= positions[0]) { k = 0; f = 0; }
+			else if (i >= positions[n - 1]) { k = n - 1; f = 0; }
+			else {
+				const span = positions[j + 1] - positions[j];
+				f = span > 0 ? (i - positions[j]) / span : 0;
+			}
+			const ax = k === n - 1 ? dx[k] : dx[k] + (dx[k + 1] - dx[k]) * f;
+			const ay = k === n - 1 ? dy[k] : dy[k] + (dy[k + 1] - dy[k]) * f;
+			outX[i] = x[i] + ax * factor; outY[i] = y[i] + ay * factor;
+		}
+	},
+
+	move(spine, lx, ly, ln, rx, ry, rn, leftDx, leftDy, rightDx, rightDy, factor, outLX, outLY, outRX, outRY) {
+		if (!spine.valid || spine.n < 2 || !Number.isFinite(factor)) return false;
+		SPINE.mapShore(spine.leftPos, spine.n, leftDx, leftDy, ln, lx, ly, outLX, outLY, factor);
+		SPINE.mapShore(spine.rightPos, spine.n, rightDx, rightDy, rn, rx, ry, outRX, outRY, factor);
+		return true;
+	},
+
+	scaleShore(positions, n, x, y, shoreN, centerX, centerY, scale, outX, outY) {
+		let j = 0;
+		for (let i = 0; i < shoreN; i++) {
+			while (j < n - 2 && positions[j + 1] < i) j++;
+			let cx = centerX[0], cy = centerY[0];
+			if (i >= positions[n - 1]) { cx = centerX[n - 1]; cy = centerY[n - 1]; }
+			else if (i > positions[0]) {
+				const span = positions[j + 1] - positions[j];
+				const f = span > 0 ? (i - positions[j]) / span : 0;
+				cx = centerX[j] + (centerX[j + 1] - centerX[j]) * f;
+				cy = centerY[j] + (centerY[j + 1] - centerY[j]) * f;
+			}
+			outX[i] = cx + (x[i] - cx) * scale; outY[i] = cy + (y[i] - cy) * scale;
+		}
+	},
+
+	scaleWidth(spine, lx, ly, ln, rx, ry, rn, scale, outLX, outLY, outRX, outRY) {
+		if (!spine.valid || spine.n < 2 || !(scale > 0) || !Number.isFinite(scale)) return false;
+		SPINE.scaleShore(spine.leftPos, spine.n, lx, ly, ln, spine.x, spine.y, scale, outLX, outLY);
+		SPINE.scaleShore(spine.rightPos, spine.n, rx, ry, rn, spine.x, spine.y, scale, outRX, outRY);
+		return true;
+	},
+
+	fromCenterline(x, y, w, n, lx, ly, rx, ry, capacity) {
+		if (n < 2 || n > capacity) return 0;
+		for (let i = 0; i < n; i++) {
+			const a = i > 0 ? i - 1 : i, b = i < n - 1 ? i + 1 : i;
+			const width = typeof w === 'number' ? w : w[i];
+			if (!(Math.hypot(x[b] - x[a], y[b] - y[a]) > 0) || !(width > 0) || !Number.isFinite(width)) return 0;
+		}
+		for (let i = 0; i < n; i++) {
+			const a = i > 0 ? i - 1 : i, b = i < n - 1 ? i + 1 : i;
+			const dx = x[b] - x[a], dy = y[b] - y[a], len = Math.hypot(dx, dy);
+			const width = typeof w === 'number' ? w : w[i];
+			const nx = -dy / len * width * 0.5, ny = dx / len * width * 0.5;
+			lx[i] = x[i] + nx; ly[i] = y[i] + ny;
+			rx[i] = x[i] - nx; ry[i] = y[i] - ny;
+		}
+		return n;
+	},
+
+	toCenterline(lx, ly, ln, rx, ry, rn, spine, window = 3, ds = 0) {
+		return SPINE.pair(lx, ly, ln, rx, ry, rn, spine, window, ds);
 	}
 };
 

@@ -7,6 +7,7 @@ is only a scaffold; the law probes run headlessly and use the same classic scrip
 law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
+shore.js   owns two shore curves, resampling, section displacements, and neck diagnostics.
 ```
 
 ## run
@@ -16,14 +17,25 @@ node experiments/law_probe.js             # fixed-key scenario metrics
 node experiments/law_probe.js clear      # clear-water scenario only
 node experiments/width_behavior.js       # regression checks for widening and Q response
 node experiments/spine_pairing.js        # correspondence, crossings, and spine resampling
+node experiments/shore_geometry.js       # shore motion, Q scaling, and conversion
 ```
 
 ## spine
 
 `SPINE.pair(lx, ly, ln, rx, ry, rn, spine, window, ds)` returns the number of paired sections.
 `ds` is optional; without it the output is capped at the denser shore's count. `leftPos` and
-`rightPos` hold continuous shore positions for each section. `unmatched` and `minSeparation`
-report the latest attempt; a failed attempt preserves the previous spine and sets `valid = false`.
+`rightPos` hold continuous shore positions for each section. `unmatched`, `maxGap`, and
+`minSeparation` report the latest attempt; a failed attempt preserves the previous spine and
+sets `valid = false`.
+`SPINE.fromCenterline` offsets a centerline into shores; `SPINE.toCenterline` builds the paired
+spine without re-simulating. `SPINE.scaleWidth` scales the paired separation about its midpoint.
+
+## shores
+
+`SHORE.initLine` builds a reach, `SHORE.step` applies the shared law to independent shores, and
+`SHORE.setQ` applies the Manning width ratio. Failed geometry updates halve displacement and
+retry; `rejected` counts steps that could not be committed. `SHORE.step` reports erosion and
+deposition totals but leaves source feed, advection, and cutoff retirement to `river.js`.
 
 ## width behavior
 

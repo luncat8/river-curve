@@ -2,4 +2,5 @@
 
 Current work is the headless simulation prototype; `index.html` is only a scaffold.
 
-Run `node experiments/law_probe.js` for scenario metrics, `node experiments/width_behavior.js` for width-regression checks, and `node experiments/spine_pairing.js` for two-shore correspondence checks.
+Run `node experiments/law_probe.js` for scenario metrics and `node experiments/width_behavior.js` for width-regression checks.
+Run `node experiments/spine_pairing.js` for correspondence and `node experiments/shore_geometry.js` for shore geometry checks.
