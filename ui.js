@@ -266,10 +266,6 @@ const UI = {
 				input.checked = !!spec.get();
 			}
 		}
-		if (ui.refs.seed) {
-			ui.refs.seed.input.value = P.seed;
-			if (ui.refs.seed.out) ui.refs.seed.out.textContent = String(P.seed);
-		}
 		UI.syncButtons(ui);
 	},
 	// source list rows: selected source gets a nearby Q slider updating it live

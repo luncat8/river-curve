@@ -82,6 +82,19 @@ The Fable prototype is the primary curve/topology reference (see `plan.md`). Its
 - `remesh.ts`: `adaptEdgeLengths` caps split/collapse counts per step (28 splits, 20 collapses) to bound frame cost, uses hop-neighborhood exclusion before a collapse (so a collapse cannot fold nearby geometry), and rejects unsafe collapses. A per-step cap is worth borrowing for the river remesh when point counts are large.
 - `cleanupDrainedCells` deletes standalone small loops with low gas — off limits for river oxbows/history. Acute degree-4 contacts as two Y junctions remain optional, not a river default.
 
+## `arena/d17b1254` — migration fixture hardening (plan-central-line acceptance)
+
+### Reusable skills
+- Non-vacuous migration acceptance: known-shift moving-sine sign fixture (±3 rows) through the identical detrended cross-correlation, parabolic sub-row refinement, migration-off static control (noise floor exactly 0), strong seed with a signed downstream threshold, inflection-wavelength hold, zigzag bound, and the weak seed as expected-failure control.
+- Lag ablation: the causal EMA lag's translation drive is ωτ/(1+(ωτ)²), maximal at ωτ = 1 — LAG_WIDTHS 2.5 is already optimal at the default width; no-lag kills downstream translation (0.59 → 0.01 rows), lag×4 attenuates it (0.32).
+
+### Pitfalls / non-adoptions
+- Vacuous assertions: `Math.abs(shift) >= 0` and always-true OR branches let a static in-place bend pass migration acceptance. When reading a fixture, check its numeric bounds before trusting a green run.
+- Sign-fixture correlation ceiling: two sines Δ rows apart correlate at cos(Δφ) (≈ 0.975 for 3 of 60 rows), so demanding corr ≈ 1 fails by construction; a linear detrend also recovers ~17% low at window ≈ 1 period (mean detrend recovers exactly but leaves real tilt in). Keep the linear detrend for the sim measurement and bound the synthetic recovery instead.
+- Elastic self-brake: bends tighten while evolving (turn 35° → 61°, gain 0.42 → 0.15), so migration decelerates by design. Disabling the limit destabilizes (w 12 → 16, translation reverses) — do not "fix" slow migration by raising elasticLimit.
+- Terrain band: heights are capped at the noise base (≤ 0.1), so a swept bank band has bounded cut volume; keep an eye on it for very long runs where the bank stops meeting fresh cells.
+- `lag()` is the downstream-translation engine of the one-curve mode (ablation: translation → 0.01 without it) — do not simplify it away as smoothing overhead.
+
 ## How the current plans changed
 
 - Shared flow/GUI: explicit units, source/recycle ownership, no flat fallback, Q-decrease reference delta (not ratio), separate geometry/flow and browser/headless validation.
