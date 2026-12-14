@@ -118,6 +118,54 @@ const components = mesh => {
 	console.log('scenario=topo_hop_guard merged=0');
 }
 
+// a crossing near an edge's first endpoint reuses that endpoint and splits only the opposite edge
+{
+	const mesh = TOPO.create();
+	const a = TOPO.addVert(mesh, 0, 0), b = TOPO.addVert(mesh, 10, 0);
+	const c = TOPO.addVert(mesh, 1, -10), d = TOPO.addVert(mesh, 1, 10);
+	TOPO.addEdge(mesh, a.id, b.id, 1, 2);
+	TOPO.addEdge(mesh, c.id, d.id, 3, 4);
+	const touchDist = TOPO.opts.touchDist;
+	TOPO.opts.touchDist = 0.1;
+	assert.equal(TOPO.merge(mesh), 1);
+	TOPO.opts.touchDist = touchDist;
+	assert.equal(TOPO.firstCrossing(mesh), null, 'the endpoint crossing is connected');
+	assert.equal(mesh.edges.length, 3);
+	assert.ok(mesh.edges.every(e => e.v0 !== e.v1), 'splitting cannot create a self-loop');
+	assert.equal(degree(mesh, a.id), 3);
+	const halves = mesh.edges.filter(e => e.sideA === 3 || e.sideB === 4);
+	assert.equal(halves.length, 2);
+	assert.ok(halves.every(e => e.sideA === 3 && e.sideB === 4), 'both split halves retain side labels');
+	console.log('scenario=topo_cross_endpoint reused=1 self_loops=0');
+}
+
+// repeated bounded passes settle a dense grid of crossings into one connected planar mesh
+{
+	const mesh = TOPO.create();
+	for (let i = 0; i < 5; i++) {
+		const p = -40 + i * 20;
+		const h0 = TOPO.addVert(mesh, -50, p), h1 = TOPO.addVert(mesh, 50, p);
+		const v0 = TOPO.addVert(mesh, p, -50), v1 = TOPO.addVert(mesh, p, 50);
+		TOPO.addEdge(mesh, h0.id, h1.id, i + 1, i + 11);
+		TOPO.addEdge(mesh, v0.id, v1.id, i + 21, i + 31);
+	}
+	let passes = 0;
+	while (TOPO.firstCrossing(mesh) && passes < 12) {
+		TOPO.merge(mesh);
+		passes++;
+	}
+	assert.equal(TOPO.firstCrossing(mesh), null, 'successive capped passes remove every crossing');
+	assert.ok(passes > 1 && passes <= 12, 'the fixture exercises more than one bounded pass');
+	assert.equal(mesh.verts.filter(v => degree(mesh, v.id) === 4).length, 25, 'each grid contact is a shared junction');
+	assert.equal(mesh.edges.length, 60, 'each of the ten lines is split at all five crossings');
+	assert.equal(components(mesh), 1, 'all curves form one connected mesh');
+	assert.ok(mesh.edges.every(e =>
+		(e.sideA >= 1 && e.sideA <= 5 && e.sideB === e.sideA + 10) ||
+		(e.sideA >= 21 && e.sideA <= 25 && e.sideB === e.sideA + 10)
+	), 'every split segment retains its source-side labels');
+	console.log(`scenario=topo_contact_stress passes=${passes} junctions=25 edges=60 components=1 crossings=0`);
+}
+
 // two figures crossing at two points merge into one connected mesh with shared junctions
 {
 	const mesh = TOPO.create();

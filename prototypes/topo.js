@@ -35,6 +35,13 @@ var TOPO = {
 		return e;
 	},
 
+	splitAt(mesh, edge, vertex) {
+		if (edge.v0 === vertex.id || edge.v1 === vertex.id) return;
+		const oldV1 = edge.v1;
+		edge.v1 = vertex.id;
+		TOPO.addEdge(mesh, vertex.id, oldV1, edge.sideA, edge.sideB);
+	},
+
 	killVert(mesh, id) {
 		const i = mesh.verts.findIndex(v => v.id === id);
 		if (i >= 0) mesh.verts.splice(i, 1);
@@ -266,24 +273,11 @@ var TOPO = {
 					else if (len1 * (1 - hit.t) < o.endReuse) r1 = vb;
 					if (len2 * hit.s < o.endReuse) r2 = vc;
 					else if (len2 * (1 - hit.s) < o.endReuse) r2 = vd;
-					if (r1 && !adj.get(r1.id)?.has(e2.v0) && !adj.get(r1.id)?.has(e2.v1)) {
-						jv = r1;
-						const oldD = e2.v1;
-						e2.v1 = jv.id;
-						TOPO.addEdge(mesh, jv.id, oldD, e2.sideA, e2.sideB);
-					} else if (r2 && !adj.get(r2.id)?.has(e1.v0) && !adj.get(r2.id)?.has(e1.v1)) {
-						jv = r2;
-						const oldB = e1.v1;
-						e1.v1 = jv.id;
-						TOPO.addEdge(mesh, jv.id, oldB, e1.sideA, e1.sideB);
-					} else {
-						jv = TOPO.addVert(mesh, hit.x, hit.y);
-						const oldB = e1.v1, oldD = e2.v1;
-						e1.v1 = jv.id;
-						e2.v1 = jv.id;
-						TOPO.addEdge(mesh, jv.id, oldB, e1.sideA, e1.sideB);
-						TOPO.addEdge(mesh, jv.id, oldD, e2.sideA, e2.sideB);
-					}
+						if (r1 && !adj.get(r1.id)?.has(e2.v0) && !adj.get(r1.id)?.has(e2.v1)) jv = r1;
+					else if (r2 && !adj.get(r2.id)?.has(e1.v0) && !adj.get(r2.id)?.has(e1.v1)) jv = r2;
+					else jv = TOPO.addVert(mesh, hit.x, hit.y);
+					TOPO.splitAt(mesh, e1, jv);
+					TOPO.splitAt(mesh, e2, jv);
 					splitSet.add(i); splitSet.add(j);
 					crossed++;
 					done++;

@@ -30,6 +30,14 @@ decisions: the face walk takes the ring predecessor of the twin (left side insid
 pitfalls: a text patch anchored on a comment that had already moved silently dropped a helper (`solve2 is not a function`) — grep the anchor after each patch; a second `FACES.build` in a fixture votes against the labels of the first. Full notes in findings.
 next: wire the bodies into the shores mode — face id on the reach, face `Q` through `RIVER.setQ`, union-of-faces drawing, sources as vertices
 
+## collision split endpoint guard
+changed: prototypes/topo.js fix — endpoint-aware edge splitting reuses a near crossing endpoint without producing a self-loop
+changed: experiments/topo_merge.js test — endpoint split guard plus a dense 5×5 contact grid settled through repeated bounded passes
+validation: L0 `node --check`; L1 `topo_merge` passes — grid settles in 5 passes to 25 degree-4 junctions, 60 edges, one component, zero crossings; `face_vote` passes.
+decisions: use the selected shared junction on both crossed edges, but split only edges that do not already end there; this handles either segment orientation and preserves `sideA`/`sideB`.
+pitfalls: the prototype `remesh.ts` endpoint-reuse branch always rewired `v1`, which self-looped when reusing `v0`; reference commit `2c74274`.
+next: stress repeated merge with near-tangent contacts, junction-adjacent crossings, and post-relaxation geometry.
+
 ## junction flow rule (draft: split by height difference x width)
 changed: prototypes/node.js feature — junction split is now outlet head drop x width (`NODE.drive`)
 changed: experiments/node_cross.js fix — bifurcation expectation follows the new split
