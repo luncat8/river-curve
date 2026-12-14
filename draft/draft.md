@@ -2,7 +2,7 @@
 
 Goal: game river simulation, self-balancing, smooth behavior
 
-River = two bank curves: left and right (no segments, no central curve). Optional mode (version E1): centerline + per-segment width (is segments good?).
+River = two bank curves: left and right (no segments, no central curve) in the physical-bank modes. Optional centerline mode is rethought: one clean curve per reach, with virtual width; shores are not physical geometry.
 River bed height is assumed equal between banks.
 Water-surface slope along the flow direction drives speed.
 River start from source in center of top half of map with Water amount Q
@@ -22,7 +22,7 @@ curvature (water wrapping toward the shore) → faster erosion.
 - Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in
   the Manning reference width; the eroded widening history remains as a relative excess.
 
-shores cannot cross by construction; zero separation is contact, not a positive width floor.
+Physical shores cannot cross by construction; zero separation is contact, not a positive width floor. Virtual shores in centerline mode may intersect and are ignored.
 
 no disappearing of water or removing curves
 
@@ -47,15 +47,10 @@ no any unnatural 'nodes' on intersections, etc. shores curves just merging and r
 other things similar to existing model : erosion and deposition depends on shores angle and speed of flow
 
 
-### central_line mode
+### central_line mode — rethought: one curve
 
-it cant simulate river properly in general scope. but it may be easy and simple to implement.
-Centerline good for first because we can debug erosion rate and see visual behavior of just central line without care of shores intersection.
-crossing node split flow:
-according to width and speeds of streams 
-or
-according to height difference
-probably both approach will work
+The river is just one clean centerline curve per reach. Width is stored virtually at arc-length samples; the two shores are virtual, may intersect, and do not need to be drawn or topology-resolved. Do not spend geometry work on those shores. An optional debug view may show them, but the normal view is only the centerline.
+A crossing may still create a flow bookkeeping node for Q/sediment splitting (head difference and conductance); a circle is optional debug only, not part of the river geometry. This mode is a simple reference/debug model, not a prerequisite for the other modes.
 
 
 ### Water body + extracted shores mode
@@ -89,7 +84,7 @@ visually it is not difficult to connect intersected curves,
 but without distribution nodes it looks like flow will break because we cant calculate river width properly in intersections. but if you can suggest something simple and good solve such cases without addition entities but with only 2 river shores curves - this will be good.  
 
 
-keep distribution nodes for simple mode with central line - create just circle node and calculate currents split. this is not special case: any intersection create such node (you may think about it as a lake) until we found better way to draw and represent it) then calculate in-out as current flow. rivers old leftovers and lakes possible. 
+Central-line mode may use a flow bookkeeping node at any intersection; a circle is optional debug only, not a physical river entity. The normal view remains one clean curve per reach. Virtual shore intersections are ignored. In physical-bank modes, use a wet face/control volume derived from the shores instead of a standalone distribution node. Old river leftovers and lakes may remain.
 
 
 
@@ -100,13 +95,14 @@ keep distribution nodes for simple mode with central line - create just circle n
 
 amount of water -> river width : use Q + hydraulic geometry
 
-**Conserve mass.** Eroded volume = deposited volume + flow out from the map
-- source loop with out of map sink to keep mass.
-- clear water source, lost out of map dissolved in water
+**Conserve mass.** Eroded volume = deposited volume + flow out from the map + change in suspended storage.
+- Source sediment setting: `clear | Recycle sink sediment to sources`; `clear` is default.
+- Clear water sources inject no sediment; eroded load is carried to the sink. Recycle is optional and returns sink sediment to active sources weighted by Q; if none are active, retain it in a pending ledger.
 
 ## implementation sketch
 
-- both models share code when possible
+- Implement common flow math and GUI first; then implement all water modes in parallel.
+- Share hydraulics, sediment budgets, source/sink controls and rendering contracts. Mode-specific geometry stays separate.
 
 ## heightmap
 
@@ -126,6 +122,8 @@ problem of water height - i afraid it will not good work without 3d river bed an
 
 - erosion threshold
 - deposition threshold
+- source sediment: `clear | Recycle sink sediment to sources` (`clear` default)
+- water solver mode selector: central-line, two shores, gas pressure P1, water body + extracted shores, spline + contour shores
 - simulation speed
 - click to spawn/remove water source. slider near it to set Q
 - heightmap slope angle (draw heightmap slope, easy to implement as editable triangle under other heightmap features, so slider may increase it across may according to Y), 
@@ -142,7 +140,7 @@ canvas px-per-cell - fit to reasonable, keep aspect ratio, right side on horizon
 
 ## plan
 
-you may start with central line mode, make universal river formula that determine how curves behave and meandering, then add heightmap and ensure start water gradually frow by smooth height gradient.
+Start with common flow math and GUI, then implement modes in parallel; centerline is not a prerequisite. Named plans: [overview](../plan.md), [shared flow and GUI](../plan-flow-gui.md), [central-line](../plan-central-line.md), [two shores](../plan-two-shores.md), [gas pressure P1](../plan-gas-pressure.md), [water body + extracted shores](../plan-water-body.md), [spline + contour shores](../plan-spline-contours.md), [erosion modes](../plan-erosion.md), [tight-angle rules](../plan-tight-angle.md).
 
 
 
