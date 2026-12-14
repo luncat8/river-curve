@@ -63,6 +63,9 @@ discharge.slope = 1;
 ring.sent = 100;
 NODE.walk(storage, true);
 close(basin.settled, 5); close(basin.settledTotal, 95); close(discharge.load, 95);
+// A routed query reads the same state without draining it.
+NODE.route(storage);
+close(basin.settled, 5); close(basin.settledTotal, 95);
 NODE.walk(storage, true);
 close(basin.settled, 0.25); close(basin.settledTotal, 99.75); close(discharge.load, 4.75);
 console.log('scenario=node_graph confluence=pass split=pass retention=pass cycle=pass storage=pass');
