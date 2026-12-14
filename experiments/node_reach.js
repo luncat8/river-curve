@@ -50,7 +50,7 @@ function line(x0, y0, x1, y1, q, width, amp = 0) {
 	return reach;
 }
 
-// discharge and load follow conductance; bound reaches ignore LAW.p.supply
+// discharge and load follow head drop x width; bound reaches ignore LAW.p.supply
 const splitG = NODE.create();
 const source = NODE.addNode(splitG, 'source', 18, 9);
 const lake = NODE.addNode(splitG, 'lake');

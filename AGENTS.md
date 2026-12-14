@@ -54,7 +54,8 @@ getObj().data().action()
 	prototypes/map.js    — owns seeded terrain, sample-time gradient, and erodibility. edit for terrain dimensions, noise, sampling, palette.
 	prototypes/law.js    — owns hydraulics, section rates, source capacity, turn damping. edit for speed/erosion/deposition formulas and constants.
 	prototypes/curve.js  — owns one centerline's sections, Q scaling, resampling, lagged curvature, and cutoff.
-	prototypes/spine.js  — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity.
+	prototypes/spine.js    — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity.
+	prototypes/topo.js     — owns the curve mesh: touch merge, crossing connect, acute-junction resolve, length adapt, loop pop. edit for merge thresholds, collapse guards, bridge length.
 	prototypes/shore.js  — owns two shore curves, resampling, section displacements, and neck diagnostics.
 	prototypes/water.js  — owns step dispatch and centerline-to-shore conversion.
 	prototypes/river.js  — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
@@ -113,6 +114,9 @@ getObj().data().action()
 ## Validation
 
 Scope = blast radius of the change. Never "run everything to be safe".
+
+Rule: never run full tests without need. run partial per task — only the experiments covering
+the areas that task touches, nothing more. the full suite runs at L2 only.
 
 | Level | What | When | Cost |
 |---|---|---|---|

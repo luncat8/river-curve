@@ -124,7 +124,8 @@ assert.equal(bg.nodes.length, 4);
 assert.equal(NODE.step(bg), true);
 close(qsum(bs1.incoming) + bs1.sourceQ, 16);
 close(qsum(bs1.outgoing), 16);
-assert.ok(bs1.outgoing[1].q > bs1.outgoing[0].q, 'the shorter branch takes more');
+// the split is head drop x width (S*L*w): the branch spanning the bigger height difference takes more
+assert.ok(bs1.outgoing[0].q > bs1.outgoing[1].q, 'the bigger height difference takes more');
 for (let i = 0; i < 30; i++) assert.equal(NODE.step(bg), true);
 assertLedger(bg);
 console.log('scenario=node_cross_bifurcation edges=' + bg.edges.length +

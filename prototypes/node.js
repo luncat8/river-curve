@@ -1,6 +1,6 @@
 // owns: directed reach topology, conservative node flow, transactional splits, neck detaches,
 // and inter-reach contact joins
-// edit for: graph validation, conductance, reach binding, split rewiring, loop settling, joins
+// edit for: graph validation, junction split, reach binding, split rewiring, loop settling, joins
 
 var NODE = {
 	// Scans for a throat every N steps per reach. Separate from RIVER.cutoffEvery, which still owns
@@ -85,8 +85,10 @@ var NODE = {
 		return { edge, side, old, solo };
 	},
 
-	conductance(edge) {
-		return edge.width * edge.depth * Math.sqrt(Math.max(0, edge.slope)) / Math.max(edge.length, edge.width);
+	// Junction split is the draft's rule: an outlet draws in proportion to the height difference
+	// it spans (slope * length) times its width, so a zero-drop ring or flat outlet takes nothing.
+	drive(edge) {
+		return Math.max(0, edge.slope) * edge.length * edge.width;
 	},
 
 	pull(graph) {
@@ -142,7 +144,7 @@ var NODE = {
 				q += edge.q;
 				load += useSent ? edge.sent : edge.load;
 			}
-			for (let k = 0; k < node.outgoing.length; k++) total += NODE.conductance(node.outgoing[k]);
+			for (let k = 0; k < node.outgoing.length; k++) total += NODE.drive(node.outgoing[k]);
 			const routed = total > 0 && q > 0;
 			const released = useSent && routed ? node.settled * (1 - NODE.holdFraction) : 0;
 			load += released;
@@ -155,7 +157,7 @@ var NODE = {
 			if (routed) { node.settledTotal += released; node.settled -= released; }
 			for (let k = 0; k < node.outgoing.length; k++) {
 				const edge = node.outgoing[k];
-				const fraction = total > 0 ? NODE.conductance(edge) / total : 0;
+				const fraction = total > 0 ? NODE.drive(edge) / total : 0;
 				edge.q = q * fraction;
 				edge.load = q > 0 ? load * fraction : 0;
 				if (!useSent) continue;

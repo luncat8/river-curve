@@ -87,13 +87,13 @@ used for the clear-water widening check.
 ## node routing prototype
 
 `NODE.create`, `addNode`, and `addReach` build a directed graph; `compile` rejects cycles
-and computes flow order. `route` distributes source flow and load by reach conductance and
-records inputs with no conducting outlet as `retainedQ` and `retainedLoad`. These are rates
-for the current routing pass; `step` additionally stores a lake's incoming sent load whenever
+and computes flow order. `route` distributes source flow and load by outlet drive (the height
+difference an outlet spans times its width) and records inputs with no driving outlet as
+`retainedQ` and `retainedLoad`. These are rates for the current routing pass; `step` additionally stores a lake's incoming sent load whenever
 it has no conducting flow path. Stored load is released by `holdFraction` only when a path
 conducts. Algebraic `route` remains a read-only query and never drains or adds to storage.
 
-`addReach(..., reach)` binds a shore reach. `NODE.step` refreshes conductance from that
+`addReach(..., reach)` binds a shore reach. `NODE.step` refreshes outlet drive from that
 reach, walks in flow order, and injects each node's inlet from upstream `sent` (this step's
 export), not from the algebraic `load`. Bound reaches ignore `LAW.p.supply`; `sourceLoad` is
 the inlet. `NODE.split(graph, edge, at)` cuts the banks at a spine index, moves sediment
