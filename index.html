@@ -1,11 +1,54 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<meta name="theme-color" content="#071316">
+<title>River Curve · field simulator</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="canv"></canvas>
+<div id="app-root">
+	<header class="topbar">
+		<a class="brand" href="#" aria-label="River Curve home"><span class="brand-mark">≈</span><span>RIVER<span class="brand-light">CURVE</span></span></a>
+		<div class="top-meta"><span class="live-dot"></span><span id="status-line">Preparing terrain…</span></div>
+		<div class="top-actions">
+			<button id="pause-action" class="quiet-button" type="button">Pause</button>
+			<button id="reset-action" class="reset-button" type="button"><span>↻</span> Reset scenario</button>
+		</div>
+	</header>
+	<main class="workspace">
+		<aside class="settings">
+			<div class="panel-heading"><div class="eyebrow">MODEL CONTROLS</div><h1>Field settings</h1><p>Adjust parameters live; the water keeps moving.</p></div>
+			<div id="settings-panel"></div>
+			<div class="panel-divider"></div>
+			<div class="source-help"><span class="help-icon">＋</span><div><strong>Place a source</strong><p>Move over the map to choose discharge, then click to add. Click a source to remove it.</p></div></div>
+			<div class="panel-footer"><span>DETERMINISTIC SCENARIO</span><span class="seed-value">SEED 1729</span></div>
+		</aside>
+		<section class="map-section" aria-label="Interactive river map">
+			<div class="map-toolbar"><div><div class="eyebrow">LIVE SIMULATION</div><h2>Catchment study <span class="map-coordinate">· 128 × 256 cells</span></h2></div><div class="map-actions"><button id="engine-action" class="map-button" type="button">Geometry · shores</button></div></div>
+			<div id="map-wrap" class="map-wrap">
+				<canvas id="river-canvas" aria-label="River simulation map. Click to place or remove a source."></canvas>
+				<div class="map-badge"><span class="compass">N</span><span>UPSTREAM</span></div>
+				<div id="source-popover" class="source-popover" hidden></div>
+				<div id="map-legend" class="map-legend">Water · banks and bed</div>
+			</div>
+			<div class="map-caption"><span><i class="caption-dot"></i> Live water geometry</span><span>Sources route to the shared outlet</span></div>
+		</section>
+	</main>
+	<footer class="footer"><span>RIVER CURVE <span class="footer-separator">/</span> HYDRAULIC MORPHODYNAMICS</span><span>SIMULATION PREVIEW <span class="footer-separator">·</span> NO SCENARIO SAVED</span></footer>
+</div>
+<script src="prototypes/map.js"></script>
+<script src="prototypes/law.js"></script>
+<script src="prototypes/curve.js"></script>
+<script src="prototypes/spine.js"></script>
+<script src="prototypes/shore.js"></script>
+<script src="prototypes/river.js"></script>
+<script src="prototypes/node.js"></script>
+<script src="prototypes/water.js"></script>
+<script src="prototypes/render.js"></script>
+<script src="prototypes/ui.js"></script>
+<script src="prototypes/world.js"></script>
+<script src="main.js"></script>
 </body>
 </html>

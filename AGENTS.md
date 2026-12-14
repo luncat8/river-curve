@@ -51,17 +51,20 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
-	law.js     — owns hydraulics, section rates, source capacity, turn damping. edit for speed/erosion/deposition formulas and constants.
-	curve.js   — owns one curve's section series: resample (single and L/R pair), Q width scaling, grow, curvature, k-lag, cutoff. edit for arc-length grid, hydraulics, curvature/lag formulas.
-	spine.js   — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity. edit for projections, crossings, Q scaling, and centerline conversion.
-	shore.js   — owns two shore curves, resampling, section displacements, and neck diagnostics. edit for geometry retries and shore state.
-	water.js   — owns the step pipeline and engine dispatch (centerline, shores, graph). edit for step order, solver modes, shore rates.
-	river.js   — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
-	node.js    — owns directed graph topology, conservative node flow, reach binding, transactional splits, neck detach, and inter-reach intersection joins.
-	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
-	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
-	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
+	prototypes/map.js    — owns seeded terrain, sample-time gradient, and erodibility. edit for terrain dimensions, noise, sampling, palette.
+	prototypes/law.js    — owns hydraulics, section rates, source capacity, turn damping. edit for speed/erosion/deposition formulas and constants.
+	prototypes/curve.js  — owns one centerline's sections, Q scaling, resampling, lagged curvature, and cutoff.
+	prototypes/spine.js  — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity.
+	prototypes/shore.js  — owns two shore curves, resampling, section displacements, and neck diagnostics.
+	prototypes/water.js  — owns step dispatch and centerline-to-shore conversion.
+	prototypes/river.js  — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
+	prototypes/node.js   — owns directed graph topology, conservative flow, reach binding, splits, detach, and intersection joins.
+	prototypes/render.js — owns canvas sizing, terrain and river draw paths, and diagnostic ramps.
+	prototypes/ui.js     — owns settings controls, row specs, and placement slider.
+	style.css            — owns browser layout and visual styling.
+	index.html           — owns page structure and classic-script load order.
+	prototypes/world.js  — owns the interactive graph, source lifecycle, deterministic reset, and frame stepping.
+	main.js              — owns the root, DOM lookup, event wiring, and browser boot; implements no simulation logic.
 	experiments/ — node measurement scripts.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
@@ -138,7 +141,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 
 ## current workstream
 
-0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; splits and intersects are transactional and roll back to identical topology. `NODE.crossScan` joins any contact pair every `NODE.cutoffEvery` steps: mid×mid inserts a lake, an endpoint contact attaches to the endpoint's own node (feeder junction, confluence at the mouth), shared-node pairs are skipped. `NODE.detachAll` detaches a neck into a `Q = 0` ring; ring load settles at the lake and 5% remains on each routed step. The global ledger archives removed-reach history in `graph.eroPast`/`depPast` (see `experiments/node_global.js`). `RIVER.cutoffEvery` stays 0 because that splice is single-spine only. Next: GUI wiring per `gui.1-plan.md` (deferred).
+0.4.0 graph: `NODE.step` routes bound reaches from upstream exports; transactional splits, intersections, and neck detaches preserve topology and ledger closure. `NODE.crossScan` inserts lakes for mid×mid contact, joins endpoint contacts at their existing nodes, and skips shared-node pairs. A detached throat is a `Q = 0` self-edge; its settled load releases with 5% retained per routed step. Removed-reach history is archived in `graph.eroPast`/`depPast`; `RIVER.cutoffEvery` stays 0 because its splice is single-spine only. `gui.1` now provides the row-driven browser controls, seeded terrain, graph source placement/removal, and diagnostic render modes. Next: deferred lake-retention comparisons in `gui.1-plan.md`.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

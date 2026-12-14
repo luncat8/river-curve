@@ -1,9 +1,9 @@
 # prototypes
 
-The shared section law and centerline engine are the current simulation prototype. `index.html`
-is only a scaffold; the law probes run headlessly and use the same classic scripts as the browser.
+The browser GUI is a file-friendly classic-script application with a seeded terrain map, shore-reach graph, and headless experiment suite.
 
 ```
+map.js     owns seeded terrain, sample-time gradient, and erodibility.
 law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
@@ -11,6 +11,10 @@ shore.js   owns two shore curves, resampling, section displacements, and cutoff 
 river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement, slice transfer.
 node.js    owns directed graph ordering, node flow, reach binding, and transactional splits.
 water.js   owns engine step dispatch, including the graph walk, and centerline-to-shore conversion.
+render.js  owns the canvas, terrain, view modes, and diagnostic overlays.
+ui.js      owns the row-driven settings panel and source-placement control.
+world.js   owns the live scenario, graph sources, reset, and animation stepping.
+main.js    owns browser boot and event wiring.
 ```
 
 ## run
