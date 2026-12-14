@@ -36,7 +36,7 @@ References: [Fable simulation](prototype/curve/soap-bubble-simulation/claude-fab
 - One cross-section solver computes outward displacements `dnL`, `dnR` and sediment `load`. Centerline mode applies `Δcenter = normal·(dnL−dnR)/2`, `Δw = dnL+dnR`; its shores remain virtual. Two-shore mode applies displacements to real banks using temporary medial/normal correspondence, not a stored centerline or bank-arc index pairing.
 - Junctions use a wet face/control volume derived from shores; no standalone node or visible circle in physical-bank modes. Centerline may use a flow bookkeeping node; a circle is optional debug only. Balance `ΣQ_in = ΣQ_out + Δstorage` and `Σload_in = Σload_out + Δstored_load`; route only downhill using positive head drop and conductance (candidate `G ∝ w·d·√S/max(L,w)`). Distribute sediment by outgoing Q; retain water in isolated/zero-drop loops.
 - `v = Q/(w·d)` for `w > 0`; zero-width contact has no through-flow. Virtual `d` is fixed and shared in the baseline; bed height is equal between banks. Fixed-bed head is terrain height plus global tilt. Manning reference: `w_ref = Q·n/(d^(5/3)·√S)` for `S > 0`, with roughness `n`; flat head means no flow.
-- `w_ref` seeds reaches and tracks Q/tilt changes; never snap live width to equilibrium. A Q decrease changes wet width by `Δw_ref`, preserving eroded `w_excess`. Removing a source stops future input, not stored water.
+- `w_ref` seeds reaches and tracks Q/tilt changes; never snap live width to equilibrium. A Q decrease changes wet width by `Δw_ref`, preserving eroded `w_excess`. Removing a source stops future input, not stored water. At flat head, retain water rather than routing it by width alone.
 
 ## Shared erosion and GUI rules
 
@@ -49,9 +49,9 @@ References: [Fable simulation](prototype/curve/soap-bubble-simulation/claude-fab
 ## Acceptance
 
 - Straight reach: downhill flow; steady source Q = sink Q; `v = Q/(w·d)`; no uphill flow or NaN at contact. Junctions conserve Q and sediment at confluence, split, crossing and cutoff; blocked reaches retain water.
-- Clear constant-Q curve: width grows without a cap and its rate tends toward zero; source deposits nothing. Q decrease changes wet width by `Δw_ref` without resetting excess. Seeded sediment never deposits more than incoming load. Open sediment residual target `<0.1%`; closed recycle drift target `<0.01%`.
-- Centerline: one clean rendered curve per reach, virtual shores may overlap without topology surgery. Physical-bank modes: no stray crossings or disappearing geometry/water. Fixed-seed runs/reset agree; equivalent A/B fixtures share flow and mass behavior.
-- Browser smoke: `file://`, source controls, live tilt without terrain rebuild, aspect-correct input/resizing, pause/step/reset and debug views. Manual: smooth bends, no jagged kinks, clear junctions, readable overlays and responsive UI. Measure frame cost at nominal terrain size and representative bank point counts.
+- Clear constant-Q curve: width grows without a cap and its rate tends toward zero; source deposits nothing. Q decrease changes wet width by `Δw_ref` without resetting excess. Seeded sediment never deposits more than incoming load. Open sediment residual target `<0.1%`; closed recycle drift target `<0.01%`. Report absolute residual as well as the ratio; a near-zero denominator must not imply failure.
+- Centerline: one clean rendered curve per reach, virtual shores may overlap without topology surgery. Physical-bank modes: no stray crossings or disappearing geometry/water. Fixed-seed runs/reset agree; equivalent A/B fixtures share flow and mass behavior. Include an evolved/natural neck as well as a forced contact: a synthetic splice passing is not sufficient.
+- Browser smoke: `file://`, source controls, live tilt without terrain rebuild, aspect-correct input/resizing, pause/step/reset and debug views. Manual: smooth bends, no jagged kinks, clear junctions, readable overlays and responsive UI. Measure frame cost at nominal terrain size and representative bank point counts; headless success does not replace this browser pass.
 
 ## Older suggestions
 

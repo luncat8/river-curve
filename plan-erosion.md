@@ -15,7 +15,7 @@ Define fixed-bed and dynamic-bed erosion as separate options over the shared flo
 
 - Add bed incision as an independent control; do not mix it into shore erosion. The terrain baseline may be 0.5 plus noise (~0.1), with optional 0…0.1 local inclination; avoid double-counting global tilt.
 - Use a water-surface/bed relationship only where a compatible water model exists; a simple option is `h_bed = h_water - d`. Do not require 3D geometry for the fixed-bed baseline.
-- Use fractional terrain-cell cut/fill and `delta_h` volume for both shore and bed changes; prevent double-counting when both controls are enabled.
+- Use fractional terrain-cell cut/fill and measured `delta_h` volume for both shore and bed changes; prevent double-counting when both controls are enabled. Book only the change actually written to terrain, including a fractional float-store difference, and do not add an estimated erosion or deposition volume for the same cells again.
 
 ## Sediment and controls
 
@@ -27,5 +27,5 @@ Define fixed-bed and dynamic-bed erosion as separate options over the shared flo
 ## Acceptance
 
 - Clear constant-Q curves widen without a hard upper bound; rate tends toward zero as speed falls. Q decrease preserves `w_excess` and changes wet width by the reference delta.
-- Erosion, deposition, source input, sink export and suspended storage balance; `D <= incoming load` at every step.
-- Fixed and dynamic modes do not double-count terrain changes. Bed incision remains off in fixed mode; optional E1 behavior is independently testable.
+- Erosion, deposition, source input, sink export and suspended storage balance; `D <= incoming load` at every step. A Q-only width change is not erosion/deposition. A clear source has no depositional feed: a low-speed gate alone must not narrow a constant-Q clear reach.
+- Fixed and dynamic modes do not double-count terrain changes. Bed incision remains off in fixed mode; optional E1 behavior is independently testable. Rejected geometry, retry scaling, station pruning and topology changes must preserve the same measured mass as an ordinary step.

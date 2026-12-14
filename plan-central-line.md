@@ -14,7 +14,7 @@ Central-line is a simple reference/debug mode: **one clean centerline curve per 
 
 - Use the common hydraulic and sediment contracts. A crossing node may split Q and sediment by positive head difference and conductance; optional circle rendering is debug only.
 - Shared cross-section physics computes virtual outward displacements `dnL` and `dnR`. Apply `delta_center = normal * (dnL - dnR)/2` and `delta_width = dnL + dnR`. Width may be zero for dry/blocked sections; do not divide by zero or add a positive floor.
-- Use causal downstream curvature lag and elastic bend resistance from the shared rules. Do not cap width or saturate curvature. Preserve the curve/history when dry; removing a source stops future input, not stored water.
+- Use causal downstream curvature lag and elastic bend resistance from the shared rules. Do not cap width or saturate curvature. Combine the lag with a width-scaled, non-local curvature measure and an explicit stabilizer that works on displacements, not repeatedly smoothed positions; keep arc spacing constant as length changes. Preserve the curve/history when dry; removing a source stops future input, not stored water.
 
 ## Implementation
 
@@ -27,5 +27,5 @@ Central-line is a simple reference/debug mode: **one clean centerline curve per 
 
 - Normal rendering shows one clean curve per reach; no physical shore pair or forced bank topology.
 - Virtual shores may cross without affecting flow or geometry; optional debug can reveal them without changing behavior.
-- Q, sediment and width updates match shared formulas. A zero-width section is safe and retains the curve/history.
-- A crossing conserves Q and load; junction circles are optional debug, not required for rendering.
+- Q, sediment and width updates match shared formulas. A zero-width section is safe and retains the curve/history; short 0/1/2-point reaches must not produce NaN or a fictitious bend.
+- A crossing conserves Q and load; junction circles are optional debug, not required for rendering. For migration, measure signed downstream translation of a detrended shape and inflection-based wavelength separately from amplitude/sinuosity; an in-place bend or a static sinuous shape is not a pass.

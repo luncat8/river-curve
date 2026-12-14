@@ -7,8 +7,8 @@ P1 is an optional compressible-gas experiment between two explicit shores. It ex
 ## Representation and physics
 
 - Reuse two-shore geometry and topology, including zero-contact handling and derived wet faces. No standalone distribution node or visible circle in normal operation.
-- Track gas amount and area/volume per connected region; a simple starting pressure relation is `P = amount/area` in normalized 2D units. Pressure is not water discharge and a uniform face pressure alone is not a river-flow solver.
-- Add directed flux between neighboring regions/sections from positive effective head differences, including terrain head and pressure contribution. Keep the default river convention of no uphill flow in effective head; any pressure-only uphill experiment must be explicitly labeled.
+- Track gas amount and area/volume per connected region; a simple starting pressure relation is `P = amount/area` in normalized 2D units. Pressure is not water discharge and a uniform face pressure alone is not a river-flow solver. Gas amount, gas density and common water Q must have explicit units and separate ledgers; reference-state calibration must not hide a mismatch.
+- Add directed flux between neighboring regions/sections from positive effective head differences, including terrain head and pressure contribution. Keep the default river convention of no uphill flow in effective head; any pressure-only experiment must still be explicitly labeled and must not route against effective head. Flat effective head holds state instead of falling back to width-based flow.
 - Source Q, sink and sediment contracts remain common. Gas bookkeeping is separate from sediment mass; never use gas normalization to hide a conservation error.
 
 ## Topology and conservation
@@ -26,7 +26,7 @@ P1 is an optional compressible-gas experiment between two explicit shores. It ex
 
 ## Acceptance
 
-- Gas amount is conserved through split/merge unless explicit source/sink input/output accounts for the difference.
-- Terrain/tilt changes produce a stable pressure/flow response; no NaN, crossings or artificial distribution nodes.
+- Gas amount is conserved through split/merge unless explicit source/sink input/output accounts for the difference. A pressure/continuity step has a separately asserted balance; a transport-speed change must not be treated as gas creation.
+- Terrain/tilt changes produce a stable pressure/flow response; no NaN, crossings or artificial distribution nodes. A reference straight reach matches the common flow fixture at calibration; a flat fixture must retain rather than flow.
 - Zero-contact and blocked states retain state without hidden deletion. Shared Q/sediment ledgers remain auditable.
 - Pressure view is opt-in and clearly distinct from water-speed, width and sediment views.
