@@ -51,15 +51,13 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
-	law.js     — owns the law constants and the rates of one section. edit for rate formulas, thresholds, turn damping.
-	curve.js   — owns one curve's section series: resample (single and L/R pair), grow, curvature, k-lag, cutoff. edit for arc-length grid, curvature/lag formulas.
-	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
-	river.js   — owns rivers, sources, Q, growth, load advection, sourceFeed. edit for source handling, advection, cutoffs, network.
-	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
-	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
-	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
-	experiments/ — node measurement scripts.
+	map.js     — owns deterministic heightmap generation, gradient sampling, and channel erosion. edit for terrain resolution, slope field, erosion profile.
+	curve.js   — owns the single source-to-sink centerline, migration, turn rules, and shortcut. edit for curve sampling, curvature, meandering.
+	water.js   — owns source discharge, fixed-step progression, and flow/erosion sequencing. edit for step timing and source settings.
+	render.js  — owns canvas sizing, terrain visualization, and one-ribbon drawing. edit for draw layers, palette, overlays.
+	ui.js      — owns the settings panel controls and live status labels. edit for control layout and settings behavior.
+	main.js    — owns DOM lookup, feature wiring, and boot only. edit for script order, startup, wiring.
+	experiments/ — node smoke and measurement scripts.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.

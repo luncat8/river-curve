@@ -3,9 +3,74 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<meta name="theme-color" content="#101a1b">
+<title>River Curve — watershed study</title>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<canvas id="canv"></canvas>
+<main class="app-shell">
+	<section class="scene" aria-label="Watershed simulation">
+		<header class="scene-head">
+			<div class="brand-mark" aria-hidden="true">R</div>
+			<div>
+				<p class="eyebrow">FIELD STUDY 01 <span>·</span> HEADWATER BASIN</p>
+				<h1>River, in motion</h1>
+			</div>
+			<div class="live-tag"><span class="live-dot"></span> LIVE MODEL</div>
+		</header>
+		<div class="canvas-wrap">
+			<canvas id="river-view" aria-label="A single river channel meandering through an eroding heightmap"></canvas>
+			<div class="map-label source-label"><span></span> SOURCE</div>
+			<div class="map-label outlet-label"><span></span> OUTLET</div>
+			<div class="terrain-legend"><span>HIGH GROUND</span><i></i><span>LOW</span></div>
+		</div>
+		<footer class="scene-foot"><span>One continuous centerline</span><span class="foot-separator"></span><span>Downhill flow · bank erosion</span></footer>
+	</section>
+	<aside class="control-panel">
+		<div class="panel-top">
+			<p class="eyebrow">SIMULATION CONTROLS</p>
+			<h2>Watershed</h2>
+			<p class="panel-copy">Shape the flow and watch the channel find its way downhill.</p>
+		</div>
+		<div class="control-group">
+			<div class="section-heading"><span>FLOW</span><span class="section-index">01</span></div>
+			<div class="button-row">
+				<button id="play" class="button button-primary" type="button">Pause flow</button>
+				<button id="reset" class="button button-quiet" type="button">Reseed</button>
+			</div>
+			<label class="range-label" for="flow"><span>Source discharge</span><output id="flow-value">1.0</output></label>
+			<input id="flow" type="range" min="0.3" max="2.0" step="0.1" value="1.0">
+			<p class="microcopy">A stronger source widens the channel and accelerates erosion.</p>
+		</div>
+		<div class="control-group">
+			<div class="section-heading"><span>CHANNEL SHAPE</span><span class="section-index">02</span></div>
+			<label class="range-label" for="erosion"><span>Bank erosion</span><output id="erosion-value">1.0×</output></label>
+			<input id="erosion" type="range" min="0" max="0.000105" step="0.0000035" value="0.000035">
+			<p class="microcopy">Erosion cuts the heightmap around the channel margins.</p>
+		</div>
+		<div class="control-group angle-group">
+			<div class="section-heading"><span>TIGHT-ANGLE RULE</span><span class="section-index">03</span></div>
+			<label class="sr-only" for="tight-rule">Tight-angle rule</label>
+			<select id="tight-rule">
+				<option value="sin">Sin law</option>
+				<option value="elastic" selected>Elastic banks</option>
+				<option value="damp">Damp+cut</option>
+			</select>
+			<button id="rule-help" class="text-button" type="button" aria-controls="rule-description" aria-expanded="false">How the rules differ <span>↗</span></button>
+			<p id="rule-description" class="rule-description" hidden>Elastic banks ease migration toward zero near a 100° bend. Sin law peaks near 60° and fades by 100°. Damp+cut suppresses tight bends and shortcuts a sufficiently folded loop.</p>
+		</div>
+		<div class="status-card">
+			<span class="status-icon">↘</span>
+			<div><span class="status-label">MODEL STATUS</span><strong id="status">Channel evolving</strong></div>
+		</div>
+		<div class="panel-bottom"><span>RIVER CURVE</span><span>DETERMINISTIC TERRAIN</span></div>
+	</aside>
+</main>
+<script src="map.js"></script>
+<script src="curve.js"></script>
+<script src="water.js"></script>
+<script src="render.js"></script>
+<script src="ui.js"></script>
+<script src="main.js"></script>
 </body>
 </html>
