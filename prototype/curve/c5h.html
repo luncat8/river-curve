@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Soap film curves</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1020;overflow:hidden}
+canvas{display:block}
+#info{position:fixed;left:8px;top:6px;color:#9fb3d9;font:12px monospace;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="info">move/press mouse = magnet · R reset · Space pause</div>
+<canvas id="c"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W,H;
+function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight}
+resize();addEventListener('resize',resize);
+
+const P={
+	seg:28,         // target segment length
+	minSeg:14,      // collapse edges shorter than this
+	maxSeg:40,      // subdivide edges longer than this
+	mergeD:10,      // nodes closer than this merge into a junction
+	brush:26,       // pointer circle radius (nodes cannot cross it)
+	influence:110,  // magnet range
+	magnet:900,     // magnet strength
+	T:520,          // film tension (constant magnitude, soap-like)
+	spring:0.6,     // weak length spring
+	press:3.5,      // pressure for closed bubbles (area conservation)
+	bend:20,        // slow angle relaxation
+	retK:4,         // return toward home (slow elastic)
+	drift:0.03,     // home slowly follows displacement -> partial return
+	fric:1.6,       // velocity damping (friction)
+	maxV:600
+};
+
+let nodes=[],curves=[];
+let mouse={x:-1e4,y:-1e4,down:false,in:false};
+let paused=false;
+
+function addNode(x,y){
+	nodes.push({x,y,hx:x,hy:y,vx:0,vy:0,dead:false});
+	return nodes.length-1;
+}
+
+function area(ids){
+	let s=0;
+	for(let i=0;i<ids.length;i++){
+		const a=nodes[ids[i]],b=nodes[ids[(i+1)%ids.length]];
+		s+=a.x*b.y-b.x*a.y;
+	}
+	return s/2;
+}
+
+function init(){
+	nodes=[];curves=[];
+	// one closed soap bubble
+	const cx=W/2,cy=H/2,R=150,n=Math.round(2*Math.PI*R/P.seg);
+	const ids=[];
+	for(let i=0;i<n;i++){
+		const a=i/n*Math.PI*2;
+		ids.push(addNode(cx+R*Math.cos(a),cy+R*Math.sin(a)));
+	}
+	curves.push({nodes:ids,closed:true,A0:Math.abs(area(ids))});
+	// one open curve (a film stretched across the bottom)
+	const oid=[];
+	for(let i=0;i<=8;i++)oid.push(addNode(W*0.15+i*W*0.7/8,H*0.8+Math.sin(i)*20));
+	curves.push({nodes:oid,closed:false,A0:0});
+}
+
+function dedupe(ids,closed){
+	const out=[];
+	for(const id of ids){
+		if(out.length&&out[out.length-1]===id)continue;
+		out.push(id);
+	}
+	if(closed&&out.length>1&&out[0]===out[out.length-1])out.pop();
+	return out;
+}
+
+// node b becomes node a (junction / collapse)
+function mergeInto(a,b){
+	if(a===b)return;
+	const pa=nodes[a],pb=nodes[b];
+	pa.x=(pa.x+pb.x)/2;pa.y=(pa.y+pb.y)/2;
+	pa.hx=(pa.hx+pb.hx)/2;pa.hy=(pa.hy+pb.hy)/2;
+	pb.dead=true;
+	for(const c of curves)c.nodes=dedupe(c.nodes.map(id=>id===b?a:id),c.closed);
+}
+
+function cleanup(){
+	curves=curves.filter(c=>c.nodes.length>=(c.closed?3:2));
+	const ref=new Uint8Array(nodes.length);
+	for(const c of curves)for(const id of c.nodes)ref[id]=1;
+	const map=new Array(nodes.length),nn=[];
+	nodes.forEach((nd,i)=>{
+		if(!nd.dead&&ref[i]){map[i]=nn.length;nn.push(nd)}
+	});
+	for(const c of curves)c.nodes=c.nodes.map(i=>map[i]);
+	nodes=nn;
+}
+
+function topology(){
+	let changed=false;
+	// subdivide long edges
+	for(const c of curves){
+		const out=[],n=c.nodes.length;
+		for(let i=0;i<n;i++){
+			const a=c.nodes[i];
+			out.push(a);
+			if(!c.closed&&i===n-1)break;
+			const b=c.nodes[(i+1)%n];
+			const A=nodes[a],B=nodes[b];
+			if(Math.hypot(B.x-A.x,B.y-A.y)>P.maxSeg){
+				out.push(addNode((A.x+B.x)/2,(A.y+B.y)/2));
+				changed=true;
+			}
+		}
+		c.nodes=out;
+	}
+	// collapse short edges
+	for(const c of curves){
+		if(c.nodes.length<=(c.closed?4:2))continue;
+		const n=c.nodes.length;
+		for(let i=0;i<(c.closed?n:n-1);i++){
+			const a=c.nodes[i],b=c.nodes[(i+1)%n];
+			if(a===b)continue;
+			const A=nodes[a],B=nodes[b];
+			if(Math.hypot(B.x-A.x,B.y-A.y)<P.minSeg){
+				mergeInto(a,b);changed=true;break;
+			}
+		}
+	}
+	// merge nodes that collide (non-adjacent) into junctions
+	const adj=new Set();
+	for(const c of curves){
+		const n=c.nodes.length;
+		for(let k=0;k<(c.closed?n:n-1);k++){
+			const a=c.nodes[k],b=c.nodes[(k+1)%n];
+			adj.add(Math.min(a,b)*100000+Math.max(a,b));
+		}
+	}
+	for(let i=0;i<nodes.length;i++){
+		if(nodes[i].dead)continue;
+		for(let j=i+1;j<nodes.length;j++){
+			if(nodes[j].dead)continue;
+			const A=nodes[i],B=nodes[j];
+			if(Math.hypot(B.x-A.x,B.y-A.y)<P.mergeD&&!adj.has(i*100000+j)){
+				mergeInto(i,j);changed=true;
+			}
+		}
+	}
+	if(changed)cleanup();
+}
+
+function physics(dt){
+	const fx=new Float64Array(nodes.length),fy=new Float64Array(nodes.length);
+
+	for(const c of curves){
+		const ids=c.nodes,n=ids.length;
+		// film tension along edges
+		const segs=c.closed?n:n-1;
+		for(let k=0;k<segs;k++){
+			const ia=ids[k],ib=ids[(k+1)%n];
+			const a=nodes[ia],b=nodes[ib];
+			const dx=b.x-a.x,dy=b.y-a.y;
+			const L=Math.hypot(dx,dy)||1e-6;
+			const ux=dx/L,uy=dy/L;
+			const m=P.T+P.spring*(L-P.seg);
+			fx[ia]+=m*ux;fy[ia]+=m*uy;
+			fx[ib]-=m*ux;fy[ib]-=m*uy;
+		}
+		// pressure (area conservation) for closed bubbles
+		if(c.closed){
+			const A=area(ids),sgn=A>0?1:-1;
+			const factor=P.press*(c.A0/Math.max(Math.abs(A),1));
+			for(let i=0;i<n;i++){
+				const p=nodes[ids[(i-1+n)%n]],q=nodes[ids[(i+1)%n]];
+				const tx=q.x-p.x,ty=q.y-p.y;
+				fx[ids[i]]+=factor*0.5*ty*sgn;
+				fy[ids[i]]+=-factor*0.5*tx*sgn;
+			}
+		}
+		// slow angle relaxation (bending toward neighbour midpoint)
+		for(let k=0;k<n;k++){
+			if(!c.closed&&(k===0||k===n-1))continue;
+			const id=ids[k],a=nodes[ids[(k-1+n)%n]],b=nodes[ids[(k+1)%n]],x=nodes[id];
+			fx[id]+=P.bend*((a.x+b.x)/2-x.x);
+			fy[id]+=P.bend*((a.y+b.y)/2-x.y);
+		}
+	}
+
+	for(let i=0;i<nodes.length;i++){
+		const nd=nodes[i];
+		if(nd.dead)continue;
+		// magnet: mouse pulls nearby film
+		if(mouse.in){
+			const dx=mouse.x-nd.x,dy=mouse.y-nd.y,r=Math.hypot(dx,dy);
+			if(r<P.influence&&r>1){
+				const s=(1-r/P.influence)**2*P.magnet*(mouse.down?2:1);
+				fx[i]+=dx/r*s;fy[i]+=dy/r*s;
+			}
+		}
+		// partial elastic return to home
+		fx[i]+=(nd.hx-nd.x)*P.retK;
+		fy[i]+=(nd.hy-nd.y)*P.retK;
+
+		// integrate with friction
+		const damp=Math.exp(-P.fric*dt);
+		nd.vx=(nd.vx+fx[i]*dt)*damp;
+		nd.vy=(nd.vy+fy[i]*dt)*damp;
+		const sp=Math.hypot(nd.vx,nd.vy);
+		if(sp>P.maxV){nd.vx*=P.maxV/sp;nd.vy*=P.maxV/sp}
+		nd.x+=nd.vx*dt;nd.y+=nd.vy*dt;
+
+		// home slowly follows displacement (memory is only partial)
+		nd.hx+=(nd.x-nd.hx)*P.drift*dt;
+		nd.hy+=(nd.y-nd.hy)*P.drift*dt;
+
+		// brush circle: nodes cannot enter it
+		if(mouse.in){
+			const dx=nd.x-mouse.x,dy=nd.y-mouse.y,r=Math.hypot(dx,dy);
+			if(r<P.brush){
+				const ux=r>1e-6?dx/r:1,uy=r>1e-6?dy/r:0;
+				nd.x=mouse.x+ux*P.brush;nd.y=mouse.y+uy*P.brush;
+				const vr=nd.vx*ux+nd.vy*uy;
+				if(vr<0){nd.vx-=vr*ux;nd.vy-=vr*uy}
+			}
+		}
+	}
+}
+
+function draw(){
+	ctx.clearRect(0,0,W,H);
+
+	// count how many curves share each node (junctions)
+	const cnt=new Uint8Array(nodes.length);
+	for(const c of curves)for(const id of c.nodes)cnt[id]++;
+
+	// curves
+	ctx.lineWidth=1.6;
+	ctx.strokeStyle='rgba(140,200,255,0.9)';
+	for(const c of curves){
+		if(c.nodes.length<2)continue;
+		ctx.beginPath();
+		const f=nodes[c.nodes[0]];
+		ctx.moveTo(f.x,f.y);
+		for(let i=1;i<c.nodes.length;i++){
+			const p=nodes[c.nodes[i]];ctx.lineTo(p.x,p.y);
+		}
+		if(c.closed)ctx.closePath();
+		ctx.stroke();
+	}
+
+	// dots: junctions are brighter and larger
+	for(let i=0;i<nodes.length;i++){
+		const nd=nodes[i];
+		ctx.beginPath();
+		if(cnt[i]>=2){
+			ctx.fillStyle='#ffd166';ctx.arc(nd.x,nd.y,5,0,Math.PI*2);
+		}else{
+			ctx.fillStyle='#8fd3ff';ctx.arc(nd.x,nd.y,2.5,0,Math.PI*2);
+		}
+		ctx.fill();
+	}
+
+	// pointer: brush and magnet range
+	if(mouse.in){
+		ctx.beginPath();
+		ctx.strokeStyle='rgba(255,255,255,0.35)';
+		ctx.arc(mouse.x,mouse.y,P.brush,0,Math.PI*2);ctx.stroke();
+		ctx.beginPath();
+		ctx.strokeStyle='rgba(255,255,255,0.08)';
+		ctx.arc(mouse.x,mouse.y,P.influence,0,Math.PI*2);ctx.stroke();
+	}
+}
+
+cv.addEventListener('pointermove',e=>{mouse.x=e.clientX;mouse.y=e.clientY;mouse.in=true});
+cv.addEventListener('pointerleave',()=>{mouse.in=false});
+cv.addEventListener('pointerdown',e=>{mouse.down=true;mouse.x=e.clientX;mouse.y=e.clientY;mouse.in=true});
+addEventListener('pointerup',()=>{mouse.down=false});
+addEventListener('keydown',e=>{
+	if(e.key==='r'||e.key==='R')init();
+	if(e.key===' '){paused=!paused;e.preventDefault()}
+});
+
+let last=performance.now();
+function frame(t){
+	const dt=Math.min((t-last)/1000,1/30);
+	last=t;
+	if(!paused){
+		const h=dt/4;
+		for(let s=0;s<4;s++)physics(h);
+		topology();
+	}
+	draw();
+	requestAnimationFrame(frame);
+}
+init();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
