@@ -52,6 +52,8 @@ other things similar to existing model : erosion and deposition depends on shore
 The river is just one clean centerline curve per reach. Width is stored virtually at arc-length samples; the two shores are virtual, may intersect, and do not need to be drawn or topology-resolved. Do not spend geometry work on those shores. An optional debug view may show them, but the normal view is only the centerline.
 A crossing may still create a flow bookkeeping node for Q/sediment splitting (head difference and conductance); a circle is optional debug only, not part of the river geometry. This mode is a simple reference/debug model, not a prerequisite for the other modes.
 
+i expect river as single curve start from source, flow y heightmap gradient, erode heightmap shores, meandering
+
 
 ### Water body + extracted shores mode
 
