@@ -51,15 +51,15 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
-	law.js     — owns the law constants and the rates of one section. edit for rate formulas, thresholds, turn damping.
-	curve.js   — owns one curve's section series: resample (single and L/R pair), grow, curvature, k-lag, cutoff. edit for arc-length grid, curvature/lag formulas.
-	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
-	river.js   — owns rivers, sources, Q, growth, load advection, sourceFeed. edit for source handling, advection, cutoffs, network.
-	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
-	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
-	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
-	experiments/ — node measurement scripts.
+	map.js     — owns heightmap, noise, live tilt, ground/head sampling, measured fractional cut/fill. edit for map size, noise field, slope model.
+	law.js     — owns law constants, defaults and rate formulas. edit for rate formulas, thresholds, turn gain rules.
+	curve.js   — owns one curve's section series: arc length, curvature, causal lag, bend runs, displacement smoothing, resample, advection. edit for arc-length grid, curvature/lag formulas.
+	water.js   — owns the step pipeline, shared cross-section physics, head routing and the junction fixed-point solver. edit for step order, hydraulics, junction solver.
+	river.js   — owns rivers, sources, reaches, Q feed, sediment ledger, recycle/pending, split/merge. edit for source handling, network, reset determinism.
+	render.js  — owns canvas, aspect-preserving fit, pointer mapping/capture, draw layers, view modes. edit for draw layers, colors, debug views.
+	ui.js      — owns the settings panel DOM, row table and source list. edit for controls layout, row specs.
+	main.js    — owns boot and wiring only. edit for load order, boot, wiring, frame loop.
+	experiments/ — node fixtures (load.js shared-scope loader, fixtures.js, smoke.js, migration.js, dom_smoke.js).
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.

@@ -3,9 +3,49 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<title>river curve</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #0b0f14; color: #dbe4ee; font: 13px/1.4 system-ui, sans-serif; }
+#app { display: flex; width: 100%; height: 100%; }
+#stage { flex: 1 1 auto; min-width: 0; min-height: 0; position: relative; }
+#canv { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+#panel { flex: 0 0 310px; overflow-y: auto; padding: 12px; background: #111822; border-left: 1px solid #223040; }
+#panel h1 { font-size: 15px; margin: 0 0 10px; font-weight: 600; letter-spacing: 0.02em; }
+#panel h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #7d93aa; margin: 14px 0 6px; }
+.row { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; margin: 5px 0; }
+.row label { color: #b6c4d4; }
+.row output { color: #8fb6da; font-variant-numeric: tabular-nums; min-width: 46px; text-align: right; }
+.row.wide { grid-template-columns: 1fr; }
+.row input[type=range] { width: 100%; grid-column: 1 / -1; margin: 0; accent-color: #4d9fe0; }
+.row select, .row input[type=number] { width: 100%; background: #0c121a; color: #dbe4ee; border: 1px solid #27384a; border-radius: 4px; padding: 4px; }
+.buttons { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+button { background: #1b2a3a; color: #dbe4ee; border: 1px solid #2e455c; border-radius: 4px; padding: 5px 10px; cursor: pointer; font: inherit; }
+button:hover { background: #24384d; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: #1f4c74; border-color: #2f6ca1; }
+.check { display: flex; align-items: center; gap: 6px; margin: 6px 0; color: #b6c4d4; }
+.check input { accent-color: #4d9fe0; }
+.hint { color: #71869c; margin: 6px 0; }
+@media (max-width: 760px) {
+	#app { flex-direction: column; }
+	#stage { flex: 1 1 52%; }
+	#panel { flex: 0 0 auto; max-height: 48%; border-left: 0; border-top: 1px solid #223040; }
+}
+</style>
 </head>
 <body>
-<canvas id="canv"></canvas>
+<div id="app">
+	<div id="stage"><canvas id="canv"></canvas></div>
+	<aside id="panel"></aside>
+</div>
+<script src="map.js"></script>
+<script src="law.js"></script>
+<script src="curve.js"></script>
+<script src="water.js"></script>
+<script src="river.js"></script>
+<script src="render.js"></script>
+<script src="ui.js"></script>
+<script src="main.js"></script>
 </body>
 </html>
