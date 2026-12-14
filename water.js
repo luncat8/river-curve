@@ -5,7 +5,7 @@ const water = {
 	accumulator: 0,
 	lastTime: 0,
 	sourceFlow: 1,
-	erosion: 0.000035,
+	erosion: 0.00012,
 	ticks: 0,
 	reset() {
 		map.reset();

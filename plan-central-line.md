@@ -16,7 +16,7 @@ The central-line implementation is a self-contained, offline browser model with 
 ## Downhill flow and meander
 
 - Evaluate the heightmap gradient at every interior sample. Flow proceeds source-to-sink along the ordered downstream scaffold; local downhill slope sets speed, while the cross-slope gradient steers lateral migration toward lower neighboring terrain. Flat/reversed local slope is bounded for stable display and does not reverse the source-to-sink order.
-- Migration combines cross-slope steering with a small, causal upstream curvature signal. Damp velocity and cap lateral position to the terrain interior; keep source and sink endpoints pinned. These forces act on the curve's displacement/velocity, never as a repeated position-smoothing pass that would freeze the meander.
+- A slowly traveling, two-frequency meander target seeds and grows broad bends: `x* = 0.5 + A·sin(14.8y + phase + 0.3) + 0.009·sin(29.2y − 0.65phase)`, with `A` ramping from `0.050` to `0.075` over 10 seconds and phase advancing `0.0025` radians per tick. A damped lateral spring `(target − x)·0.02` with `0.84` velocity retention follows this target; the cross-slope term `−gradientX·0.000025` steers toward lower ground. Smooth the resulting velocity/displacement once with convex weights `(0.2, 0.6, 0.2)` to suppress grid-scale folds without freezing the broad bend. This explicit low-frequency forcing is intentional: local anti-diffusive curvature feedback was unstable at long runtimes. Cap lateral velocity at `0.001` per tick and position to the terrain interior; keep source and sink endpoints pinned.
 - Measure tightness over an 11-sample half-window as signed tangent change; apply the selected gain to migration. Keep the selector labels and formulas explicit:
   - **Elastic banks** (default): `gain = max(0, 1 − |turn|/100°)²`; remains zero at and beyond `100°`.
   - **Sin law**: rise as `sin((turn/60°)·π/2)` through `60°`, then fall as `cos(((turn−60°)/40°)·π/2)` to zero at `100°`; remains zero beyond it.
@@ -25,7 +25,7 @@ The central-line implementation is a self-contained, offline browser model with 
 
 ## Bank erosion
 
-- For each centerline sample, evaluate terrain cells inside `1.9 × width`. Lower terrain with a smooth distance-weighted profile: a dominant cut band centered near `0.62 × width` represents eroding shores; a weaker inner cut opens the channel bed. Scale cut rate by local speed and source discharge. Clamp only to the terrain's lower bound; do not cap channel width or curvature.
+- For each centerline sample, evaluate terrain cells inside `1.9 × width`. Lower terrain with a smooth distance-weighted profile: a dominant cut band centered near `0.62 × width` represents eroding shores; a weaker inner cut opens the channel bed. Scale cut rate by local speed and source discharge. Default erodibility is `0.00012` height units per 30 Hz tick at unit discharge, adjustable from zero to twice that baseline. Clamp only to the terrain's lower bound; do not cap channel width or curvature.
 - Apply fractional cuts directly to the heightmap each tick, so the valley and bank relief evolve under the same gradient used by flow. Zero erosion pauses terrain change without freezing centerline flow. Reset is the only operation that restores the initial terrain and curve.
 
 ## Controls and rendering

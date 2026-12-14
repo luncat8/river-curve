@@ -10,6 +10,7 @@ const snapshot = () => map.heights.slice();
 reset();
 const baseline = snapshot();
 const originalX = curve.points.map(point => point.x);
+const initialSpan = Math.max(...originalX) - Math.min(...originalX);
 water.erosion = 0;
 for (let i = 0; i < 300; i++) water.tick();
 assert.equal(terrainSum(), baseline.reduce((sum, height) => sum + height, 0), 'zero erosion must preserve the heightmap');
@@ -23,7 +24,9 @@ for (let i = 0; i < curve.count; i++) {
 	displacement += Math.abs(point.x - originalX[i]);
 	if (i) length += Math.hypot(point.x - curve.points[i - 1].x, point.y - curve.points[i - 1].y);
 }
+const finalSpan = Math.max(...curve.points.map(point => point.x)) - Math.min(...curve.points.map(point => point.x));
 assert.ok(displacement > 0.1, 'height gradients must steer the curve');
+assert.ok(finalSpan > initialSpan * 1.15, 'meander amplitude must grow visibly');
 assert.ok(length < 2, 'meander remains a single smooth-scale curve');
 
 for (const rule of ['elastic', 'sin', 'damp']) {

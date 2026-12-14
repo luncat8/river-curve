@@ -31,7 +31,7 @@ const ui = {
 		});
 		this.erosion.addEventListener('input', () => {
 			water.erosion = Number(this.erosion.value);
-			this.erosionValue.textContent = (water.erosion / 0.000035).toFixed(1) + '×';
+			this.erosionValue.textContent = (water.erosion / 0.00012).toFixed(1) + '×';
 		});
 		this.rule.addEventListener('change', () => {
 			curve.rule = this.rule.value;

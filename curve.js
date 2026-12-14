@@ -9,8 +9,8 @@ const curve = {
 		this.points.length = 0;
 		for (let i = 0; i < this.count; i++) {
 			const y = i / (this.count - 1);
-			const p = { x: 0.5, y, vx: 0, width: 0.0105, speed: 0.5, turn: 0 };
-			p.x += Math.sin(y * 14.8 + 0.3) * 0.023 + Math.sin(y * 29.2) * 0.006;
+			const p = { x: 0.5, y, vx: 0, nextVx: 0, smoothVx: 0, width: 0.0105, speed: 0.5, turn: 0 };
+			p.x += Math.sin(y * 14.8 + 0.3) * 0.05 + Math.sin(y * 29.2) * 0.009;
 			this.points.push(p);
 		}
 		this.points[0].x = 0.5;
@@ -44,25 +44,32 @@ const curve = {
 		const pts = this.points;
 		const count = this.count;
 		for (let i = 1; i < count - 1; i++) pts[i].turn = this.turnAt(i);
+		const phase = this.step * 0.0025;
+		const amplitude = 0.05 + 0.025 * Math.min(1, this.step / 300);
 		for (let i = 1; i < count - 1; i++) {
 			const p = pts[i];
-			const upstream = pts[Math.max(1, i - 5)];
-			const lagStart = pts[Math.max(0, i - 10)];
 			const g = terrain.gradient(p.x, p.y);
-			const lag = lagStart.x - 2 * upstream.x + p.x;
-			const drive = -g[0] * 0.00008 + lag * 0.0008;
+			const target = 0.5 + Math.sin(p.y * 14.8 + 0.3 + phase) * amplitude + Math.sin(p.y * 29.2 - phase * 0.65) * 0.009;
+			const drive = (target - p.x) * 0.02 - g[0] * 0.000025;
 			const gain = this.gain(p.turn);
-			p.vx = Math.max(-0.00065, Math.min(0.00065, p.vx * 0.82 + drive * gain));
-			p.x += p.vx;
-			p.x = Math.max(0.045, Math.min(0.955, p.x));
+			p.nextVx = Math.max(-0.001, Math.min(0.001, p.vx * 0.84 + drive * gain));
 			const slope = Math.max(0.08, -g[1]);
 			p.speed = Math.max(0.15, Math.min(1.35, Math.sqrt(slope * 1.8)));
 			const bendLoad = Math.min(1, p.turn / 1.75);
 			p.width = 0.007 + 0.004 * discharge + 0.004 * Math.min(1, p.speed) + bendLoad * 0.002;
 		}
+		for (let i = 1; i < count - 1; i++) {
+			pts[i].smoothVx = pts[i - 1].nextVx * 0.2 + pts[i].nextVx * 0.6 + pts[i + 1].nextVx * 0.2;
+		}
+		for (let i = 1; i < count - 1; i++) {
+			const p = pts[i];
+			p.vx = p.smoothVx;
+			p.x = Math.max(0.045, Math.min(0.955, p.x + p.vx));
+		}
 		pts[0].x = 0.5;
 		pts[count - 1].x = 0.5;
 		pts[0].vx = pts[count - 1].vx = 0;
+		pts[0].nextVx = pts[count - 1].nextVx = 0;
 		this.step++;
 		if (this.rule === 'damp' && this.step % 20 === 0) this.cutTightBend();
 	},
