@@ -58,7 +58,7 @@ getObj().data().action()
 	shore.js   — owns two shore curves, resampling, section displacements, and neck diagnostics. edit for geometry retries and shore state.
 	water.js   — owns the step pipeline and engine dispatch (centerline, shores, graph). edit for step order, solver modes, shore rates.
 	river.js   — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
-	node.js    — owns directed graph topology, conservative node flow, reach binding, and transactional splits.
+	node.js    — owns directed graph topology, conservative node flow, reach binding, transactional splits, neck detach, and inter-reach intersection joins.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
 	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
 	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
@@ -138,7 +138,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 
 ## current workstream
 
-0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; `NODE.split` is transactional. `NODE.detachAll` scans every `NODE.cutoffEvery` steps and detaches a neck into a `Q = 0` ring. Ring load settles at the lake and 5% remains on each routed step; incoming self-edge export is not counted twice. The scan rejects both-ends pinches and breaks equal-gap ties by shorter span. `RIVER.cutoffEvery` stays 0 because that splice is single-spine only. Next: add global graph ledger checks across several lakes and implement inter-reach intersection detection.
+0.4.0 graph: `NODE.step` feeds bound reaches from upstream export; splits and intersects are transactional and roll back to identical topology. `NODE.crossScan` joins any contact pair every `NODE.cutoffEvery` steps: mid×mid inserts a lake, an endpoint contact attaches to the endpoint's own node (feeder junction, confluence at the mouth), shared-node pairs are skipped. `NODE.detachAll` detaches a neck into a `Q = 0` ring; ring load settles at the lake and 5% remains on each routed step. The global ledger archives removed-reach history in `graph.eroPast`/`depPast` (see `experiments/node_global.js`). `RIVER.cutoffEvery` stays 0 because that splice is single-spine only. Next: GUI wiring per `gui.1-plan.md` (deferred).
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

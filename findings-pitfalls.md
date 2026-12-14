@@ -112,3 +112,19 @@ A ring at `Q = 0` holds load it can never export. Booking it as the ring's `sumS
 ## a spine can be shorter than its banks, and `leftPos[n-1]` is then not the end
 
 After a shore step the left bank can be longer than the paired spine (`ln=306` against `n=272`). `SHORE.slice` read `s.leftPos[i1]` for the tail span, got `undefined`, and every comparison against it was false, so the slice was refused with no diagnostic. Resolve `i1 === n-1` against `src.ln - 1` / `src.rn - 1` instead. The same guard is why a refused tail no longer yields a zero-length reach that `RIVER.geometry` and `addReach` reject.
+
+## a removed reach takes its history with it, unless the graph keeps it
+
+The global ledger is `Σ sourceLoad·steps + Σ sumEro + graph.eroPast = Σ sumDep + graph.depPast + shed + suspended + settled`. `sumEro`/`sumDep` live on the reach's shore, so a split or join that drops a parent silently deletes its erosion and deposition history from every later total: the identity opens by exactly the parent's lifetime totals. Archive both into `graph.eroPast`/`depPast` at commit time, next to the `RIVER.take`. `sumIn`/`sumOut`/`sumSent` need no archive — they cancel out of the identity.
+
+## section pruning loses the pruned section's suspended load
+
+`SHORE.resampleCandidate` can shorten the spine (the node_global hairpin went 275 → 272 sections in three steps), and the `m` remap that follows interpolates rather than integrates: mass sitting on a vanished section drops out. In `node_global` this booked once as a constant 6.38e-3 residual over the first two steps and then stayed flat (rel 4.9e-7 at 5000 steps). It is bounded in practice, but a run that prunes a loaded section will show the same step; do not chase it as a routing leak.
+
+## assert.equal on graph objects OOMs instead of reporting
+
+A failing `assert.equal(rg.edges[0], re1)` never printed: formatting the two edge objects (reach → shore → spines → banks) blew the heap and the process died with SIGKILL 137, which looks like an infinite loop. Compare identities with `assert.ok(a === b, 'short message')` in any test that touches reaches or graphs.
+
+## a tight hairpin dies to its own setQ
+
+The oxbow fixture (gap 10.7, width 10) declares a width that clears the opposite bank by 0.7. When the routed discharge differs from `shore.q`, `setQ` scales the width toward `wEq(q)`; the first scale that lands inside the gap makes every later `SHORE.step` fail validate, `sh.steps` freezes, and the detach cadence never fires (58 rejects in 60 steps). After `NODE.route`, assign `reach.shore.q = edge.q` so the declared widths stand and `setQ` no-ops; while `shore.q` still exceeds the routed value, upward scales that would pinch fail safely.
