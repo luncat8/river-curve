@@ -274,4 +274,46 @@ const components = mesh => {
 	console.log('scenario=topo_pop popped=1 remaining=7');
 }
 
-console.log('scenario=topo_merge cross=pass graze=pass touch=pass hop=pass figures=pass collapse=pass pop=pass');
+// parallel-edge fusion: merging two nodes that both touch a third fuses the doubled wall and
+// keeps the two outer sides (chosen by the cross sign), dropping the squeezed wedge's two sides
+{
+	const mesh = TOPO.create();
+	const p = TOPO.addVert(mesh, 0, 0), q = TOPO.addVert(mesh, 5, 0);
+	const o = TOPO.addVert(mesh, 0, -10);
+	const a = TOPO.addVert(mesh, -9, 0), b = TOPO.addVert(mesh, 14, 0);
+	const x = TOPO.addVert(mesh, 7, 7), y = TOPO.addVert(mesh, 13, 8);
+	TOPO.addEdge(mesh, p.id, q.id);
+	TOPO.addEdge(mesh, p.id, a.id);
+	TOPO.addEdge(mesh, p.id, x.id);
+	TOPO.addEdge(mesh, q.id, b.id);
+	TOPO.addEdge(mesh, q.id, y.id);
+	TOPO.addEdge(mesh, p.id, o.id, 1, 2);
+	TOPO.addEdge(mesh, q.id, o.id, 3, 4);
+	assert.equal(TOPO.adapt(mesh), 1, 'the short p-q edge merges the two nodes');
+	assert.equal(mesh.verts.length, 6, 'p and q became one; o, a, b, x, y remain');
+	const fused = mesh.edges.filter(e => (e.v0 === o.id || e.v1 === o.id));
+	assert.equal(fused.length, 1, 'the doubled wall o-p / o-q fused into one');
+	const sides = [fused[0].sideA, fused[0].sideB].sort((u, v) => u - v);
+	assert.deepEqual(sides, [2, 3], 'the two outer sides survive; the squeezed wedge sides 1 and 4 vanish');
+	assert.equal(mesh.edges.length, 5, 'four outer arms plus the fused wall');
+	console.log('scenario=topo_fusion edges=5 fused_sides=' + sides.join('/'));
+}
+
+// cubic midpoint: a long edge inside a bend subdivides off the chord, pulled by its neighbours
+// (each delta / 16, clamped to 0.2 * len), so the curve stays smooth instead of kinked
+{
+	const mesh = TOPO.create();
+	const a = TOPO.addVert(mesh, 0, 8), b = TOPO.addVert(mesh, 0, 0);
+	const c = TOPO.addVert(mesh, 20, 0), d = TOPO.addVert(mesh, 20, 8);
+	TOPO.addEdge(mesh, a.id, b.id);
+	TOPO.addEdge(mesh, b.id, c.id);
+	TOPO.addEdge(mesh, c.id, d.id);
+	assert.equal(TOPO.adapt(mesh), 1);
+	assert.equal(mesh.verts.length, 5);
+	const mid = mesh.verts.find(v => v.id !== a.id && v.id !== b.id && v.id !== c.id && v.id !== d.id);
+	assert.ok(mid, 'the long edge was split');
+	assert.ok(Math.abs(mid.x - 10) < 1e-9 && Math.abs(mid.y + 1) < 1e-9, 'cubic midpoint at (10, -1), not the chord (10, 0); got ' + mid.x.toFixed(3) + ',' + mid.y.toFixed(3));
+	console.log('scenario=topo_cubic_mid mid=10,-1');
+}
+
+console.log('scenario=topo_merge cross=pass graze=pass touch=pass hop=pass figures=pass collapse=pass pop=pass fusion=pass cubic_mid=pass');

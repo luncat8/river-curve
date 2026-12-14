@@ -55,7 +55,7 @@ getObj().data().action()
 	prototypes/law.js    — owns hydraulics, section rates, source capacity, turn damping. edit for speed/erosion/deposition formulas and constants.
 	prototypes/curve.js  — owns one centerline's sections, Q scaling, resampling, lagged curvature, and cutoff.
 	prototypes/spine.js    — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity.
-	prototypes/topo.js     — owns the curve mesh: touch merge, crossing connect, acute-junction resolve, length adapt, loop pop, junction relax. edit for merge thresholds, collapse guards, bridge length.
+	prototypes/topo.js     — owns the curve mesh: contact merge with parallel-edge fusion, crossing connect, acute-junction resolve, cubic-midpoint spacing remesh, loop pop, junction relax. edit for merge thresholds, collapse guards, bridge length.
 	prototypes/faces.js    — owns the water bodies and shores-mode step: half-edge face trace, wall-length voting, end finding, top-down junction routing, reach-to-face sync, neck cutoff, and crossing resolve.
 	prototypes/shore.js  — owns two shore curves, resampling, section displacements, neck diagnostics, and pair-gap scan.
 	prototypes/water.js  — owns step dispatch and centerline-to-shore conversion.

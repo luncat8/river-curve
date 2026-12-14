@@ -1,5 +1,36 @@
 # 2shores.1 — worklog
 
+## fable merge layer port (parallel-edge fusion, cubic midpoint remesh)
+
+changed: prototypes/topo.js feature — rewrote the merge layer on the fable reference: working context
+(`work`/`flush` with incidence sets), `segDist2`/`contact` (snap within `snapDist` else split+merge
+at average), `mergeNodes` with parallel-edge fusion (side pair by cross sign, rest length carried),
+4-point cubic `splitMid`, grid `collide`, `acute4` with bridge kept above `segmentMin`
+(`bridgeScale * segmentMin`), `crossings` safety net reusing an endpoint within `snapDist`, fable
+`adapt` remesh (split > `segmentMax`, merge < `segmentMin`, drop isolated nodes, kind nodes pinned,
+dangling-tip drop, 2-gon guard), `relax`/`popLoops`/`firstCrossing` kept. New opts: `gridCell`,
+`bridgeScale`; `touchDist`/`snapDist` aligned to 4 (fable D_COL/SNAP); removed `splitOff`,
+`endReuse`, `minSplitLen`, `junctionMerge`, `sliverArea`.
+changed: experiments/topo_merge.js — existing scenarios kept green unchanged (cross, graze, touch
+mid/end, hop guard, cross endpoint reuse, 5×5 contact stress, figures, collapse
+chain/triangle/tip/junction/sliver, split long, pop) plus two new fixtures: parallel-edge fusion
+(sides 2/3 survive, squeezed 1/4 vanish, edges=5) and cubic midpoint (mid at 10,-1 off the chord);
+face_vote.js kept green.
+changed: findings-pitfalls.md — note the fable port and the parallel-edge fusion effect.
+validation: L0 `node --check prototypes/*.js`; L1 `topo_merge` (17 scenarios pass), `face_vote`
+(all 8 pass, `cross_reaches=4 exitQ=36.00`); L2 full experiment suite pass (17 scripts, exit 0).
+Headless visual harness (`/tmp/view/fast.js`, same-realm requires + @napi-rs/canvas): default seed
+600 frames → 1 face `q=20`, 54 verts/54 edges, 1 reach `w 10.82 L 243.5 rej 0`, no crossing, single
+sinuous river with sediment dots; crossing fixture (two reaches crossing at 20 px width) → 4 faces
+`20/20/21.4/18.6`, degree-6 junction, no sliver faces; two-source seed → 2 faces `q 20/20`, 2 reaches.
+decisions: followed the fable constants where the repo had no contract (`touchDist`/`snapDist` = 4,
+`gridCell` 16, bridge `0.55 * segmentMin`, kind nodes pinned and never absorbed, tip-drop branch
+kept for the dangling-tip fixture). Kept `TOPO.opts` names the experiments read (`touchDist`).
+pitfalls: `dSq` was out of scope in the tip-drop branch (syntax check missed it — the experiment
+caught it); `mergeNodes` swap must not let two keyed nodes merge.
+next: make the shores GUI visibly show merging (crossing reaches) and investigate the right-bank
+asymmetry (right shore frozen mid-reach: `rightDx = 1.2e-7` vs `leftDx = -9.5e-4`).
+
 ## shores-mode water-body wiring (phase 3)
 changed: prototypes/faces.js fix+feature — fixed broken `wetLoop`/`solvePhase` ray-cast; added `addSource`/`addSink`/`addJunction`/`addReach`, `sync`, `deliver`, `drainLoops`, `cut`/`detachAll`, `crossScan`/`intersect`/`crossAll`, and `step`
 changed: prototypes/topo.js fix — removed unused vertex `sideA`/`sideB`; guarded `v.kind` (`source`/`junction`/`sink`) vertices in `merge`, `adapt`, and `relax`

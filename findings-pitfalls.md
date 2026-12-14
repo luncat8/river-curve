@@ -174,3 +174,42 @@ paired positions `s.leftPos[si]` and `s.rightPos[si]` starting at `mJoint = roun
 at multi-reach junctions guarantees that the two neighbours of the pool vertex are a true paired
 cross-section (`chord == w[i0]`) and keeps branch walls outside the snap zone.
 
+
+## fable merge layer: parallel-edge fusion and cubic midpoint subdivision
+
+The merge layer was ported from `claude-fable-5.2-xhigh/src/sim/Sim.ts` (commit `517c248`):
+`contact` welds a node to a foreign segment (near endpoint within `snapDist`, else split and
+average), `mergeNodes` rewires the lower node into the higher one and **fuses parallel edges that
+appear**, choosing which pair of the four sides survives by the cross sign of `(p->o, p->q)` so the
+cell squeezed between them vanishes and the two outer bodies stay; `splitMid` subdivides with a
+4-point (cubic) midpoint (each neighbour delta / 16, clamped to 0.2 * len) so curves stay smooth;
+`crossings` is the safety net that splits both straddling segments and merges the two new nodes.
+
+Before this port the repo only snapped/split touching vertices and never fused parallel edges or
+resampled with a curved midpoint. Measured on the facing-reaches fixture (two 114 px reaches crossing
+at 20 px width): the old merge left a degree-8 junction with four zero-q sliver faces (12.6, 10.5,
+2, 8 px²) and `q = 24 / 16 / 20 / 20` from the wall vote; the fable port yields a degree-6 junction
+with three degree-3 junctions and **no sliver faces** — four clean faces with `q = 20 / 20 / 21.4 /
+18.6` (the wall-length vote splitting the crossing's water by the fused walls). Same test still
+shows the visible "bowtie" pinch because the two reaches cross at their centre with a full-width
+mouth; that is geometry, not a merge defect.
+
+pitfall: `mergeNodes(p, q)` must never absorb a `kind` node (source/sink/junction). The fixture
+list expects a keyed junction to survive any later `adapt`/`merge`; the swap only happens when
+exactly one side is keyed. Also a `dSq` scoping slip in `adapt`'s tip-drop branch (`dSq` was
+declared only on the split loop) threw a `ReferenceError` that `node --check` did not catch — run the
+experiment, not just the syntax check.
+
+## merge must run before faces, but a second merge after relax is not the fix
+
+`FACES.sync` runs `merge` then `adapt` then `popLoops` then `relax` then `build`. The fable frame
+runs `resolveCrossings()` last, after the physics settle, right before `rebuildFaces()`. Tried adding
+a second `TOPO.merge(mesh)` after `relax`: on the facing-reaches crossing it made things worse
+(6 faces including two zero-q lens triangles of 10.8 and 4.1 px² and a degree-7 junction, crossing
+reappearing every other step), because the second merge operates on the already-adapted walls near
+the mouth-cut vertex and keeps splitting snippets. Keep the single merge in place; do not re-merge
+after relax.
+
+What *does* visibly merge: two sources placed close together (default at x=55 and a second at
+x=78). After 100 frames the mesh fuses the facing banks into one body silhouette (3 faces, 2 reaches,
+no crossing, degree-3 junctions at the confluence) — the browser case to test by hand.

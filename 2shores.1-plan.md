@@ -34,32 +34,35 @@ end's neighbours span, not the arc along the walls.
 ## figure merging
 
 Contacts come in three shapes and each resolves into connected curves, with no node anywhere
-(adopted from `prototype/curve/soap-bubble-simulation/a`):
+(ported from `prototype/curve/soap-bubble-simulation/claude-fable-5.2-xhigh`, commit `517c248`):
 
 1. **touch** — a vertex within `touchDist` of a foreign edge: snap to the near endpoint when one
-   lies within `snapDist`, otherwise split the foreign edge at the projection and share the
-   vertex. The two figures now meet at one junction point.
+   lies within `snapDist` (`nodeOnEdge`), otherwise split the foreign edge at the projection and weld
+   the two at their average position. Merging two vertices fuses any parallel edge that appears —
+   the cell squeezed between them vanishes and its two outer bodies survive, picked by the cross sign
+   of `(p->o, p->q)` — so a touch never leaves a 2-gon or duplicate wall.
 2. **cross** — two foreign segments properly intersect: split both at the intersection into one
-   shared degree-4 vertex. The intersecting lines connect into proper curves; no crossing
-   remains.
+   shared vertex and merge the two new vertices (`resolveCrossings` safety net). A crossing within
+   `snapDist` of an endpoint reuses that endpoint instead of creating a near-duplicate vertex.
 3. **graze** — a degree-4 vertex with two opposite wedges acute (`< 64°`) and the alternating
-   pair obtuse (`> 112°`) is a contact collapsed to a point: split it into two degree-3
-   junctions joined by a short bridge wall (`|x|` resolves to `|v| |^|`). The bridge inherits the
-   side labels of the wedges it separates.
+   pair obtuse (`> 112°`) is a contact collapsed to a point: split it into two degree-3 junctions
+   joined by a bridge wall (`|x|` resolves to `|v| |^|`), the bridge kept at `0.55 * segmentMin` so
+   the remesh does not undo it. The bridge inherits the side labels of the wedges it separates.
 
-Guards: a vertex never merges with its own curve within a 5-hop neighborhood; a snap is refused
-when the two vertices already share a neighbor, so no duplicate edge and no 2-gon can appear; a
-crossing within `2.2` px of an endpoint reuses that endpoint instead of creating a near-duplicate
-vertex; each pass resolves at most a few contacts, so a heavy contact zone settles over several
-steps.
+Guards: a vertex never merges with its own curve within a 5-hop neighborhood (`hopGuard`); keyed
+nodes (`source`, `sink`, `junction`) are pinned and never absorbed by `mergeNodes` (only an
+unkeyed vertex can be dropped into a keyed one); every remesh collapse refuses to fuse two
+degree-2 vertices sharing a neighbour (no 2-gon) and never dissolves a 3-vertex triangle unless it
+is a sliver; a short dangling tip deletes outright. The merge pass is bounded (`maxMerges`,
+`maxCross`, `maxAcute`), so a heavy contact zone settles over several steps.
 
 ## collapse and pop
 
-Segments shorter than `segmentMin` collapse with topological guards: a dangling tip deletes; two
-chain vertices merge at their midpoint (a 3-vertex triangle never collapses to a 2-gon); a chain
-vertex next to a junction rewires into the junction when no duplicate edge results; two junctions
-closer than a quarter segment merge only when every shared triangle is sliver-small, dissolving
-the duplicate sliver wall. Segments longer than `segmentMax` subdivide at the midpoint.
+`TOPO.adapt` keeps spacing inside `[segmentMin, segmentMax]`: segments longer than `segmentMax`
+subdivide at a **4-point (cubic) midpoint** — the midpoint is pulled by the neighbouring differences
+(each / 16), clamped to `0.2 * len` — so curves stay smooth; segments shorter than `segmentMin`
+merge their two nodes with the guards above (`kind` nodes pinned, 2-gon and triangle guards,
+dangling-tip drop). Nodes left without an edge are dropped.
 
 A closed chain of at most `loopMaxVerts` points with area below `loopMaxArea` pops entirely: a
 figure with no water disappears and its walls go with it. Zero separation is contact, not a

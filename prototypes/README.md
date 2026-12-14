@@ -10,7 +10,7 @@ spine.js   owns two-shore correspondence, paired widths, and arc-length spine sa
 shore.js   owns two shore curves, resampling, section displacements, cutoff candidates, and pair-gap scan.
 river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement, face binding, and slice/split/cut transfer.
 node.js    owns directed graph ordering, node flow, reach binding, and transactional splits.
-topo.js    owns the shore-curve mesh: contact merges, junction resolve, length adapt, loop pop, relax.
+topo.js    owns the shore-curve mesh: contact merges with parallel-edge fusion, junction resolve, cubic-midpoint remesh, loop pop, relax.
 faces.js   owns the water bodies and shores-mode step: face trace, wall-length voting, junction routing, reach sync, neck cutoff, and crossing resolve.
 water.js   owns engine step dispatch (`centerline`, `shores`, `graph`) and centerline-to-shore conversion.
 render.js  owns the canvas, terrain, view modes, and diagnostic overlays.
