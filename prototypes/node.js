@@ -147,6 +147,8 @@ var NODE = {
 			const released = useSent && routed ? node.settled * (1 - NODE.holdFraction) : 0;
 			load += released;
 			node.q = q; node.load = load;
+			// Lake input without a conducting route becomes storage; route-only queries stay pure.
+			if (useSent && node.kind === 'lake' && !routed && load > 0) node.settled += load;
 			// No conducting outlet retains the input instead of losing it or dividing by zero.
 			node.retainedQ = total > 0 ? 0 : q;
 			node.retainedLoad = routed ? 0 : load;

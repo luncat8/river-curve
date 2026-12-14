@@ -68,4 +68,21 @@ NODE.route(storage);
 close(basin.settled, 5); close(basin.settledTotal, 95);
 NODE.walk(storage, true);
 close(basin.settled, 0.25); close(basin.settledTotal, 99.75); close(discharge.load, 4.75);
-console.log('scenario=node_graph confluence=pass split=pass retention=pass cycle=pass storage=pass');
+
+// A lake with no conducting outlet stores this pass's incoming load, then releases it by fraction.
+const deadEnd = NODE.create();
+const spring = NODE.addNode(deadEnd, 'source', 1, 3);
+const isolated = NODE.addNode(deadEnd, 'lake');
+const outlet2 = NODE.addNode(deadEnd, 'sink');
+NODE.addReach(deadEnd, spring, isolated, 1, 1, 1, 1);
+assert.equal(NODE.compile(deadEnd), true);
+NODE.walk(deadEnd, true);
+close(isolated.settled, 3);
+assert.equal(isolated.retainedLoad, 3);
+NODE.addReach(deadEnd, isolated, outlet2, 1, 1, 1, 1);
+assert.equal(NODE.compile(deadEnd), true);
+NODE.walk(deadEnd, true);
+close(isolated.settled, 0.15);
+close(isolated.settledTotal, 2.85);
+close(isolated.outgoing[0].load, 5.85);
+console.log('scenario=node_graph confluence=pass split=pass retention=pass cycle=pass storage=pass dead_end=pass');
