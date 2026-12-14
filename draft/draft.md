@@ -1,6 +1,3 @@
-
-
-
 # my idea (keep changes minimal, and short)
 
 Goal: game river simulation, self-balancing, smooth behavior
@@ -13,24 +10,23 @@ River start from source in center of top half of map with Water amount Q
 the river eats the heightmap sideways, along the normal of the outer curve: bigger
 curvature (water wrapping toward the shore) → faster erosion.
 
-- erosion ~ curvature  (outer bank) × water speed.
-- deposition ~ 1/water speed: big curvature (shore bulging toward water = inner bank)
-  deposits heightmap material and shrinks river width → natural balance: shrink →
-  faster water → less deposition, so the river should settle at a stable width.
-- water speed ~ heightmap difference along river flow direction
-- water speed ~ 1/river width (distance between curves)
+- erosion ~ bank curvature × actual water speed. Keep elastic bend resistance as a separate
+  rule; do not add a width cap or curvature saturation to slow erosion.
+- deposition potential ~ 1 / water speed, but actual deposition cannot exceed incoming
+  suspended sediment. A clear-water source has no depositional budget; eroded load is carried
+  to the sink, so constant-Q clear water cannot narrow the channel.
+- water speed responds to the head difference along the flow; with depth and head slope fixed,
+  `v = Q / (w * d)`, so speed falls as width grows.
+- at constant Q, a curved clear-water channel widens through erosion without an upper bound.
+  Since erosion ~ speed, the widening rate tends toward zero but is never cut off by width.
+- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in
+  the Manning reference width; the eroded widening history remains as a relative excess.
 
-shores cant cross each other by design because it is just surround of water. except central_line mode.
+shores cannot cross by construction; zero separation is contact, not a positive width floor.
 
 no disappearing of water or removing curves
 
 curve point count: resample by arc length;
-
-QA:
-wide channel with clear water never narrows
-and this is proper behavior with constant current. if current decrease - width decrease because as i told main variables are width~speed~water amount but speed depends on dH, so width ~ amount
-and erosion ~ speed
-
 
 ## water solver modes
 
@@ -53,7 +49,8 @@ other things similar to existing model : erosion and deposition depends on shore
 
 ### central_line mode
 
-it cant simulate river properly in general scope. but it may be easy and simple to implement
+it cant simulate river properly in general scope. but it may be easy and simple to implement.
+Centerline good for first because we can debug erosion rate and see visual behavior of just central line without care of shores intersection.
 crossing node split flow:
 according to width and speeds of streams 
 or
@@ -83,26 +80,9 @@ settings selector Tight-angle rule  Sin law| Elastic banks | Damp+cut:
 
 ## intersections of rivers
 
-
-visual example of curves intersection:
-one river with one shore curved:
-|>
-2 rivers with some curve:
-|| ||
-|| <<
-||  \\
-then shores touch:
-|><|
-then collapse to point:
-|x|
-then form new smooth curves by same rules that gradually smooth angles by adjust erosion/deposition:
-|v|
-|^|
-...
-|| //
-||//
-| |
-||\\
+see
+prototype/curve/soap-bubble-simulation/
+this is good examples, fable looks superior
 
 No distribution nodes in most modes. pay attention how properly distribute current and calculate water speed in this case.
 visually it is not difficult to connect intersected curves,
