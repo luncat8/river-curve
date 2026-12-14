@@ -13,11 +13,23 @@ are chains in this mesh; a chain runs open from source to sink, or closes around
 oxbow.
 
 Water bodies are the faces the mesh bounds. Faces are derived from the mesh — half-edges sorted
-by angle at each vertex, `next` pointers, cycle tracing — never stored as links between curves.
-When a merge or collapse changes the mesh, faces are re-derived and stored quantities transfer to
-the new faces by shared-wall length voting: a new face claims the old bodies behind its walls in
-proportion to wall length, and each old body's `Q` and sediment are divided among its claimants in
-proportion to their area. A merge therefore conserves water and sediment exactly.
+by angle at each vertex, a ring walk that keeps the left side inside the same face, cycle tracing —
+never stored as links between curves. Half-edges that wind positive enclose a body; the ones that wind
+negative are the land outside, and a half-edge belongs to exactly one of the two, so a face's walls
+are disjoint from every other face's walls.
+
+Every edge and vertex carries the body on each side (`sideA` left of `v0 -> v1`, `sideB` left of
+`v1 -> v0`, `-1` for land). After a re-derivation each new body claims the old bodies behind its walls
+and divides them by wall length: a new face's `Q` is the sum over the old bodies it borders of
+`Q_old * wall / total wall that body has`. Wall length is symmetric, so every old body is claimed and a
+merge, a split, or a dissolve conserves `Q` and sediment exactly; the drawn body is the biggest
+claimant. `FACES.claim` writes the labels back, which is what lets the next rebuild vote again, and a
+popped bubble's walls are released to land.
+
+Face ends are the two spots where a body pinches or stops: a double sweep anchored at the boundary
+point farthest from the centroid, which starts the sweep at one mouth instead of at an arbitrary
+vertex (a bend beside a long straight wall otherwise reads as an end). Mouth width is the chord the
+end's neighbours span, not the arc along the walls.
 
 ## figure merging
 
@@ -55,10 +67,12 @@ positive width floor; a channel may close to zero width.
 
 ## junction angles
 
-Junction vertices relax their incident angles toward `2π / degree` (120° at a Y), the equilibrium
-of equal tension. Shoreline shape stays with the bank law: erosion and deposition smooth angles
-gradually, and the tight-angle damping selector (`Sin law | Elastic banks | Damp+cut`) applies as
-in the draft.
+Junction vertices relax their incident angles toward `2π / degree` (120° at a Y), the equilibrium of
+equal tension. `TOPO.relax` moves only vertices of degree three and above: their total wall length has
+a gradient equal to the sum of unit vectors to the neighbours, zero exactly when the spacing is equal,
+so a damped step on that gradient with a per-step turn cap settles the junction without touching the
+shores. A degree-2 point is a curve point and belongs to the bank law, which keeps smoothing shoreline
+angles as in the draft (`Sin law | Elastic banks | Damp+cut`).
 
 ## virtual lake
 
@@ -66,14 +80,20 @@ The water near a junction has no width — no cross-section corresponds to it. T
 a virtual lake with inputs and outputs: the channel bodies whose mouths touch the blob. It is
 derived from the geometry at routing time, not a node, and it draws no picture of its own.
 
-Output discharge follows the junction rule of `node.js`:
+Each pool at a vertex splits what reaches it among the bodies whose upper end is there, by the same
+rule as `node.js`, with `S * L` replaced by the height the outlet actually spans (pool height minus the
+outlet's own lower end):
 
 ```
-Q_out_e = Q_in * (S_e * L_e * w_e) / sum(S * L * w)
+Q_out_e = Q_in * (drop_e * w_e) / sum(drop * w)
 ```
 
-the height difference an outlet spans times its width. A zero-drop outlet takes nothing. Sediment
-follows `Q`.
+A zero-drop outlet takes nothing, and a pool with no conducting outlet holds its input
+(`poolRetainedQ`) instead of dividing by zero. Sediment follows `Q`. A body is a conveyor, not a tank:
+its inflow leaves at its lower end in the same pass, so `face.q` is the rate it carries and storage
+belongs to the pools. Pools are processed from the top of the network down, so an outlet is never fed
+after it has already been read. A face with fewer than three boundary vertices — a lens left by two
+crossings — has no ends, and its inflow is held in place.
 
 ## channel bodies
 
@@ -87,7 +107,10 @@ spine covers only the corresponding part of the shores.
 
 ```
 topo.js    owns the curve mesh: touch merge, crossing connect, acute-junction resolve,
-           length adapt, loop pop. edit for merge thresholds, collapse guards, bridge length.
+           length adapt, loop pop, junction relax. edit for merge thresholds, collapse guards,
+           bridge length, relax gain and turn cap.
+faces.js   owns the water bodies: half-edge face trace, wall-length voting, end finding, one
+           routing pass. edit for body transfer, mouth width, pool rule.
 ```
 
 Existing owners keep their parts: `law.js` the bank law, `spine.js` the shore correspondence,
@@ -103,11 +126,22 @@ junction rule — used by virtual lakes and by central-line mode nodes alike.
 - cross: one degree-4 vertex; the four half-edges leave it in angular order; no crossing remains.
 - collapse: no duplicate edge and no 2-gon ever appears; a sliver triangle between two junctions
   dissolves, a real one does not; a 3-vertex triangle survives.
-- pop: a tiny closed chain disappears with its edges; a large loop and an open chain stay.
+- pop: a tiny closed chain disappears with its edges; a large loop and an open chain stay; a dry loop
+  inside water is a neck cutoff and is kept, while the same loop off the water pops.
 - face transfer: `sum(Q)` and `sum(sediment)` after re-derivation equal the totals before, to
-  `1e-12`.
+  `1e-12`; a merge of two bodies into one keeps the sum, a divider that splits one body hands each
+  half its share.
+- junction routing: a pool with two outlets splits by drop times mouth width, the wider mouth takes
+  more, the split sums to the input to `1e-12`, a flat map hands out nothing and holds instead, and a
+  pool without an outlet is booked as retained.
+- cycle: merge, adapt, relax, re-derive and vote over many steps keeps `sum(Q)` and no fed step loses
+  water; the settled mesh reports no crossing.
 
 ## not in this plan
+
+- the shores-mode wiring: `SHORE`/`RIVER` still draw their own paired banks. Attaching a channel body's
+  face id, its `Q` and its sediment to `RIVER`, drawing the union of faces, and spawning sources as
+  vertices is the next phase and does not change this layer.
 
 - gas pressure mode P1: compressible gas between shores driven by pressure and gravity — its own
   plan; its junction rule needs no virtual lake because gas distributes itself along the walls.

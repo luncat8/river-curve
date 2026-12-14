@@ -128,3 +128,37 @@ A failing `assert.equal(rg.edges[0], re1)` never printed: formatting the two edg
 ## a tight hairpin dies to its own setQ
 
 The oxbow fixture (gap 10.7, width 10) declares a width that clears the opposite bank by 0.7. When the routed discharge differs from `shore.q`, `setQ` scales the width toward `wEq(q)`; the first scale that lands inside the gap makes every later `SHORE.step` fail validate, `sh.steps` freezes, and the detach cadence never fires (58 rejects in 60 steps). After `NODE.route`, assign `reach.shore.q = edge.q` so the declared widths stand and `setQ` no-ops; while `shore.q` still exceeds the routed value, upward scales that would pinch fail safely.
+
+## a face walk that keeps the right side out finds one face, not many
+
+Sorting half-edges by angle around each vertex is not enough; the `next` pointer decides what a face is.
+If `next(h)` is the ring **successor** of `h`'s twin, the walk keeps the body on its right and trips over
+the figure's own crossbar: two axis-aligned rectangles gave one face with shoelace `-1680` where two
+bodies of `480` each were expected. The ring **predecessor** of the twin keeps the left side inside the
+face — the two rectangles then give `2` faces of `480`, and two crossed squares give `3` (`175` total):
+the lens plus each square's remainder. Sign is the other half: the same walls walked from the outside wind
+negative, so `area > 0` separates bodies from land and every half-edge belongs to exactly one of the two.
+
+## wall voting has to claim the walls back, or it votes against ghosts
+
+The second re-derivation reads the labels the first one wrote. Writing new bodies into the walls only in
+the first build left the second voting against body ids that no longer existed, and a two-body merge
+reported `sum(Q) = 0` while the internal maths was correct. Claim after every build or transfer, never
+only once.
+
+## a body's ends are not its farthest ring positions
+
+A periodic double sweep from an arbitrary ring vertex measures the ring's shape, not the channel's. On a
+"bow-tie" body — a junction blob with two long straight top walls and a pointed bottom — it picked a
+top corner and the tip, and the pool at the real junction got no outlets. The far sweep has to start at
+the boundary point farthest from the centroid: that point is the end of a channel, so its farthest
+partner is the other end.
+
+## rate per face, storage per pool
+
+Faces carry a rate (`Q`) and sediment, and the routing pass is one-step: `face.qin` leaves at the lower
+end in the same pass and `face.q` is what arrives. Carrying `face.q` into the next pass as well doubles
+the flow once pools hold (`in=1 out=2` in the first cycle test); not carrying anything drops the water a
+face holds before it reaches a pool. A step's own accounting is `poolExitQ + poolRetainedQ == inflow`,
+which is the invariant to assert — `sum(face.q)` is the same number one layer up and double counts if it
+is added to the pool side.

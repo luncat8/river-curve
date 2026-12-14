@@ -17,11 +17,13 @@ var TOPO = {
 	},
 
 	create() {
-		return { verts: [], edges: [], nextV: 1, nextE: 1 };
+		return { verts: [], edges: [], faces: [], nextV: 1, nextE: 1, nextFace: 1 };
 	},
 
+	// sideA is the left of the shore that arrives here, sideB the left of the one that leaves; -1 is
+	// land, so a merge can still tell which body a wedge carried.
 	addVert(mesh, x, y) {
-		const v = { id: mesh.nextV++, x, y };
+		const v = { id: mesh.nextV++, x, y, sideA: -1, sideB: -1 };
 		mesh.verts.push(v);
 		return v;
 	},
@@ -464,8 +466,9 @@ var TOPO = {
 		return done;
 	},
 
-	// A small closed chain with no water left pops entirely; its walls go with it.
-	popLoops(mesh) {
+	// A small closed chain with no water left pops entirely: a dry bubble is not a figure. `phase` is
+	// the water map (FACES) that can tell a popped bubble from a neck cutoff.
+	popLoops(mesh, phase = null) {
 		const o = TOPO.opts;
 		const adj = TOPO.adjacency(mesh);
 		const seen = new Set();
@@ -483,14 +486,16 @@ var TOPO = {
 			}
 			if (comp.length > o.loopMaxVerts || comp.length < 3) continue;
 			if (comp.some(id => (adj.get(id)?.size ?? 0) !== 2)) continue;
-			const pts = comp.map(id => TOPO.at(mesh, id));
-			if (pts.some(p => !p)) continue;
+			const ring = FACES.ring(mesh, comp);
+			if (ring.length !== comp.length) continue;
 			let area = 0;
-			for (let i = 0; i < pts.length; i++) {
-				const a = pts[i], b = pts[(i + 1) % pts.length];
+			for (let i = 0; i < ring.length; i++) {
+				const a = TOPO.at(mesh, ring[i]), b = TOPO.at(mesh, ring[(i + 1) % ring.length]);
+				if (!a || !b) { area = Infinity; break; }
 				area += a.x * b.y - b.x * a.y;
 			}
 			if (Math.abs(area) * 0.5 >= o.loopMaxArea) continue;
+			if (phase && !FACES.wetLoop(mesh, comp, Math.abs(area) * 0.5, phase)) continue;
 			for (const id of comp) deadV.add(id);
 			popped++;
 		}
@@ -498,6 +503,49 @@ var TOPO = {
 		mesh.verts = mesh.verts.filter(v => !deadV.has(v.id));
 		mesh.edges = mesh.edges.filter(e => !deadV.has(e.v0) && !deadV.has(e.v1));
 		return popped;
+	},
+
+	// Junction angles relax toward 2 * PI / degree. Total wall length is the energy: its gradient at
+	// a vertex is the sum of unit vectors to the neighbours, zero exactly when the spacing is equal.
+	// Only degree >= 3 moves; a degree-2 point is a curve point and belongs to the bank law.
+	relax(mesh, gain, maxTurn) {
+		const verts = mesh.verts, edges = mesh.edges, nV = verts.length;
+		if (!nV || !edges.length || !(gain > 0)) return 0;
+		let m = mesh.relaxSum;
+		if (!(m instanceof Float64Array) || m.length < nV * 2) { m = mesh.relaxSum = new Float64Array(nV * 2); }
+		let dx = mesh.relaxDx;
+		if (!(dx instanceof Float64Array) || dx.length < nV) { dx = mesh.relaxDx = new Float64Array(nV); }
+		let idx = mesh.relaxIndex;
+		if (!(idx instanceof Map)) { idx = mesh.relaxIndex = new Map(); }
+		idx.clear();
+		m.fill(0);
+		dx.fill(0);
+		for (let i = 0; i < nV; i++) idx.set(verts[i].id, i);
+		for (let ei = 0; ei < edges.length; ei++) {
+			const e = edges[ei];
+			const ia = idx.get(e.v0), ib = idx.get(e.v1);
+			if (ia === undefined || ib === undefined) continue;
+			const ex = verts[ib].x - verts[ia].x, ey = verts[ib].y - verts[ia].y;
+			const len = Math.hypot(ex, ey);
+			if (!(len > 1e-6)) continue;
+			const ux = ex / len, uy = ey / len;
+			m[ia * 2] += ux; m[ia * 2 + 1] += uy;
+			m[ib * 2] -= ux; m[ib * 2 + 1] -= uy;
+			dx[ia]++; dx[ib]++;
+		}
+		let moved = 0;
+		const cap = Math.max(1e-6, maxTurn);
+		for (let i = 0; i < nV; i++) {
+			if (dx[i] < 3) continue;
+			const sx = m[i * 2] * gain, sy = m[i * 2 + 1] * gain;
+			const d2 = sx * sx + sy * sy;
+			if (d2 < 1e-18) continue;
+			const k = d2 > cap * cap ? cap / Math.sqrt(d2) : 1;
+			verts[i].x += sx * k;
+			verts[i].y += sy * k;
+			moved++;
+		}
+		return moved;
 	},
 
 	// Validation scan: the first proper crossing left in the mesh, or null. A merged mesh

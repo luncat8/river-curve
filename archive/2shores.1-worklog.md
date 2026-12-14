@@ -9,6 +9,16 @@ decisions: adopted from `prototype/curve/soap-bubble-simulation/a` (fetched 2c74
 pitfalls: a touch near an endpoint races both figures — creation order decides who acts first; fixtures must pin order. `adapt` eats leftover sliver stubs in the same call (reference behavior).
 next: phase 2 — face extraction with wall-length voting (topology.ts port), wire the mesh into the shores mode, virtual lakes over junction blobs
 
+## water bodies over the mesh (phase 2)
+changed: prototypes/faces.js feature — half-edge face trace, wall-length voting, end finding, one-step junction routing
+changed: prototypes/topo.js feature — vertex side labels, ring-ordered pop with a dry-neck guard, junction relax (2shores.1 plan)
+changed: experiments/face_vote.js feature — derive, vote, route, pop, relax and 60-step cycle fixtures
+changed: AGENTS.md map, 2shores.1-plan.md design, findings-pitfalls.md
+validation: `node --check`; `node experiments/face_vote.js` pass — derive `faces=1 area=240`, crossed squares `faces=3 area=175`, vote merge `q=18 sed=4.75` exact both ways, routing `8.0/2.0` of `10` by mouth width with `held=10`, flat map `held=10` and `0` out, relax spread `1.834 -> 0.000` with length `49.374 -> 44.463`, cycle `steps=60 fed=60 carried=185 held=1 starved=0`. `topo_merge` still pass. partial per task; full suite not run.
+decisions: the face walk takes the ring predecessor of the twin (left side inside); wall voting claims the new labels back on every rebuild or the next vote reads ghosts; ends come from a far sweep anchored at the farthest boundary point, mouth width is the neighbour chord; one routing pass, face = conveyor, pool = storage, pools processed top-down; no conducting outlet books retention instead of dividing by zero; a dry loop in water is a neck cutoff and does not pop.
+pitfalls: a text patch anchored on a comment that had already moved silently dropped a helper (`solve2 is not a function`) — grep the anchor after each patch; a second `FACES.build` in a fixture votes against the labels of the first. Full notes in findings.
+next: wire the bodies into the shores mode — face id on the reach, face `Q` through `RIVER.setQ`, union-of-faces drawing, sources as vertices
+
 ## junction flow rule (draft: split by height difference x width)
 changed: prototypes/node.js feature — junction split is now outlet head drop x width (`NODE.drive`)
 changed: experiments/node_cross.js fix — bifurcation expectation follows the new split

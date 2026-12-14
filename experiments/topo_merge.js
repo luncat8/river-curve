@@ -2,6 +2,7 @@
 // edit for: merge fixtures, expected degrees, collapse and pop guards
 
 const assert = require('node:assert/strict');
+global.FACES = require('../prototypes/faces.js');
 const TOPO = require('../prototypes/topo.js');
 
 const degree = (mesh, id) => mesh.edges.filter(e => e.v0 === id || e.v1 === id).length;
