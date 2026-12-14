@@ -1,5 +1,16 @@
 # 2shores.1 — worklog
 
+## shores-mode water-body wiring (phase 3)
+changed: prototypes/faces.js fix+feature — fixed broken `wetLoop`/`solvePhase` ray-cast; added `addSource`/`addSink`/`addJunction`/`addReach`, `sync`, `deliver`, `drainLoops`, `cut`/`detachAll`, `crossScan`/`intersect`/`crossAll`, and `step`
+changed: prototypes/topo.js fix — removed unused vertex `sideA`/`sideB`; guarded `v.kind` (`source`/`junction`/`sink`) vertices in `merge`, `adapt`, and `relax`
+changed: prototypes/river.js, prototypes/shore.js feature — added `RIVER.bindFace` (`setQ`), `RIVER.splitAt`, `RIVER.cutAt`, and `SHORE.pairGap`
+changed: prototypes/water.js, prototypes/world.js, prototypes/render.js, prototypes/map.js, index.html feature — wired `WORLD.mesh` sources and `FACES.step` in `shores` mode, union-of-faces + outer-wall rendering in `RENDER.draw`, and `topo.js`/`faces.js` script tags
+changed: experiments/face_vote.js, 2shores.1-plan.md, AGENTS.md, prototypes/README.md, findings-pitfalls.md — added `FACES` ray-cast pop check and `faces_shores` source/setQ/cutoff/crossing/render checks
+validation: L0 `node --check` on all scripts; L1 `topo_merge` and `face_vote` (`faces_shores sources=2 cut_islands=1 cross_reaches=4 exitQ=36.00`); L2 full experiment suite (`index.html` touched) pass.
+decisions: `FACES.sync` samples paired `s.leftPos[si]`/`s.rightPos[si]` starting at `mJoint` past multi-reach junctions so `FACES.chord` equals paired width and branch walls stay outside `snapDist`; `RIVER.splitAt`/`cutAt` and `SHORE.pairGap` live in their owners so `FACES` never calls `NODE` (`NODE` is central-line mode only); `RENDER.draw` fills `state.faces` and strokes only half-edges whose twin is land (`heFace[h ^ 1] < 0`).
+pitfalls: phase 2's `FACES.wetLoop` called an undeclared `solve2` (`solvePhase` leftover) when passed `FACES` directly — replaced with horizontal ray-cast; raw bank indices at junctions distort mouth chord and trigger cross-branch snaps (full note in findings).
+next: implement the deferred lake-retention comparison controls and per-lake diagnostics in `gui.1-plan.md`, or begin gas pressure mode `P1`.
+
 ## figure merge layer (adopted from the soap-bubble reference)
 changed: prototypes/topo.js feature — curve mesh: touch merge, crossing connect, acute-junction resolve, length adapt, loop pop
 changed: experiments/topo_merge.js feature — merge regression fixtures (cross, graze, touch, hop guard, figures, collapse, pop)

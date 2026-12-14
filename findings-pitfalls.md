@@ -162,3 +162,15 @@ the flow once pools hold (`in=1 out=2` in the first cycle test); not carrying an
 face holds before it reaches a pool. A step's own accounting is `poolExitQ + poolRetainedQ == inflow`,
 which is the invariant to assert — `sum(face.q)` is the same number one layer up and double counts if it
 is added to the pool side.
+
+## paired shore indices (`leftPos`/`rightPos`) vs raw bank indices at mesh junctions
+
+Embedding raw bank indices (`0..sh.ln-1` and `0..sh.rn-1`) into the curve mesh fails in two ways at
+junctions: curved banks have unequal sample counts (`ln !== rn`), so the two bank points adjacent to a
+pool vertex do not form a cross-section and `FACES.chord` measures a diagonal instead of the channel
+width; and adjacent branches meeting at a junction have banks within `touchDist` (3.8) / `snapDist` (4.5)
+near the vertex, so `TOPO.merge` snaps the two branches' banks together and pinches one mouth. Sampling
+paired positions `s.leftPos[si]` and `s.rightPos[si]` starting at `mJoint = round(max(8, 0.9 * wMean) / ds)`
+at multi-reach junctions guarantees that the two neighbours of the pool vertex are a true paired
+cross-section (`chord == w[i0]`) and keeps branch walls outside the snap zone.
+

@@ -16,6 +16,7 @@ var RIVER = {
 			wOld: new Float64Array(nmax), flux: new Float64Array(nmax),
 			arcOld: new Float64Array(nmax), arcNew: new Float64Array(nmax),
 			sumIn: 0, sumOut: 0, sumRetired: 0, sumSent: 0, pending: 0, coupled: false,
+			faceId: -1, inV: -1, outV: -1, loop: false,
 			stat: { suspended: 0, residual: 0, drift: 0 }
 		};
 	},
@@ -23,6 +24,7 @@ var RIVER = {
 	initLine(reach, x0, y0, x1, y1, width, seedAmp, seedWaves) {
 		if (!SHORE.initLine(reach.shore, x0, y0, x1, y1, width, seedAmp, seedWaves)) return 0;
 		reach.m.fill(0); reach.sumIn = 0; reach.sumOut = 0; reach.sumRetired = 0; reach.sumSent = 0; reach.pending = 0;
+		reach.faceId = -1;
 		RIVER.measure(reach);
 		return reach.shore.n;
 	},
@@ -30,6 +32,14 @@ var RIVER = {
 	setQ(reach, q) {
 		if (!SHORE.setQ(reach.shore, q)) return false;
 		RIVER.measure(reach);
+		return true;
+	},
+
+	bindFace(reach, face) {
+		if (!face) { reach.faceId = -1; return false; }
+		reach.faceId = face.id;
+		face.reach = reach;
+		if (face.q > 0 && face.q !== reach.shore.q) RIVER.setQ(reach, face.q);
 		return true;
 	},
 
@@ -263,6 +273,40 @@ var RIVER = {
 		reach.sumRetired += sum;
 		RIVER.measure(reach);
 		return sum;
+	},
+
+	splitAt(reach, at) {
+		const s = reach.shore.spine;
+		if (!s.valid || at < 1 || at > s.n - 2) return null;
+		const up = RIVER.create(reach.shore.nmax, reach.shore.q);
+		const down = RIVER.create(reach.shore.nmax, reach.shore.q);
+		up.slope = reach.slope; down.slope = reach.slope;
+		if (!RIVER.copySlice(up, reach, 0, at) || !RIVER.copySlice(down, reach, at, s.n - 1)) return null;
+		const upIn = RIVER.place(up, reach, 0, at, 2, at - 1);
+		const downIn = RIVER.place(down, reach, at, s.n - 1, Math.max(2, at), s.n - 1);
+		if (upIn < 0 || downIn < 0) return null;
+		RIVER.measure(reach);
+		if (Math.abs(upIn + downIn - reach.stat.suspended) > 1e-6) return null;
+		return { up, down };
+	},
+
+	cutAt(reach, i, j) {
+		const s = reach.shore.spine, n = s.n;
+		if (!s.valid || !(i >= 0) || !(j > i) || j >= n) return null;
+		if (i < SHORE.opts.neckEndMargin && j > n - 1 - SHORE.opts.neckEndMargin) return null;
+		const up = RIVER.create(reach.shore.nmax, reach.shore.q);
+		const loop = RIVER.create(reach.shore.nmax, reach.shore.q);
+		const down = RIVER.create(reach.shore.nmax, reach.shore.q);
+		if (!RIVER.copySlice(up, reach, 0, i) || !RIVER.copySlice(loop, reach, i, j) || !RIVER.copySlice(down, reach, j, n - 1)) return null;
+		const upIn = RIVER.place(up, reach, 0, i, 2, i - 1);
+		const loopIn = RIVER.place(loop, reach, i, j, i, j - 1);
+		const downIn = RIVER.place(down, reach, j, n - 1, Math.max(2, j), n - 1);
+		if (upIn < 0 || loopIn < 0 || downIn < 0) return null;
+		RIVER.measure(reach);
+		if (Math.abs(upIn + loopIn + downIn - reach.stat.suspended) > 1e-6) return null;
+		const slope = reach.slope === undefined ? LAW.p.slope : reach.slope;
+		up.slope = slope; down.slope = slope; loop.slope = 0; loop.loop = true;
+		return { up, loop, down };
 	}
 };
 

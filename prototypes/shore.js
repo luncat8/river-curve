@@ -353,6 +353,46 @@ var SHORE = {
 		SHORE.commit(dst, dst.nextLN, dst.nextRN);
 		dst.q = src.q;
 		return true;
+	},
+
+	// Closest qualifying contact between two shore spines, or Infinity.
+	pairGap(shA, shB, out) {
+		const sA = shA.spine, sB = shB.spine;
+		if (!sA.valid || !sB.valid) return Infinity;
+		const nA = sA.n, nB = sB.n;
+		let maxA = 0, maxB = 0;
+		for (let i = 0; i < nA; i++) if (sA.w[i] > maxA) maxA = sA.w[i];
+		for (let i = 0; i < nB; i++) if (sB.w[i] > maxB) maxB = sB.w[i];
+		const band = SHORE.opts.cutoffK * 0.5 * (maxA + maxB);
+		let ax0 = Infinity, ax1 = -Infinity, ay0 = Infinity, ay1 = -Infinity;
+		let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+		for (let i = 0; i < nA; i++) {
+			if (sA.x[i] < ax0) ax0 = sA.x[i];
+			if (sA.x[i] > ax1) ax1 = sA.x[i];
+			if (sA.y[i] < ay0) ay0 = sA.y[i];
+			if (sA.y[i] > ay1) ay1 = sA.y[i];
+		}
+		for (let i = 0; i < nB; i++) {
+			if (sB.x[i] < bx0) bx0 = sB.x[i];
+			if (sB.x[i] > bx1) bx1 = sB.x[i];
+			if (sB.y[i] < by0) by0 = sB.y[i];
+			if (sB.y[i] > by1) by1 = sB.y[i];
+		}
+		if (ax1 + band < bx0 || bx1 + band < ax0 || ay1 + band < by0 || by1 + band < ay0) return Infinity;
+		const k2 = 0.25 * SHORE.opts.cutoffK * SHORE.opts.cutoffK;
+		let bi = 0, bj = 0, bd = Infinity;
+		for (let i = 0; i < nA; i++) {
+			for (let j = 0; j < nB; j++) {
+				const dx = sA.x[i] - sB.x[j], dy = sA.y[i] - sB.y[j];
+				const d2 = dx * dx + dy * dy;
+				if (d2 >= bd) continue;
+				const dw = sA.w[i] + sB.w[j];
+				if (d2 < k2 * dw * dw) { bd = d2; bi = i; bj = j; }
+			}
+		}
+		if (bd === Infinity) return Infinity;
+		out.i = bi; out.j = bj;
+		return Math.sqrt(bd);
 	}
 };
 

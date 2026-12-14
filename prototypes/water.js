@@ -4,10 +4,12 @@
 var WATER = {
 	step(engine, state, load) {
 		if (engine === 'centerline') {
+			if (state && state.nodes) return NODE.step(state);
 			CURVE.step(state);
 			return true;
 		}
 		if (engine === 'shores') {
+			if (state && state.verts) return FACES.step(state);
 			if (state && state.shore) return RIVER.step(state);
 			return SHORE.step(state, load);
 		}

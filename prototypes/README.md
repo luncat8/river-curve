@@ -7,15 +7,15 @@ map.js     owns seeded terrain, sample-time gradient, and erodibility.
 law.js     owns hydraulics, section rates, sediment supply, and bend damping.
 curve.js   owns centerline resampling, Q-driven width scaling, advection, cutoffs, and ledger.
 spine.js   owns two-shore correspondence, paired widths, and arc-length spine sampling.
-shore.js   owns two shore curves, resampling, section displacements, and cutoff candidates.
-river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement, slice transfer.
+shore.js   owns two shore curves, resampling, section displacements, cutoff candidates, and pair-gap scan.
+river.js   owns one shore reach's suspended sediment: source feed, advection, ledger, retirement, face binding, and slice/split/cut transfer.
 node.js    owns directed graph ordering, node flow, reach binding, and transactional splits.
 topo.js    owns the shore-curve mesh: contact merges, junction resolve, length adapt, loop pop, relax.
-faces.js   owns the water bodies over that mesh: face trace, wall-length voting, junction routing.
-water.js   owns engine step dispatch, including the graph walk, and centerline-to-shore conversion.
+faces.js   owns the water bodies and shores-mode step: face trace, wall-length voting, junction routing, reach sync, neck cutoff, and crossing resolve.
+water.js   owns engine step dispatch (`centerline`, `shores`, `graph`) and centerline-to-shore conversion.
 render.js  owns the canvas, terrain, view modes, and diagnostic overlays.
 ui.js      owns the row-driven settings panel and source-placement control.
-world.js   owns the live scenario, graph sources, reset, and animation stepping.
+world.js   owns the live scenario, mesh/graph sources, reset, and animation stepping.
 main.js    owns browser boot and event wiring.
 ```
 

@@ -81,9 +81,46 @@ var RENDER = {
 		ctx.globalAlpha = 1;
 	},
 
-	fillPass(ctx, graph, mode, geometry) {
-		for (let i = 0; i < graph.edges.length; i++) {
-			const edge = graph.edges[i];
+	fillPass(ctx, state, mode, geometry) {
+		if (geometry === 'shores' && state.faces) {
+			const faces = state.faces, verts = state.verts, edges = state.edges;
+			ctx.beginPath();
+			for (let i = 0; i < faces.length; i++) {
+				const bv = faces[i].bv;
+				if (bv.length < 3) continue;
+				ctx.moveTo(verts[bv[0]].x, verts[bv[0]].y);
+				for (let j = 1; j < bv.length; j++) ctx.lineTo(verts[bv[j]].x, verts[bv[j]].y);
+				ctx.closePath();
+			}
+			ctx.fillStyle = mode === 'water' ? 'rgba(30, 125, 153, .78)' : 'rgba(11, 35, 41, .9)';
+			ctx.fill();
+			ctx.beginPath();
+			for (let i = 0; i < faces.length; i++) {
+				if (!faces[i].reach || !faces[i].reach.loop) continue;
+				const bv = faces[i].bv;
+				if (bv.length < 3) continue;
+				ctx.moveTo(verts[bv[0]].x, verts[bv[0]].y);
+				for (let j = 1; j < bv.length; j++) ctx.lineTo(verts[bv[j]].x, verts[bv[j]].y);
+				ctx.closePath();
+			}
+			ctx.fillStyle = 'rgba(89, 148, 126, .78)';
+			ctx.fill();
+			ctx.beginPath();
+			const hf = state.heFace, ho = state.heOrigin, hd = state.heDest;
+			for (let i = 0; i < edges.length; i++) {
+				if ((hf[2 * i] >= 0) === (hf[2 * i + 1] >= 0)) continue;
+				const a = verts[ho[2 * i]], b = verts[hd[2 * i]];
+				if (!a || !b) continue;
+				ctx.moveTo(a.x, a.y);
+				ctx.lineTo(b.x, b.y);
+			}
+			ctx.strokeStyle = 'rgba(120, 209, 195, .62)';
+			ctx.lineWidth = 0.7;
+			ctx.stroke();
+			return;
+		}
+		for (let i = 0; i < state.edges.length; i++) {
+			const edge = state.edges[i];
 			if (!edge.reach) continue;
 			const shore = edge.reach.shore;
 			const spine = shore.spine;
@@ -107,28 +144,28 @@ var RENDER = {
 		}
 	},
 
-	overlayPass(ctx, graph, mode, geometry) {
+	overlayPass(ctx, state, mode, geometry) {
 		if (mode === 'water') {
-			RENDER.depositPass(ctx, graph, geometry);
+			RENDER.depositPass(ctx, state, geometry);
 		} else if (mode === 'pressure') {
-			RENDER.pressurePass(ctx, graph);
+			RENDER.pressurePass(ctx, state);
 		} else {
-			RENDER.metricPass(ctx, graph, mode, geometry);
+			RENDER.metricPass(ctx, state, mode, geometry);
 		}
 	},
 
-	metricPass(ctx, graph, mode, geometry) {
-		const p = LAW.p;
-		for (let i = 0; i < graph.edges.length; i++) {
-			const edge = graph.edges[i];
-			if (!edge.reach) continue;
-			const reach = edge.reach, s = reach.shore.spine;
+	metricPass(ctx, state, mode, geometry) {
+		const p = LAW.p, list = state.reaches || state.edges;
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i], reach = item.shore ? item : item.reach;
+			if (!reach) continue;
+			const q = item.shore ? reach.shore.q : item.q, s = reach.shore.spine;
 			if (!s.valid || s.n < 2) continue;
 			ctx.lineWidth = geometry === 'shores' ? 1.4 : 1.1;
 			ctx.lineCap = 'round';
 			for (let j = 1; j < s.n; j++) {
 				let value = 0;
-				if (mode === 'speed') value = LAW.speedNorm(edge.q, s.w[j]);
+				if (mode === 'speed') value = LAW.speedNorm(q, s.w[j]);
 				if (mode === 'width') value = s.w[j];
 				if (mode === 'suspended') value = reach.m[j];
 				ctx.beginPath();
@@ -137,8 +174,8 @@ var RENDER = {
 				ctx.strokeStyle = RENDER.ramp(value, mode);
 				ctx.stroke();
 			}
-			if (mode === 'width' && edge.q > 0) {
-				const reference = LAW.wEq(edge.q, p.slope) * 0.5;
+			if (mode === 'width' && q > 0) {
+				const reference = LAW.wEq(q, p.slope) * 0.5;
 				ctx.strokeStyle = 'rgba(248, 238, 190, .8)';
 				ctx.lineWidth = 0.55;
 				for (let j = 8; j < s.n - 1; j += 24) {
@@ -155,14 +192,15 @@ var RENDER = {
 		}
 	},
 
-	depositPass(ctx, graph, geometry) {
-		for (let i = 0; i < graph.edges.length; i++) {
-			const edge = graph.edges[i];
-			if (!edge.reach) continue;
-			const s = edge.reach.shore.spine;
+	depositPass(ctx, state, geometry) {
+		const list = state.reaches || state.edges;
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i], reach = item.shore ? item : item.reach;
+			if (!reach) continue;
+			const s = reach.shore.spine;
 			if (!s.valid) continue;
 			for (let j = 2; j < s.n; j += 4) {
-				if (!(edge.reach.m[j] > 0.05)) continue;
+				if (!(reach.m[j] > 0.05)) continue;
 				ctx.fillStyle = 'rgba(226, 186, 105, .7)';
 				ctx.beginPath();
 				ctx.arc(s.x[j], s.y[j], Math.min(1.5, s.w[j] * 0.12), 0, Math.PI * 2);
@@ -171,21 +209,34 @@ var RENDER = {
 		}
 	},
 
-	pressurePass(ctx, graph) {
-		for (let i = 0; i < graph.edges.length; i++) {
-			const edge = graph.edges[i];
-			if (!edge.reach) continue;
-			const s = edge.reach.shore.spine;
+	pressurePass(ctx, state) {
+		const list = state.reaches || state.edges;
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i], reach = item.shore ? item : item.reach;
+			if (!reach) continue;
+			const q = item.shore ? reach.shore.q : item.q, s = reach.shore.spine;
 			if (!s.valid || s.n < 2) continue;
 			ctx.beginPath();
 			ctx.moveTo(s.x[0], s.y[0]);
 			for (let j = 1; j < s.n; j++) ctx.lineTo(s.x[j], s.y[j]);
-			ctx.strokeStyle = RENDER.ramp(edge.q, 'pressure');
-			ctx.lineWidth = 0.7 + 2.6 * Math.min(1, edge.q / 100);
+			ctx.strokeStyle = RENDER.ramp(q, 'pressure');
+			ctx.lineWidth = 0.7 + 2.6 * Math.min(1, q / 100);
 			ctx.stroke();
 		}
-		for (let i = 0; i < graph.nodes.length; i++) {
-			const node = graph.nodes[i];
+		if (state.verts) {
+			for (let i = 0; i < state.verts.length; i++) {
+				const v = state.verts[i];
+				if (!v.kind) continue;
+				const q = v.kind === 'source' ? (v.sourceQ || 0) : 10;
+				ctx.beginPath();
+				ctx.arc(v.x, v.y, 1.5 + Math.sqrt(Math.max(0, q)) * 0.22, 0, Math.PI * 2);
+				ctx.fillStyle = v.kind === 'source' ? '#f6d278' : v.kind === 'sink' ? '#e7e5d0' : '#d79775';
+				ctx.fill();
+			}
+			return;
+		}
+		for (let i = 0; i < state.nodes.length; i++) {
+			const node = state.nodes[i];
 			let x = node.x, y = node.y;
 			if (!Number.isFinite(x) || !Number.isFinite(y)) {
 				const edge = node.outgoing[0] || node.incoming[0];

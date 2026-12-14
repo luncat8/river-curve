@@ -103,19 +103,29 @@ exactly as in the current shore engine; `LAW.section` is shared unchanged. `Q` c
 width by the Manning reference-width ratio. A tributary mouth opens into the junction blob; the
 spine covers only the corresponding part of the shores.
 
+Each reach carries `faceId`, `inV`, and `outV` on the mesh. `FACES.sync` embeds the paired shore
+chains (`s.leftPos` and `s.rightPos` starting at `mJoint` past multi-reach junctions) into mesh
+edges, runs `TOPO.merge` / `adapt` / `popLoops` / `relax`, re-derives faces, votes `Q` and sediment
+by shared wall length, and binds each reach to its face. `FACES.route` routes `Q` and exported
+sediment top-down through virtual lake pools, sets reach `Q` via `RIVER.bindFace` -> `RIVER.setQ`,
+and steps channel bodies (`FACES.deliver`). Neck cutoffs (`FACES.detachAll` via `RIVER.cutAt`) and
+inter-reach contacts (`FACES.crossAll` via `SHORE.pairGap` and `RIVER.splitAt`) resolve on the mesh,
+while `WORLD.mesh` spawns sources as mesh vertices and `RENDER.draw` fills the union of `mesh.faces`
+and strokes only outer water-to-land walls in `shores` mode (`NODE` remains for `centerline` mode).
+
 ## files
 
 ```
 topo.js    owns the curve mesh: touch merge, crossing connect, acute-junction resolve,
            length adapt, loop pop, junction relax. edit for merge thresholds, collapse guards,
            bridge length, relax gain and turn cap.
-faces.js   owns the water bodies: half-edge face trace, wall-length voting, end finding, one
-           routing pass. edit for body transfer, mouth width, pool rule.
+faces.js   owns the water bodies and shores-mode step: half-edge face trace, wall-length voting,
+           end finding, top-down routing, reach-to-face sync, neck cutoff, and crossing resolve.
 ```
 
 Existing owners keep their parts: `law.js` the bank law, `spine.js` the shore correspondence,
-`shore.js` one channel body's curves and step, `river.js` sediment on a body, `node.js` the
-junction rule — used by virtual lakes and by central-line mode nodes alike.
+`shore.js` one channel body's curves, neck scan, and pair gap, `river.js` sediment on a body plus
+`bindFace` / `splitAt` / `cutAt`, `node.js` the central-line directed reach graph.
 
 ## validation
 
@@ -136,12 +146,12 @@ junction rule — used by virtual lakes and by central-line mode nodes alike.
   pool without an outlet is booked as retained.
 - cycle: merge, adapt, relax, re-derive and vote over many steps keeps `sum(Q)` and no fed step loses
   water; the settled mesh reports no crossing.
+- shores wiring: sources spawn as mesh vertices on `WORLD.mesh`; `FACES.route` binds face `Q` to
+  reaches through `RIVER.setQ`; neck cutoffs detach oxbow loops and island rings on the mesh;
+  crossing reaches split at a mesh junction and conserve total `Q`; `RENDER.draw` fills the union of
+  `mesh.faces` and strokes outer water-to-land walls in `shores` mode.
 
 ## not in this plan
-
-- the shores-mode wiring: `SHORE`/`RIVER` still draw their own paired banks. Attaching a channel body's
-  face id, its `Q` and its sediment to `RIVER`, drawing the union of faces, and spawning sources as
-  vertices is the next phase and does not change this layer.
 
 - gas pressure mode P1: compressible gas between shores driven by pressure and gravity — its own
   plan; its junction rule needs no virtual lake because gas distributes itself along the walls.

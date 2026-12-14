@@ -17,13 +17,14 @@ var TOPO = {
 	},
 
 	create() {
-		return { verts: [], edges: [], faces: [], nextV: 1, nextE: 1, nextFace: 1 };
+		return {
+			verts: [], edges: [], faces: [], sources: [], reaches: [], islands: [],
+			nextV: 1, nextE: 1, nextFace: 1, tick: 0, eroPast: 0, depPast: 0, settled: 0, settledTotal: 0
+		};
 	},
 
-	// sideA is the left of the shore that arrives here, sideB the left of the one that leaves; -1 is
-	// land, so a merge can still tell which body a wedge carried.
 	addVert(mesh, x, y) {
-		const v = { id: mesh.nextV++, x, y, sideA: -1, sideB: -1 };
+		const v = { id: mesh.nextV++, x, y };
 		mesh.verts.push(v);
 		return v;
 	},
@@ -176,21 +177,25 @@ var TOPO = {
 			const va = TOPO.at(mesh, e.v0), vb = TOPO.at(mesh, e.v1);
 			const dA = Math.hypot(px - va.x, py - va.y), dB = Math.hypot(px - vb.x, py - vb.y);
 			if (dA < o.snapDist || dB < o.snapDist) {
-				const target = dA <= dB ? va : vb;
-				const nV = adj.get(v.id), nT = adj.get(target.id);
+				const near = dA <= dB ? va : vb;
+				if (v.kind && near.kind) continue;
+				const target = v.kind ? v : near, drop = target === v ? near : v;
+				const nV = adj.get(drop.id), nT = adj.get(target.id);
 				let conflict = false;
 				if (nV && nT) for (const w of nV) {
 					if (w === target.id || nT.has(w)) { conflict = true; break; }
 				}
 				if (!conflict) {
-					target.x = 0.5 * (target.x + v.x);
-					target.y = 0.5 * (target.y + v.y);
-					for (const ed of mesh.edges) if (ed.v0 === v.id || ed.v1 === v.id) {
-						if (ed.v0 === v.id) ed.v0 = target.id;
+					if (!target.kind) {
+						target.x = 0.5 * (target.x + drop.x);
+						target.y = 0.5 * (target.y + drop.y);
+					}
+					for (const ed of mesh.edges) if (ed.v0 === drop.id || ed.v1 === drop.id) {
+						if (ed.v0 === drop.id) ed.v0 = target.id;
 						else ed.v1 = target.id;
 					}
-					TOPO.killVert(mesh, v.id);
-					used.add(target.id); used.add(v.id);
+					TOPO.killVert(mesh, drop.id);
+					used.add(target.id); used.add(drop.id);
 					done++;
 				}
 				continue;
@@ -376,6 +381,7 @@ var TOPO = {
 			if ((degA === 1 && degB >= 2) || (degB === 1 && degA >= 2)) {
 				if (dSq < o.segmentMin ** 2 * o.tipDrop) {
 					const tip = degA === 1 ? va : vb, anchor = degA === 1 ? vb : va;
+					if (tip.kind) continue;
 					deadE.add(e.id); deadV.add(tip.id);
 					adj.get(anchor.id)?.delete(tip.id);
 					adj.delete(tip.id);
@@ -385,6 +391,7 @@ var TOPO = {
 			}
 
 			if (degA === 2 && degB === 2) {
+				if (va.kind || vb.kind) continue;
 				const otherA = aliveEdges(va.id).find(ed => ed.id !== e.id);
 				const otherB = aliveEdges(vb.id).find(ed => ed.id !== e.id);
 				if (!otherA || !otherB) continue;
@@ -408,6 +415,7 @@ var TOPO = {
 
 			if ((degA === 2 && degB >= 3) || (degB === 2 && degA >= 3)) {
 				const simple = degA === 2 ? va : vb, junction = degA === 2 ? vb : va;
+				if (simple.kind) continue;
 				const other = aliveEdges(simple.id).find(ed => ed.id !== e.id);
 				if (!other) continue;
 				const nearS = other.v0 === simple.id ? other.v1 : other.v0;
@@ -426,6 +434,7 @@ var TOPO = {
 			}
 
 			if (degA >= 3 && degB >= 3 && dSq < o.segmentMin ** 2 * o.junctionMerge) {
+				if (va.kind || vb.kind) continue;
 				const nA = adj.get(va.id), nB = adj.get(vb.id);
 				if (!nA || !nB) continue;
 				let largeShared = false;
@@ -536,7 +545,7 @@ var TOPO = {
 		let moved = 0;
 		const cap = Math.max(1e-6, maxTurn);
 		for (let i = 0; i < nV; i++) {
-			if (dx[i] < 3) continue;
+			if (dx[i] < 3 || verts[i].kind === 'source' || verts[i].kind === 'sink') continue;
 			const sx = m[i * 2] * gain, sy = m[i * 2 + 1] * gain;
 			const d2 = sx * sx + sy * sy;
 			if (d2 < 1e-18) continue;

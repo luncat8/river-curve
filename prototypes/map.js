@@ -54,6 +54,7 @@ var MAP = {
 
 	paint() {
 		if (!MAP.canvas) {
+			if (typeof document === 'undefined') return;
 			MAP.canvas = document.createElement('canvas');
 			MAP.canvas.width = MAP.width;
 			MAP.canvas.height = MAP.height;

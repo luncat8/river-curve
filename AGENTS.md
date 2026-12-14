@@ -56,16 +56,16 @@ getObj().data().action()
 	prototypes/curve.js  — owns one centerline's sections, Q scaling, resampling, lagged curvature, and cutoff.
 	prototypes/spine.js    — owns two-shore correspondence, paired widths, arc-length spine sampling, and geometry validity.
 	prototypes/topo.js     — owns the curve mesh: touch merge, crossing connect, acute-junction resolve, length adapt, loop pop, junction relax. edit for merge thresholds, collapse guards, bridge length.
-	prototypes/faces.js    — owns the water bodies over that mesh: half-edge face trace, wall-length voting, end finding, junction outflow. edit for body transfer, mouth width, pool rule.
-	prototypes/shore.js  — owns two shore curves, resampling, section displacements, and neck diagnostics.
+	prototypes/faces.js    — owns the water bodies and shores-mode step: half-edge face trace, wall-length voting, end finding, top-down junction routing, reach-to-face sync, neck cutoff, and crossing resolve.
+	prototypes/shore.js  — owns two shore curves, resampling, section displacements, neck diagnostics, and pair-gap scan.
 	prototypes/water.js  — owns step dispatch and centerline-to-shore conversion.
-	prototypes/river.js  — owns a shore reach, source feed, load advection, ledger, retirement, and slice sediment transfer.
+	prototypes/river.js  — owns a shore reach, source feed, load advection, ledger, retirement, face binding, and slice/split/cut sediment transfer.
 	prototypes/node.js   — owns directed graph topology, conservative flow, reach binding, splits, detach, and intersection joins.
 	prototypes/render.js — owns canvas sizing, terrain and river draw paths, and diagnostic ramps.
 	prototypes/ui.js     — owns settings controls, row specs, and placement slider.
 	style.css            — owns browser layout and visual styling.
 	index.html           — owns page structure and classic-script load order.
-	prototypes/world.js  — owns the interactive graph, source lifecycle, deterministic reset, and frame stepping.
+	prototypes/world.js  — owns the interactive mesh/graph, source lifecycle, deterministic reset, and frame stepping.
 	main.js              — owns the root, DOM lookup, event wiring, and browser boot; implements no simulation logic.
 	experiments/ — node measurement scripts.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
@@ -146,7 +146,7 @@ the areas that task touches, nothing more. the full suite runs at L2 only.
 
 ## current workstream
 
-0.4.0 graph: `NODE.step` routes bound reaches from upstream exports; transactional splits, intersections, and neck detaches preserve topology and ledger closure. `NODE.crossScan` inserts lakes for mid×mid contact, joins endpoint contacts at their existing nodes, and skips shared-node pairs. Detached-throat and no-route lake load accumulates in storage and releases with `NODE.holdFraction` retained per routed step; algebraic `NODE.route` stays read-only. Removed-reach history is archived in `graph.eroPast`/`depPast`; `RIVER.cutoffEvery` stays 0 because it is single-spine only. `gui.1` provides row-driven controls, seeded terrain, graph source placement/removal, and diagnostic render modes; its lake-retention comparisons and per-lake diagnostics remain unimplemented. Next: implement the deferred comparison controls and define accounting for total-inlet retention in `gui.1-plan.md`.
+2shores.1 shores mode: `WORLD.mesh` spawns sources as mesh vertices, `FACES.sync` embeds paired shore chains (`s.leftPos`/`s.rightPos` starting at `mJoint` past multi-reach junctions) into mesh edges and votes `Q` and sediment by shared wall length, `FACES.route` routes `Q` and sediment top-down through virtual lake pools and sets reach `Q` via `RIVER.bindFace` -> `RIVER.setQ`, `FACES.detachAll`/`FACES.crossAll` resolve neck cutoffs and inter-reach contacts on the mesh using `RIVER.cutAt`/`RIVER.splitAt` and `SHORE.pairGap`, and `RENDER.draw` fills the union of `mesh.faces` and strokes outer water-to-land walls in `shores` mode (`NODE` remains for `centerline` mode). Next: implement the deferred comparison controls and define accounting for total-inlet retention in `gui.1-plan.md`, or begin gas pressure mode `P1`.
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 

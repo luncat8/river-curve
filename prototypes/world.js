@@ -1,7 +1,9 @@
-// owns: the interactive river graph, source placement, deterministic reset, and frame stepping
-// edit for: scenario seed, source lifecycle, graph initialization, and live parameter updates
+// owns: the interactive river mesh and graph, source placement, deterministic reset, and frame stepping
+// edit for: scenario seed, source lifecycle, mesh/graph initialization, and live parameter updates
 
 var WORLD = {
+	mesh: null,
+	meshSink: null,
 	graph: null,
 	sink: null,
 	seed: 1729,
@@ -12,6 +14,8 @@ var WORLD = {
 	defaultSource: null,
 
 	reset() {
+		WORLD.mesh = TOPO.create();
+		WORLD.meshSink = FACES.addSink(WORLD.mesh, MAP.width / 2, MAP.height - 5);
 		WORLD.graph = NODE.create();
 		WORLD.sink = NODE.addNode(WORLD.graph, 'sink');
 		WORLD.sink.x = MAP.width / 2;
@@ -30,38 +34,54 @@ var WORLD = {
 		WORLD.frames = 0;
 		WORLD.lastStatus = 0;
 		WORLD.defaultSource = WORLD.addSource(MAP.width * 0.43, 12, 20, 5, false);
+		FACES.sync(WORLD.mesh);
+		FACES.route(WORLD.mesh, FACES.heightOf(WORLD.mesh));
 		NODE.compile(WORLD.graph);
 	},
 
 	addSource(x, y, q, amplitude = 0, compile = true) {
 		x = Math.max(5, Math.min(MAP.width - 5, x));
 		y = Math.max(5, Math.min(MAP.height - 24, y));
-		const from = NODE.addNode(WORLD.graph, 'source', q, LAW.p.supply > 0 ? q * 0.25 : 0);
-		from.x = x; from.y = y;
-		const reach = RIVER.create(Math.ceil((MAP.height - y) / SHORE.opts.ds) * 3 + 96, q);
+		const load = LAW.p.supply > 0 ? q * 0.25 : 0;
+		const cap = Math.ceil((MAP.height - y) / SHORE.opts.ds) * 3 + 96;
 		const outletX = Math.max(5, Math.min(MAP.width - 5, x + (x < MAP.width / 2 ? 9 : -9)));
-		if (!RIVER.initLine(reach, x, y, outletX, MAP.height - 5, undefined, amplitude, 2)) {
-			WORLD.graph.nodes.pop();
-			return null;
-		}
-		const edge = NODE.addReach(WORLD.graph, from, WORLD.sink, 1, 1, LAW.p.slope, MAP.height - y, reach);
+		const meshReach = RIVER.create(cap, q);
+		if (!RIVER.initLine(meshReach, x, y, outletX, MAP.height - 5, undefined, amplitude, 2)) return null;
+		const sv = FACES.addSource(WORLD.mesh, x, y, q, load);
+		FACES.addReach(WORLD.mesh, sv, WORLD.meshSink, meshReach);
+		const from = NODE.addNode(WORLD.graph, 'source', q, load);
+		from.x = x; from.y = y;
+		const graphReach = RIVER.create(cap, q);
+		RIVER.initLine(graphReach, x, y, outletX, MAP.height - 5, undefined, amplitude, 2);
+		const edge = NODE.addReach(WORLD.graph, from, WORLD.sink, 1, 1, LAW.p.slope, MAP.height - y, graphReach);
 		edge.sourceNode = from;
-		if (compile) NODE.compile(WORLD.graph);
-		return from;
+		sv.node = from;
+		from.vert = sv;
+		if (compile) {
+			FACES.sync(WORLD.mesh);
+			FACES.route(WORLD.mesh, FACES.heightOf(WORLD.mesh));
+			NODE.compile(WORLD.graph);
+		}
+		return sv;
 	},
 
-	removeSource(node) {
-		if (!node || node.kind !== 'source') return false;
-		for (let i = node.outgoing.length - 1; i >= 0; i--) NODE.removeEdge(WORLD.graph, node.outgoing[i]);
-		const removed = NODE.removeNode(WORLD.graph, node);
-		if (removed) NODE.compile(WORLD.graph);
-		return removed;
+	removeSource(src) {
+		if (!src || src.kind !== 'source') return false;
+		const node = src.node || src;
+		const vert = src.vert || src;
+		FACES.removeSource(WORLD.mesh, vert);
+		if (node && node.outgoing) {
+			for (let i = node.outgoing.length - 1; i >= 0; i--) NODE.removeEdge(WORLD.graph, node.outgoing[i]);
+			if (NODE.removeNode(WORLD.graph, node)) NODE.compile(WORLD.graph);
+		}
+		return true;
 	},
 
 	pickSource(x, y) {
 		let best = null, bestDistance = 5.5;
-		for (let i = 0; i < WORLD.graph.nodes.length; i++) {
-			const node = WORLD.graph.nodes[i];
+		const list = WORLD.geometry === 'shores' ? WORLD.mesh.sources : WORLD.graph.nodes;
+		for (let i = 0; i < list.length; i++) {
+			const node = list[i];
 			if (node.kind !== 'source') continue;
 			const distance = Math.hypot(node.x - x, node.y - y);
 			if (distance < bestDistance) { best = node; bestDistance = distance; }
@@ -75,12 +95,16 @@ var WORLD = {
 			WORLD.removeSource(existing);
 			return false;
 		}
-		if (WORLD.addSource(x, y, q, 3)) return NODE.compile(WORLD.graph);
-		return false;
+		return !!WORLD.addSource(x, y, q, 3, true);
 	},
 
 	setParameter(key, value) {
 		if (key === 'Q') {
+			for (let i = 0; i < WORLD.mesh.sources.length; i++) {
+				const v = WORLD.mesh.sources[i];
+				v.sourceQ = value;
+				if (LAW.p.supply > 0) v.sourceLoad = value * 0.25;
+			}
 			for (let i = 0; i < WORLD.graph.nodes.length; i++) {
 				const node = WORLD.graph.nodes[i];
 				if (node.kind !== 'source') continue;
@@ -96,6 +120,10 @@ var WORLD = {
 		if (key === 'turnMode') { LAW.p.turnMode = value === 'elastic' ? 1 : value === 'sin' ? 2 : 3; return; }
 		if (key === 'supply') {
 			LAW.p.supply = value === 'graded' ? 1 : 0;
+			for (let i = 0; i < WORLD.mesh.sources.length; i++) {
+				const v = WORLD.mesh.sources[i];
+				v.sourceLoad = LAW.p.supply > 0 ? v.sourceQ * 0.25 : 0;
+			}
 			for (let i = 0; i < WORLD.graph.nodes.length; i++) {
 				const node = WORLD.graph.nodes[i];
 				if (node.kind === 'source') node.sourceLoad = LAW.p.supply > 0 ? node.sourceQ * 0.25 : 0;
@@ -115,7 +143,8 @@ var WORLD = {
 
 	stepFrame() {
 		if (!WORLD.paused) {
-			for (let i = 0; i < WORLD.speed; i++) if (!WATER.step('graph', WORLD.graph)) break;
+			const state = WORLD.geometry === 'shores' ? WORLD.mesh : WORLD.graph;
+			for (let i = 0; i < WORLD.speed; i++) if (!WATER.step(WORLD.geometry, state)) break;
 		}
 		WORLD.frames++;
 		if (WORLD.frames - WORLD.lastStatus >= 20) {
@@ -125,6 +154,13 @@ var WORLD = {
 	},
 
 	status() {
+		if (WORLD.geometry === 'shores') {
+			const sources = WORLD.mesh.sources.length;
+			const bodies = WORLD.mesh.reaches.length;
+			const settled = WORLD.mesh.settled || 0;
+			UI.setStatus((WORLD.paused ? 'Paused' : 'Running') + '  ·  ' + sources + ' sources  ·  ' + bodies + ' reaches  ·  retained ' + settled.toFixed(2));
+			return;
+		}
 		let sources = 0, reaches = 0, settled = 0;
 		for (let i = 0; i < WORLD.graph.nodes.length; i++) {
 			const node = WORLD.graph.nodes[i];
@@ -137,7 +173,7 @@ var WORLD = {
 
 	frame() {
 		WORLD.stepFrame();
-		RENDER.draw(WORLD.graph, UI.values.view, WORLD.geometry);
+		RENDER.draw(WORLD.geometry === 'shores' ? WORLD.mesh : WORLD.graph, UI.values.view, WORLD.geometry);
 		requestAnimationFrame(WORLD.frame);
 	}
 };

@@ -2,9 +2,18 @@
 // edit for: face fixtures, conservation totals, junction split expectations
 
 const assert = require('node:assert/strict');
+const LAW = require('../prototypes/law.js');
+const MAP = require('../prototypes/map.js');
+const SPINE = require('../prototypes/spine.js');
+const SHORE = require('../prototypes/shore.js');
+const RIVER = require('../prototypes/river.js');
 const TOPO = require('../prototypes/topo.js');
 const FACES = require('../prototypes/faces.js');
-global.FACES = FACES;
+const NODE = require('../prototypes/node.js');
+const WATER = require('../prototypes/water.js');
+const RENDER = require('../prototypes/render.js');
+const WORLD = require('../prototypes/world.js');
+Object.assign(global, { LAW, MAP, SPINE, SHORE, RIVER, TOPO, FACES, NODE, WATER, RENDER, WORLD });
 
 const close = (a, b, eps = 1e-12, what = '') => assert.ok(Math.abs(a - b) <= eps, (what || 'value') + ' ' + a + ' != ' + b);
 const sum = (list, key) => { let s = 0; for (const f of list) s += f[key]; return s; };
@@ -155,6 +164,7 @@ function loopPair() {
 	TOPO.addEdge(mesh, b[2].id, b[0].id);
 	const wet = { inside: true, cell: (x, y) => x > 1 && x < 39 && y > 1 && y < 11, inner: [-1], outer: [1] };
 	assert.equal(TOPO.popLoops(mesh, wet), 0, 'a dry bubble inside water stays: island sheet, not a pop');
+	assert.equal(TOPO.popLoops(mesh, FACES), 0, 'FACES ray-cast also keeps an interior dry island');
 	assert.equal(TOPO.popLoops(mesh), 1, 'without a water map the same dry triangle pops');
 	console.log('scenario=faces_pop guarded=0 unguarded=1');
 }
@@ -261,4 +271,71 @@ function loopPair() {
 		' held=' + held.toFixed(3) + ' exit=' + exit.toFixed(3) + ' starved=' + starved + ' rounded=' + rounded);
 }
 
-console.log('scenario=faces_vote_plan derive=pass cross=pass vote=pass route=pass pop=pass relax=pass cycle=pass');
+// ---- shores mode: sources spawn as mesh vertices, face Q routes through RIVER.setQ, and neck/crossing contacts resolve on the mesh
+{
+	WORLD.reset();
+	assert.equal(WORLD.geometry, 'shores');
+	assert.equal(WORLD.mesh.sources.length, 1);
+	assert.equal(WORLD.mesh.reaches.length, 1);
+	assert.ok(WORLD.mesh.faces.length >= 1);
+	assert.ok(WORLD.mesh.reaches[0].faceId >= 0, 'reach binds to a mesh face');
+	close(WORLD.mesh.reaches[0].shore.q, 20, 1e-9, 'routed face Q sets reach Q');
+	WORLD.setParameter('Q', 32);
+	assert.ok(WATER.step('shores', WORLD.mesh));
+	close(WORLD.mesh.reaches[0].shore.q, 32, 1e-9, 'RIVER.setQ updates reach Q from routed face Q');
+	const s2 = WORLD.addSource(MAP.width * 0.58, 12, 16, 4, true);
+	assert.ok(s2 && s2.kind === 'source');
+	assert.equal(WORLD.mesh.sources.length, 2);
+	for (let t = 0; t < 20; t++) assert.ok(WATER.step('shores', WORLD.mesh));
+	close(WORLD.mesh.poolRetainedQ, 48, 1e-6, 'two mesh sources conserve flow to terminal sinks');
+
+	const cutMesh = TOPO.create();
+	const gap = 10.7, leg = 60, ds = 0.5, nLeg = Math.round(leg / ds), nArc = Math.round(Math.PI * gap / 2 / ds);
+	const xs = [], ys = [];
+	for (let k = nLeg; k >= 1; k--) { xs.push(60); ys.push(120 - k * ds); }
+	xs.push(60); ys.push(120);
+	for (let k = 1; k <= nArc; k++) { const a = Math.PI - Math.PI * k / nArc; xs.push(60 + gap / 2 + gap / 2 * Math.cos(a)); ys.push(120 + gap / 2 * Math.sin(a)); }
+	for (let k = 1; k <= nLeg; k++) { xs.push(60 + gap); ys.push(120 - k * ds); }
+	const n = xs.length, cx = Float64Array.from(xs), cy = Float64Array.from(ys), w = new Float64Array(n).fill(10);
+	const cutSrc = FACES.addSource(cutMesh, 60, 60, 10, 2);
+	const cutSnk = FACES.addSink(cutMesh, 60 + gap, 60);
+	const cutReach = RIVER.create(n + 512, 10);
+	assert.ok(SHORE.fromCenterline(cutReach.shore, cx, cy, w, n));
+	RIVER.measure(cutReach);
+	cutReach.shore.steps = FACES.cutoffEvery - 1;
+	FACES.addReach(cutMesh, cutSrc, cutSnk, cutReach);
+	assert.ok(FACES.step(cutMesh));
+	assert.equal(cutMesh.islands.length, 1, 'neck cutoff detaches an oxbow island on the mesh');
+	assert.ok(cutMesh.reaches.some(r => r.loop), 'cutoff detaches an oxbow loop reach');
+	close(cutMesh.poolRetainedQ, 10, 1e-9, 'cutoff reach keeps source Q');
+
+	const crossMesh = TOPO.create();
+	const sA = FACES.addSource(crossMesh, 20, 10, 20, 0);
+	const sB = FACES.addSource(crossMesh, 100, 10, 16, 0);
+	const kA = FACES.addSink(crossMesh, 100, 110);
+	const kB = FACES.addSink(crossMesh, 20, 110);
+	const rA = RIVER.create(160, 20), rB = RIVER.create(160, 16);
+	assert.ok(RIVER.initLine(rA, 20, 10, 100, 110));
+	assert.ok(RIVER.initLine(rB, 100, 10, 20, 110));
+	FACES.addReach(crossMesh, sA, kA, rA);
+	FACES.addReach(crossMesh, sB, kB, rB);
+	assert.ok(FACES.step(crossMesh));
+	assert.equal(crossMesh.reaches.length, 4, 'crossing splits both reaches at a mesh junction');
+	close(crossMesh.poolRetainedQ, 36, 1e-6, 'crossing junction conserves total Q across faces');
+	let fills = 0, strokes = 0;
+	MAP.canvas = {};
+	RENDER.canvas = { width: 128, height: 256 };
+	RENDER.ctx = {
+		save() {}, restore() {}, setTransform() {}, clearRect() {}, fillRect() {}, drawImage() {},
+		beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, arc() {},
+		fill() { fills++; }, stroke() { strokes++; }
+	};
+	for (const view of ['flow', 'velocity', 'depth', 'deposit', 'pressure']) {
+		RENDER.draw(WORLD.mesh, view, 'shores');
+		RENDER.draw(WORLD.graph, view, 'centerline');
+	}
+	assert.ok(fills > 0 && strokes > 0, 'shores mode renders face union and outer bank walls');
+	console.log('scenario=faces_shores sources=' + WORLD.mesh.sources.length + ' cut_islands=' + cutMesh.islands.length + ' cross_reaches=' + crossMesh.reaches.length + ' exitQ=' + crossMesh.poolRetainedQ.toFixed(2));
+}
+
+console.log('scenario=faces_vote_plan derive=pass cross=pass vote=pass route=pass pop=pass relax=pass cycle=pass shores=pass');
