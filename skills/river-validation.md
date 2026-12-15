@@ -5,6 +5,7 @@ Use small deterministic fixtures to separate geometry, hydraulics and mass befor
 ## One-scope headless fixtures
 
 - Derive classic-script load order from `index.html`; evaluate it in the same shared scope, as a browser does. Keep `module.exports` guarded; do not rely on top-level `let`/`const` appearing as sandbox object properties. Avoid a separate VM context per script when measuring performance.
+- Cross-file classic scripts resolve `MAP`/`LAW` at call time, and CommonJS has no browser lexical scope: `require`-based fixtures must set those globals before requiring the dependent file. The load-order VM block still covers the browser path.
 - Keep a stable seed and source list. Measure frame/step cost at representative point counts and terrain size. Report separate browser smoke for `file://`, canvas aspect/input, source controls, live tilt/noise, mode selector and pause/step/reset; headless DOM stubs cannot establish these pass.
 - For graph assertions compare object identity with `assert.ok(a === b, 'short message')`; do not stringify cyclic reach/shore/graph objects on failure.
 
