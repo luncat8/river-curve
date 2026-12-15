@@ -42,3 +42,18 @@
 - validation: `node --check` on changed scripts; all seven experiment fixtures — pass.
 - decision: initialize a single clear upstream-to-downstream path as geometry scaffolding only; routing, sediment, migration and terrain footprints remain out of scope until their contracts exist.
 - next: add source-driven discharge routing and cross-section footprint generation, then connect validated erosion to the live sections.
+
+## initial bed generator and live sections
+
+- plan: plan-initial-bed, plan-flow-gui section footprints, plan-erosion deposition
+- changed: `bed.js` — new owner: 8-connected downhill walk with pit jumps, monotone bed envelope, band carve through `MAP.carve`
+- changed: `map.js` — bilinear `sampleGround`, `justAbove` next-float32 helper
+- changed: `curve.js` — `updateNormals` central-difference unit tangents and left normals
+- changed: `river.js` — path resampling/smoothing, live waterline/slope/`w_ref` seeding and refresh, four bank footprints with clipped cell coverage
+- changed: `main.js`, `index.html`, `AGENTS.md` — boot path + BED load order, owner map
+- changed: `experiments/initial_bed_test.js`, `experiments/dom_smoke.js` — path/monotone/footprint/reach fixtures, new script order
+- validation: `node --check` ×6; initial_bed, dom_smoke, curve_flow, erosion_ledger, hydraulics, noise, render, section_step, advection — pass
+- decision: the band dig is a nearest-path-cell envelope over a `w/2 + 4`-cell band, not a 3×3 dilation — cell-centre digs leave the bilinear waterline non-monotone across diagonal steps; 0 violations on the seeded map
+- decision: smoothing the raw sample polyline shortens corner spacing (ds 4.0→2.0), so the smoothed polyline is resampled again to `SAMPLE_SPACING` with endpoints pinned
+- pitfall: `curve.js` tangent/normal uses `samples[i].nx`/`ny`; footprint corner test must skip banks whose `w/2 + strip` leaves the map (clipped strips are not full-area)
+- next: wire erosion/deposition into the live section and the mass ledger, then playback controls
