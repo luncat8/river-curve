@@ -57,3 +57,41 @@
 - decision: smoothing the raw sample polyline shortens corner spacing (ds 4.0→2.0), so the smoothed polyline is resampled again to `SAMPLE_SPACING` with endpoints pinned
 - pitfall: `curve.js` tangent/normal uses `samples[i].nx`/`ny`; footprint corner test must skip banks whose `w/2 + strip` leaves the map (clipped strips are not full-area)
 - next: wire erosion/deposition into the live section and the mass ledger, then playback controls
+
+## suspended sediment, deposition and the mass ledger
+
+- plan: plan-erosion, plan-flow-gui sediment terms
+- changed: `water.js` — `erodeReach` books outer-bank carve into sample `load`; `depositReach`/`depositFootprint` with `fillAdvance`, `depositReach` narrows by deposited volume over the water column; `stepReach`/`stepRiver` pipeline; `ledgerStart`/`ledgerReconcile` closure; recycle/pending in `feedSources`; `applyWidth`; elastic gain helpers
+- changed: `law.js` — `fillAdvance`, `depositionBudget`, `MIN_SLOPE`, `BAR_HEIGHT`, `DEPOSIT_RATE`, `MIN_SPEED`, `STRAIGHT_BEND`
+- changed: `map.js` — `tiltAt`, `fillCost`, `fillCapped` (partial fraction of coverage-weighted headroom, next float at full coverage)
+- changed: `river.js` — `refresh` keeps wet width persistent (reference bookkeeping only, slope floor), `setReachQ`/`setTilt`/`setRoughness` reference-delta responses, monotone `updateWaterline`
+- validation: `node --check`; `sediment_ledger_test` (closed residual <1e-9 over 30 steps, D ≤ load, straight-bank split, clear water, recycle, pending), `curve_flow_test` + sediment block, section_step, erosion_ledger, hydraulics, noise, render, initial_bed, dom_smoke — pass
+- decision: deposit target is `wl + BAR_HEIGHT` so carved channel ground has fill headroom — a zero bar height leaves zero fill cost everywhere and no deposition at all
+- decision: deposition narrowing is `spent / (d · ds)` (bar volume fills the water column), not the fill rise — coupling width to the rise collapsed widths to zero when headroom shrank
+- decision: `referenceWidth` keeps positive slopes tiny with `MIN_SLOPE` floor; `refresh` only recomputes `wRef` on explicit Q/tilt/roughness change, never per step from the noisy local slope
+- pitfall: `updateBendGains` needs `ds > 0` guard on sample 0 or the pseudo-fixture bend gets an infinite turn and zero gain
+- next: centerline migration (displacement smoothing + arc remap), then the GUI view for sediment and controls for thresholds
+
+## playback controls and live Q/width
+
+- plan: plan-flow-gui GUI terms
+- changed: `ui.js` — `buttons(spec)` row helper storing button list under the spec id
+- changed: `main.js` — `APP` sim clock (`speed`, `paused`, `steps`, `dt`, `maxCatchUp`), `advance`/`buildWorld`/`loop`/`startLoop`; playback buttons (play/pause label flip, step, reset), speed slider, live Q and roughness sliders
+- changed: `water.js` — `stepRiver` loops reaches; per-step width from `applyWidth`
+- changed: `dom_smoke.js` — slider/button counts, playback, live Q/roughness excess-preservation checks
+- validation: `node --check`; full fixture suite — pass
+- decision: boot starts running with the button showing the action label (`Pause`); reset rebuilds world and ledger but keeps noise/tilt settings
+- next: centerline migration
+
+## centerline migration
+
+- plan: plan-central-line flow and migration
+- changed: `curve.js` — `lagCurvature` (causal alpha = ds/(2.5w), zero-ds passes through), `bendGains` (same-sign run turn, squared taper to 0 at 100°)
+- changed: `water.js` — `migrateReach` (Δc = (dnL−dnR)/2 along left normal, 2 convex Laplacian passes on the displacement only, endpoints pinned, per-step cap), `smoothDisplacement`; `erodeReach` drives from `kappaLag * gain`
+- changed: `river.js` — `remap` in place (arc-length resample to `SAMPLE_SPACING`, geometry/width/load interpolated, interval-overlap mass distribution, `newTotal > 1e-12` renormalization guard, sample object recycling)
+- changed: `experiments/migration_test.js` — lag peak, taper monotonicity, displacement sign/sum, remap conservation under stretch/compress/sparse load, moving-sine signed translation (positive downstream lag), weak vs strong seed, zero-width safety
+- validation: `node --check`; migration, sediment_ledger, curve_flow, initial_bed, section_step, erosion_ledger, hydraulics, noise, render, dom_smoke — pass; 1000-step live run drift 5.5e-15, 0.68 ms/step, waterline monotone
+- decision: smoothing is applied to the signed centre displacement field only (never positions), preserving deposition impulse sign
+- decision: remap builds the new samples into the same array via a recycled pool; the old arc/w/load arrays are snapshotted before resampling so interpolation reads the pre-move grid (plan-erosion pre-move grid remap)
+- pitfall: an amplitude-9 sine with wavelength 60 exceeds 100° total turn, so elastic gain stalls it; the translation fixture uses amplitude 10 / wavelength 140 to stay below the reference
+- next: pixel-level sediment/width debug views and thresholds/capacity controls from the plan, then mode selector
