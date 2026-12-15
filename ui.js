@@ -62,6 +62,35 @@ const UI = {
 		return input;
 	},
 
+	// a row of push buttons (playback, one-shot actions); each button appends to buttons[] stored under id
+	buttons(spec) {
+		const row = document.createElement('div');
+		row.className = 'segment-row';
+		if (spec.label) {
+			const label = document.createElement('span');
+			label.className = 'segment-label';
+			label.textContent = spec.label;
+			row.appendChild(label);
+		}
+		const group = document.createElement('div');
+		group.className = 'segment';
+		const list = [];
+		for (const option of spec.options) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = option.label;
+			button.addEventListener('click', () => {
+				if (option.onClick) option.onClick(button, list);
+			});
+			list.push(button);
+			group.appendChild(button);
+		}
+		row.appendChild(group);
+		this.addRow(spec.id, row);
+		this.rows.set(spec.id, list);
+		return list;
+	},
+
 	segment(spec) {
 		const row = document.createElement('div');
 		row.className = 'segment-row';

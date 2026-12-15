@@ -340,6 +340,30 @@ const WATER = {
 		out.recycled = exported;
 	},
 
+	// every reach of a river object advances in order; returns the combined step totals
+	riverResult: { eroded: 0, deposited: 0, exported: 0, recycled: 0, rejected: 0, moved: 0 },
+	stepRiver(map, river, dt, dnMax, options) {
+		const out = WATER.riverResult;
+		out.eroded = 0;
+		out.deposited = 0;
+		out.exported = 0;
+		out.recycled = 0;
+		out.rejected = 0;
+		out.moved = 0;
+		const reachRes = WATER.stepResult;
+		if (!(dt > 0) || !river) return out;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
+			out.eroded += step.eroded;
+			out.deposited += step.deposited;
+			out.exported += step.exported;
+			out.recycled += step.recycled;
+			out.rejected += step.rejected;
+			out.moved += step.moved;
+		}
+		return out;
+	},
+
 	defaults: { recycle: false, validate: null, depositRate: 0 },
 	stepResult: { eroded: 0, deposited: 0, exported: 0, recycled: 0, rejected: 0, moved: 0 },
 };

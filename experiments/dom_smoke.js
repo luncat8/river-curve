@@ -102,23 +102,52 @@ walk(document.body, element => {
 	if (element.tagName === 'INPUT') inputs.push(element);
 	if (element.tagName === 'BUTTON') buttons.push(element);
 });
-assert.equal(inputs.length, 2, 'terrain panel has noise and tilt sliders');
-assert.equal(buttons.length, 5, 'view panel has map and river mode buttons');
+assert.equal(inputs.length, 3, 'panel has speed, noise and tilt sliders');
+assert.equal(buttons.length, 8, 'panel has playback and view buttons');
+const findButton = label => buttons.find(button => button.textContent === label);
+const attr = (input, name) => String(input[name]);
+const noiseInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01');
+const tiltInput = inputs.find(input => attr(input, 'step') === '0.005');
+const speedInput = inputs.find(input => attr(input, 'max') === '8');
 
 // noise amplitude regenerates terrain; tilt is a live read-time value
-inputs[0].value = '0.2';
-inputs[0].dispatch('input');
+noiseInput.value = '0.2';
+noiseInput.dispatch('input');
 assert.ok(Math.max(...app.map.heights) > 0.15, 'noise slider regenerates terrain');
 assert.equal(app.map.tilt, 0.05, 'noise change leaves tilt alone');
-inputs[1].value = '0.1';
-inputs[1].dispatch('input');
+tiltInput.value = '0.1';
+tiltInput.dispatch('input');
 assert.equal(app.map.tilt, 0.1, 'tilt slider updates the live potential');
 
+// playback: boot runs, step advances one fixed dt, pause toggles the clock, reset rebuilds the world
+assert.equal(app.paused, false, 'boot starts running');
+const steps0 = app.steps;
+findButton('Step').dispatch('click');
+assert.equal(app.steps, steps0 + 1, 'step advances one step');
+assert.ok(app.scene.river.reaches[0].samples.some(sample => sample.load > 0), 'step erodes and loads sediment');
+const mapBefore = Float32Array.from(app.map.heights);
+findButton('Reset').dispatch('click');
+assert.equal(app.steps, 0, 'reset clears the step counter');
+const resetNoise = vm.runInContext('APP.noise', scope);
+const mapAfter = app.map.heights;
+assert.ok(mapBefore.some((value, i) => value !== mapAfter[i]), 'reset rebuilds the world');
+speedInput.value = '2';
+speedInput.dispatch('input');
+assert.equal(app.speed, 2, 'speed slider sets simulation speed');
+const play = findButton('Pause');
+play.dispatch('click');
+assert.equal(app.paused, true, 'pause toggles the clock');
+assert.equal(play.textContent, 'Play', 'pause button label flips');
+play.dispatch('click');
+assert.equal(app.paused, false, 'play toggles the clock back');
+assert.equal(play.textContent, 'Pause', 'play button label flips back');
+
 // view buttons switch renderer-owned state
-buttons.find(button => button.textContent === 'Total height gradient').dispatch('click');
+findButton('Total height gradient').dispatch('click');
 assert.equal(vm.runInContext('RENDER.mapView', scope), 'gradient', 'map view switches');
-buttons.find(button => button.textContent === 'Curvature').dispatch('click');
+findButton('Curvature').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'curvature', 'river view switches');
 assert.equal(calls.draws >= 1, true, 'view changes redraw');
+assert.ok(resetNoise > 0, 'noise amplitude survived reset (it is not a world setting)');
 
 console.log('dom_smoke=pass');

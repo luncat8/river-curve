@@ -8,14 +8,114 @@ const APP = {
 	path: null,
 	seed: 7,
 	depth: 0.05,
+	noise: 0.1,
+	tilt: 0.05,
 	scene: { map: null, river: null },
+	// simulation clock: sim speed in sim-seconds per frame, fixed max catch-up frames
+	speed: 1,
+	paused: false,
+	steps: 0,
+	frameId: 0,
+	lastTime: 0,
+	accumulator: 0,
+	// fixed simulation dt (seconds) per step, independent of render rate
+	dt: 0.25,
+	maxCatchUp: 4,
 };
 
 function draw() {
 	RENDER.draw(APP.scene);
 }
 
+// advance the simulation by one fixed dt and redraw
+function advance() {
+	if (!APP.scene.river) return;
+	WATER.stepRiver(APP.map, APP.scene.river, APP.dt * APP.speed, WATER.DN_MAX);
+	APP.steps++;
+}
+
+function buildWorld() {
+	APP.map = MAP.create(APP.depth);
+	APP.map.tilt = APP.tilt;
+	MAP.generate(APP.map, APP.seed, APP.noise);
+	APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
+	APP.scene.map = APP.map;
+	APP.scene.river = RIVER.create(APP.map, APP.path);
+	WATER.ledgerStart(APP.map);
+	APP.steps = 0;
+	APP.accumulator = 0;
+}
+
+// real-time loop: accumulate wall time, run at most maxCatchUp fixed steps, redraw last
+function loop(now) {
+	if (!APP.frameId) return;
+	if (!APP.lastTime) APP.lastTime = now;
+	const elapsed = Math.min(0.1, (now - APP.lastTime) / 1000);
+	APP.lastTime = now;
+	if (!APP.paused) {
+		APP.accumulator += elapsed;
+		let ran = 0;
+		while (APP.accumulator >= APP.dt && ran < APP.maxCatchUp) {
+			advance();
+			APP.accumulator -= APP.dt;
+			ran++;
+		}
+		if (ran > 0) draw();
+	}
+	APP.frameId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(loop) : 0;
+}
+
+function startLoop() {
+	if (typeof requestAnimationFrame !== 'function' || APP.frameId) return;
+	APP.lastTime = 0;
+	APP.frameId = requestAnimationFrame(loop);
+}
+
 function wire() {
+	UI.section('Simulation');
+	UI.buttons({
+		id: 'playback',
+		label: 'Playback',
+		options: [
+			{
+				id: 'play',
+				label: 'Pause',
+				onClick: button => {
+					APP.paused = !APP.paused;
+					APP.lastTime = 0;
+					button.textContent = APP.paused ? 'Play' : 'Pause';
+				},
+			},
+			{
+				id: 'step',
+				label: 'Step',
+				onClick: () => {
+					advance();
+					draw();
+				},
+			},
+			{
+				id: 'reset',
+				label: 'Reset',
+				onClick: () => {
+					buildWorld();
+					draw();
+				},
+			},
+		],
+	});
+	UI.slider({
+		id: 'speed',
+		label: 'Speed',
+		min: 0,
+		max: 8,
+		step: 0.25,
+		value: APP.speed,
+		format: value => `${value.toFixed(2)}x`,
+		onInput: value => {
+			APP.speed = value;
+		},
+	});
 	UI.section('Terrain');
 	UI.slider({
 		id: 'noise',
@@ -23,11 +123,10 @@ function wire() {
 		min: 0,
 		max: 0.2,
 		step: 0.01,
-		value: 0.1,
+		value: APP.noise,
 		onInput: value => {
-			MAP.generate(APP.map, APP.seed, value);
-			APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
-			APP.scene.river = RIVER.create(APP.map, APP.path);
+			APP.noise = value;
+			buildWorld();
 			draw();
 		},
 	});
@@ -37,8 +136,9 @@ function wire() {
 		min: 0,
 		max: 0.2,
 		step: 0.005,
-		value: 0.05,
+		value: APP.tilt,
 		onInput: value => {
+			APP.tilt = value;
 			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, value);
 			draw();
 		},
@@ -80,17 +180,13 @@ function wire() {
 function boot() {
 	const canvas = $('canv');
 	if (!canvas) return;
-	APP.map = MAP.create(APP.depth);
-	APP.map.tilt = 0.05;
-	MAP.generate(APP.map, APP.seed, 0.1);
-	APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
-	APP.scene.map = APP.map;
-	APP.scene.river = RIVER.create(APP.map, APP.path);
+	buildWorld();
 	RENDER.init(canvas);
 	UI.mount();
 	RENDER.resize();
 	wire();
 	draw();
+	startLoop();
 }
 
 if (typeof document !== 'undefined') boot();
