@@ -109,10 +109,11 @@ amount of water -> river width : use Q + hydraulic geometry
 
 - heightmap 128×256, typed array (Float32Array), values 0...1
 default is 0.5 (using dynamic river bed (version E1)) OR 0 when using global map inclination
-+small noise like 0.1 amplitude
++small 2d noise like 0.1 amplitude,  not block-looking
 +linear inclination 0...0.1 toward screen bottom (version E1) OR 0 when using global map inclination
 
 render scale to screen, keep aspect
+
 
 ### water height
 
@@ -133,6 +134,16 @@ problem of water height - i afraid it will not good work without 3d river bed an
 - debug, view modes water speed/Suspended sediment/ width (for modes that has) / pressure (for modes that simulate it as gas) / other useful
   (plan extends with: Q, slope S, roughness n, capacity exponent k, migration rate,
   elastic limit, reset)
+
+separate
+### map view modes
+- height
+- Total height gradient (including global lilt)
+### river view modes
+- speed
+- sediments
+- curvature
+
 
 separate settings for erosion of shores and of river bed
 
