@@ -67,3 +67,29 @@ close(before - MAP.total(map), result.material, 'reach carving matches terrain l
 close(map.heights[30], 0.3, 'straight dry section does not erode');
 close(map.heights[34], 0.3, 'open endpoint does not erode');
 console.log('curve_flow_fixtures=pass');
+
+// live-reach erosion books the carved material into each sample's suspended load and the ledger
+{
+	const C2 = require('../curve.js');
+	global.CURVE = C2;
+	const RIVER = require('../river.js');
+	const BED = require('../bed.js');
+	const m = MAP.create(0.05);
+	MAP.generate(m, 7, 0.1);
+	m.tilt = 0.05;
+	const path = BED.generate(m, m.nx >> 1, 0, 6);
+	const r = RIVER.create(m, path);
+	const live = r.reaches[0];
+	const loaded = live.samples.reduce((sum, s) => sum + s.load, 0);
+	assert.equal(loaded, 0, 'fresh reach starts clear');
+	const terrain0 = MAP.total(m);
+	const res = WATER.erodeReach(m, live, 0.05, 4, undefined);
+	assert.ok(res.eroded > 0, 'curved live sections erode');
+	assert.ok(res.moved > 0, 'some sections moved');
+	close(terrain0 - MAP.total(m), res.eroded, 'terrain drop equals booked erosion');
+	const loadedAfter = live.samples.reduce((sum, s) => sum + s.load, 0);
+	close(loadedAfter, res.eroded, 'carved material enters suspended load');
+	// only curved sections carry load; straight seeds stay clear
+	assert.ok(live.samples.every(s => s.load === 0 || s.kappa !== 0), 'load appears only on curved sections');
+}
+console.log('curve_flow_sediment_fixtures=pass');

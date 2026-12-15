@@ -77,9 +77,11 @@ const WATER = {
 	},
 
 	// The same measured curve/hydraulic values used for river views drive each section's carve.
+	// Curvature picks the outer bank: kappa < 0 bulges toward +n (left bank), kappa > 0 toward -n.
 	erodeReach(map, reach, dnMax, step, validate) {
 		const out = WATER.reachResult;
 		out.material = 0;
+		out.eroded = 0;
 		out.moved = 0;
 		out.rejected = 0;
 		const samples = reach.samples;
@@ -87,12 +89,24 @@ const WATER = {
 		LAW.updateReach(reach);
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			const result = WATER.erodeSection(map, sample.fp, sample.wl, sample.kappa, sample.speed, dnMax, step, validate, sample);
+			const fp = WATER.outerFootprint(sample);
+			const result = WATER.erodeSection(map, fp, sample.wl, sample.kappa, sample.speed, dnMax, step, validate, sample);
 			out.material += result.material;
-			if (result.dn > 0) out.moved++;
+			if (result.dn > 0) {
+				sample.load += result.material;
+				out.eroded += result.material;
+				out.moved++;
+			}
 			out.rejected += result.rejected;
 		}
 		return out;
+	},
+
+	// outer-bank footprint follows curvature sign; samples seeded before footprints keep their single fp
+	outerFootprint(sample) {
+		if (sample.kappa < 0 && sample.fpOutL) return sample.fpOutL;
+		if (sample.kappa > 0 && sample.fpOutR) return sample.fpOutR;
+		return sample.fp;
 	},
 };
 
