@@ -18,6 +18,12 @@ const LAW = {
 		return Math.max(0, width + newReference - oldReference);
 	},
 
+	// non-negative material budget for one section step; NaN or adverse inputs fall to zero like the other laws
+	erosionDrive(kappa, speed, step) {
+		const m = Math.abs(kappa) * speed * step;
+		return m > 0 ? m : 0;
+	},
+
 	// smooth saturation: exact budget below the knee, dnMax above; zero cost yields the cap, never infinity
 	displacement(dnMax, material, cost) {
 		if (!(material > 0) || !(dnMax > 0) || !(cost >= 0)) return 0;
