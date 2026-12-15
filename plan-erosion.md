@@ -25,7 +25,7 @@ Define fixed-bed and dynamic-bed erosion as separate options over the shared flo
 
 ## Sediment and controls
 
-- Deposition potential is inversely proportional to speed; actual deposition never exceeds incoming suspended load. Clear sources inject zero sediment: `E = D + exported + delta_suspended`.
+- Deposition potential is inversely proportional to speed; actual deposition never exceeds locally available suspended load. Clear sources inject zero sediment: `E = D + exported + delta_suspended`.
 - Source sediment setting: `clear | Recycle sink sediment to sources`; default clear. Recycle returns sink sediment to active sources weighted by Q and retains pending load when no source is active.
 - Expose erosion/deposition thresholds, but default them off so they do not impose a velocity-based width cutoff. Optional capacity `C = a*max(0,v-v_erode)^k` may inform deposition, not suppress baseline erosion solely because width grew.
 - Separate shore and bed erosion controls; disable bed controls in fixed-bed mode rather than silently applying them.
