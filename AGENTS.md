@@ -127,7 +127,14 @@ Scope = blast radius of the change. Never "run everything to be safe".
 - fix in place, one line in your own worklog. no test reruns: previous stage already validated it, rerun only your fix itself.
 - review next step plan. improve it if have a concrete reason, then implement.
 - write `archive/*-worklog.md`
-- end the job with a next step suggestion (prompt to next agent).
+
+- separate planning from implementation: commit plans and drafts to github separate from implementation and worklogs. no PR, push to gh.
+
+after commit:
+- if user can visually inspect: ask is change looks as expected
+- suggest continue work or stop
+
+if user select or ask to stop: end the job with a next step suggestion (prompt to next agent).
 
 ## sandbox
 
