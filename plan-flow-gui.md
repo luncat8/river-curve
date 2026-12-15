@@ -4,6 +4,8 @@
 
 Implement common flow math and GUI first. Use a small fixture geometry to validate the contracts; do not implement a full water mode as a prerequisite. After these contracts are stable, all water-mode plans can proceed in parallel.
 
+First increments within this shared layer, in order: the deterministic terrain baseline (seeded value noise, ~0.1 amplitude, global tilt read at sample time — never rebuilt, never counted by the mass invariant), then the first cross-section step (erosion drive M from curvature × actual speed → footprint cost from the map's advance cost → displacement through the shared solver → commit through the map's carve under the halve-and-retry validation of the two-shores plan), then the GUI controls that exercise them.
+
 ## Shared contracts
 
 - Sources have stable IDs, position and Q; the bottom boundary is an open sink. Removing a source stops future input without deleting stored water.
@@ -24,7 +26,7 @@ Implement common flow math and GUI first. Use a small fixture geometry to valida
 
 ## Terrain and GUI
 
-- Deterministic `128×256` `Float32Array`, values `0…1`; baseline 0 plus noise (~0.1) for fixed bed/global tilt. Global tilt is live and does not rebuild terrain; avoid double-counting local slope.
+- Deterministic `128×256` `Float32Array`, values `0…1`; baseline 0 plus seeded value noise (~0.1) for fixed bed/global tilt — a fixed seed reproduces the identical field. Global tilt is a live read-time potential: never baked into heights, never counted by the mass invariant, never rebuilt; avoid double-counting local slope.
 - Right-side panel on horizontal layouts; below canvas on narrow screens. Source add/remove/select with a nearby Q slider that updates the selected live source immediately, not just future spawns; simulation speed, pause/step/reset; thresholds, tilt/noise, roughness, capacity exponent, migration and elastic limit; separate shore/bed erosion controls. The renderer must read each reach's own geometry/metrics instead of the last reach left in shared scratch; the renderer consumes geometry only and does not own hydraulics.
 - Canvas input: fit an aspect-preserving world into the canvas at `devicePixelRatio` (capped at 2); map pointer coordinates from `getBoundingClientRect` with the same scale/offset; prevent default on wheel/context/aux click; use pointer capture so a drag continues off-canvas. Never declare a top-level binding named like a DOM id (`canv`) in a classic script—the browser's named global and the declaration collide.
 - Mode selector: central-line, two shores, gas pressure P1, water body + extracted shores, spline flow path + contour-derived shores. Debug views: speed, sediment, width, Q, slope and optional pressure. Initially centerline renders one clean curve; later render a water silhouette with an SDF or another fast overlap-safe method. Virtual shores are not physical geometry; junction circles are optional debug only.
