@@ -83,16 +83,19 @@ const WATER = {
 		};
 	},
 
-	// Clear inflow, open sink. Return exported mass for the caller's ledger.
+	// Clear inflow, open sink: per-section spans with CFL substeps, reverse order so arrivals never
+	// depart twice; the last section's departure is the reach export
 	advectReach(reach, dt) {
 		const samples = reach.samples;
-		if (dt <= 0 || samples.length < 2) return 0;
+		const n = samples.length;
+		if (dt <= 0 || n < 2) return 0;
 		CURVE.measureSpacing(samples);
 		LAW.updateReach(reach);
 		let maxRate = 0;
-		for (let i = 0; i < samples.length; i++) {
+		for (let i = 0; i < n; i++) {
 			const a = samples[i];
-			if (a.ds > 0) maxRate = Math.max(maxRate, a.speed / a.ds);
+			const span = WATER.sectionLength(samples, i);
+			if (a.ds > 0 && span > 0) maxRate = Math.max(maxRate, a.speed / span);
 		}
 		if (!maxRate) return 0;
 		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
@@ -100,12 +103,13 @@ const WATER = {
 		let exported = 0;
 		for (let k = 0; k < steps; k++) {
 			// Reverse order prevents arrivals from departing again in this substep.
-			for (let i = samples.length - 1; i >= 0; i--) {
+			for (let i = n - 1; i >= 0; i--) {
 				const a = samples[i];
-				if (!a.load || !a.ds) continue;
-				const mass = a.load * (a.speed * step / a.ds);
+				const span = WATER.sectionLength(samples, i);
+				if (!a.load || !(a.ds > 0) || !(span > 0)) continue;
+				const mass = a.load * (a.speed * step / span);
 				a.load -= mass;
-				if (i + 1 < samples.length) samples[i + 1].load += mass;
+				if (i + 1 < n) samples[i + 1].load += mass;
 				else exported += mass;
 			}
 		}

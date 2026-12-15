@@ -79,4 +79,18 @@ const deposited = WATER.depositReach(map, reach, 0.05, 1, 1);
 assert.ok(deposited.deposited > 0, 'full-capacity water deposits material');
 assert.ok(map.heights[fillLeft] > 0, 'saturated straight water deposits on left bank');
 assert.ok(map.heights[fillRight] > 0, 'saturated straight water deposits on right bank');
+// a bent section deposits on the half-strip opposite its eroded outer bank and books that side's edge
+const bendMap = MAP.create(0.05);
+const bent = { x: 20, y: 20, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, dnL: 0, dnR: 0 };
+bent.fpOutL = bent.fpInL = { cells: Int32Array.of(40), cov: Float32Array.of(1), n: 1 };
+bent.fpOutR = bent.fpInR = { cells: Int32Array.of(42), cov: Float32Array.of(1), n: 1 };
+const branch = [null, null];
+assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 40, 'positive bend deposits on the +n strip opposite the eroded -n strip');
+assert.equal(branch[1], null, 'bent section deposits on one side');
+bent.kappa = -0.02;
+assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 42, 'negative bend deposits on the -n strip');
+bent.kappa = 0.02;
+WATER.depositReach(bendMap, { samples: [bent] }, 0.05, 1, 1);
+assert.ok(bent.dnL < 0, 'deposit on the +n side narrows the left edge');
+assert.equal(bent.dnR, 0, 'opposite edge is untouched');
 console.log('sediment_capacity_fixtures=pass');

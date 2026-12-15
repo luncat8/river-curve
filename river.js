@@ -113,8 +113,9 @@ const RIVER = {
 		return values;
 	},
 
+	// one sample owns the two half-cell strips at ±n; inner and outer are roles on the same pair
 	section(x, y) {
-		return {
+		const sample = {
 			x,
 			y,
 			s: 0,
@@ -135,28 +136,33 @@ const RIVER = {
 			ty: 0,
 			nx: 0,
 			ny: 0,
-			fpOutL: RIVER.footprint(),
-			fpOutR: RIVER.footprint(),
-			fpInL: RIVER.footprint(),
-			fpInR: RIVER.footprint(),
+			fpOutL: null,
+			fpOutR: null,
+			fpInL: null,
+			fpInR: null,
 		};
+		sample.fpOutL = sample.fpInL = RIVER.footprint();
+		sample.fpOutR = sample.fpInR = RIVER.footprint();
+		return sample;
 	},
 
 	footprint() {
 		return { cells: new Int32Array(RIVER.FP_CAP), cov: new Float32Array(RIVER.FP_CAP), n: 0 };
 	},
 
-	// waterline from live ground, Manning reference width from the local slope
+	// waterline from live ground, Manning reference width from the local slope; Q needs outlet head
 	seedSections(map, reach) {
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
 		RIVER.updateWaterline(map, samples);
 		RIVER.updateSlopes(samples);
-		for (let i = 0; i < samples.length; i++) {
+		const n = samples.length;
+		const q = n > 1 && samples[0].wl > samples[n - 1].wl ? reach.discharge : 0;
+		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			const ref = LAW.referenceWidth(reach.discharge, sample.d, sample.slope, reach.roughness);
-			sample.q = reach.discharge;
+			const ref = LAW.referenceWidth(q, sample.d, sample.slope, reach.roughness);
+			sample.q = q;
 			sample.wRef = ref;
 			sample.w = ref > 0 ? ref : RIVER.DEFAULT_WIDTH;
 			sample.wExcess = sample.w - sample.wRef;
@@ -294,29 +300,28 @@ const RIVER = {
 	},
 
 	// live geometry/terrain/tilt refresh: spacing, normals, monotone waterline, slopes, footprints.
-	// Wet width is persistent: it changes only by Q/tilt reference deltas (respond) and bank displacements,
-	// never by snapping to the local slope. Flat or pooled sections hold width and reference with Q=0.
+	// Reach discharge needs a positive outlet head; pooled sections keep that discharge instead of trapping
+	// flow at Q=0. Wet width is persistent: it moves only by Q/tilt reference deltas (respond) and bank
+	// displacements, never by snapping to the local slope.
 	refresh(map, reach, respond) {
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
 		RIVER.updateWaterline(map, samples);
 		RIVER.updateSlopes(samples);
-		for (let i = 0; i < samples.length; i++) {
+		const n = samples.length;
+		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
+		const q = head > 0 ? reach.discharge : 0;
+		for (let i = 0; i < n; i++) {
 			const s = samples[i];
-			if (!(s.slope > 0)) {
-				s.q = 0;
-				continue;
-			}
+			s.q = q;
+			if (!respond || !(q > 0) || !(s.slope > 0)) continue;
 			const oldRef = s.wRef;
-			s.q = reach.discharge;
-			if (!respond) continue;
 			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
 			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
 			s.wRef = ref;
-			s.wExcess = s.w - ref;
 		}
-		for (let i = 0; i < samples.length; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
+		for (let i = 0; i < n; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
 		RIVER.buildFootprints(map, reach);
 		return reach;
 	},
@@ -372,8 +377,6 @@ const RIVER = {
 			const s = samples[i];
 			RIVER.buildStrip(map, s, 1, 1, s.fpOutL);
 			RIVER.buildStrip(map, s, -1, 1, s.fpOutR);
-			RIVER.buildStrip(map, s, 1, -1, s.fpInL);
-			RIVER.buildStrip(map, s, -1, -1, s.fpInR);
 		}
 	},
 

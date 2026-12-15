@@ -13,7 +13,7 @@ samples.push(section(0, 2, 8));
 assert.equal(WATER.advectReach(reach, 1), 0);
 samples.push(section(4, 1, 0), section(6, 0, 0));
 assert.equal(WATER.advectReach(reach, 0.5), 0);
-assert.deepEqual(samples.map(a => a.load), [6, 2, 0]);
+assert.deepEqual(samples.map(a => a.load), [4, 4, 0]);
 assert.equal(samples[2].s, 6);
 assert.equal(WATER.advectReach(reach, 10), 0);
 assert.ok(samples[2].load > 7);

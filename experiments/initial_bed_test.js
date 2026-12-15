@@ -166,4 +166,21 @@ map.tilt = 0.05;
 const again = RIVER.create(map, BED.generate(map, 64, 0, 6));
 assert.ok(again.reaches[0].samples.length === samples.length, 'fixed-seed reset reproduces sampling');
 
+// reach discharge needs a positive outlet head: pooled sections keep it instead of drying to Q=0
+const flatMap = MAP.create(0.05);
+MAP.generate(flatMap, 7, 0);
+flatMap.tilt = 0;
+const flatReach = RIVER.create(flatMap, RIVER.straightPath(flatMap)).reaches[0];
+assert.ok(flatReach.samples.every(sample => sample.q === 0), 'zero reach head carries no discharge');
+const stepMap = MAP.create(0.05);
+MAP.generate(stepMap, 7, 0);
+stepMap.tilt = 0;
+for (let y = 0; y < stepMap.ny; y++) {
+	for (let x = 0; x < stepMap.nx; x++) stepMap.heights[x + y * stepMap.nx] = y < 64 ? 0.1 : 0;
+}
+const stepReach = RIVER.create(stepMap, RIVER.straightPath(stepMap)).reaches[0];
+let pooled = 0;
+for (const sample of stepReach.samples) if (!(sample.slope > 0)) pooled++;
+assert.ok(pooled > 8, 'plateau sections have no local slope');
+assert.ok(stepReach.samples.every(sample => sample.q === stepReach.discharge), 'pooled sections keep the reach discharge');
 console.log('initial_bed_fixtures=pass');
