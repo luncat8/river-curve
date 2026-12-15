@@ -10,21 +10,17 @@ River start from source in center of top half of map with Water amount Q
 the river eats the heightmap sideways, along the normal of the outer curve: bigger
 curvature (water wrapping toward the shore) → faster erosion.
 
-- erosion ~ bank curvature × actual water speed. Keep elastic bend resistance as a separate
-  rule; do not add a width cap or curvature saturation to slow erosion.
-- deposition potential ~ 1 / water speed, but actual deposition cannot exceed incoming
-  suspended sediment. A clear-water source has no depositional budget; eroded load is carried
-  to the sink, so constant-Q clear water cannot narrow the channel.
-- water speed responds to the head difference along the flow; with depth and head slope fixed,
-  `v = Q / (w * d)`, so speed falls as width grows.
-- at constant Q, a curved clear-water channel widens through erosion without an upper bound.
-  Since erosion ~ speed, the widening rate tends toward zero but is never cut off by width.
-- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in
-  the Manning reference width; the eroded widening history remains as a relative excess.
+- Erosion ~ bank curvature × actual water speed. Keep elastic bend resistance as a separate rule; do not add a width cap or curvature saturation to slow erosion. Erosion eats the shore heightmap, so the river moves faster in directions where the heightmap has no gradient: less height needs to be eroded to shift the river’s curve in that direction.
+- Deposition potential ~ 1 / water speed, but actual deposition cannot exceed the incoming suspended sediment. Sediment-free (clear) water has no depositional budget until it erodes something; acquired sediment may later deposit and locally narrow the channel. Deposition raises the heightmap slightly above river level. Generally, after meandering we can see flat heightmap in place of eroded terrain heightmap.
+- water speed responds to the head difference along the flow; with depth and head slope fixed,  `v = Q / (w * d)`, so speed falls as width grows.
+- at constant Q, sediment-free water in a curved channel widens through erosion without limit. With sustained curvature and head, the erosion drive tends toward zero as speed falls (or curvature become too big); later deposition can locally narrow the channel.
+- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in the Manning reference width; the eroded widening history remains as a relative excess.
 
-Physical shores cannot cross by construction; zero separation is contact, not a positive width floor. Virtual shores in centerline mode may intersect and are ignored.
+river bed in any case is virtually somewhat under heightmap surface, even if surface is 0. we do not model 3d river bed, this is why we have virtual water deep level - it is constant. so flat 0 heightmap virtually have to erode some height to move river bed. this is come to sediments.
 
-no disappearing of water or removing curves
+Physical shore-curves cannot cross by construction; Virtual shores in centerline mode is for visual and may intersect, draw it as SDF or other fast way.
+
+no disappearing of water or removing curves; small leftovers is ok to clean.
 
 curve point count: resample by arc length;
 
@@ -49,7 +45,7 @@ other things similar to existing model : erosion and deposition depends on shore
 
 ### central_line mode — rethought: one curve
 
-The river is just one clean centerline curve per reach. Width is stored virtually at arc-length samples; the two shores are virtual, may intersect, and do not need to be drawn or topology-resolved. Do not spend geometry work on those shores. An optional debug view may show them, but the normal view is only the centerline.
+The river is one centerline curve per reach. Width is stored virtually at arc-length samples; the two shores may intersect and are never topology-resolved. Initially render only the centerline; later add optional water silhouette using an SDF or another fast method.
 A crossing may still create a flow bookkeeping node for Q/sediment splitting (head difference and conductance); a circle is optional debug only, not part of the river geometry. This mode is a simple reference/debug model, not a prerequisite for the other modes.
 
 i expect river as single curve start from source, flow y heightmap gradient, erode heightmap shores, meandering
@@ -92,14 +88,17 @@ Central-line mode may use a flow bookkeeping node at any intersection; a circle 
 
 
 ### erosion modes:
-- fixed river bed mode : erosion eat only shores heightmap. river has zero deep with only virtual constant deep (same across all rivers) to calculate current.
-- dynamic heightmap (version E1): river dig bed. i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
+
+- fixed river bed mode: shore erosion cuts visible heightmap and previously uncarved virtual material down to the constant water depth; both contribute sediment.
+- dynamic heightmap (version E1): river dig bed - this change heightmap under river, but do not change river depth. i am not sure about complexity and is it worth to early prototypes. maybe deferred plan.
+
+No 3D bed required.
 
 amount of water -> river width : use Q + hydraulic geometry
 
 **Conserve mass.** Eroded volume = deposited volume + flow out from the map + change in suspended storage.
 - Source sediment setting: `clear | Recycle sink sediment to sources`; `clear` is default.
-- Clear water sources inject no sediment; eroded load is carried to the sink. Recycle is optional and returns sink sediment to active sources weighted by Q; if none are active, retain it in a pending ledger.
+- Clear water sources inject no sediment; eroded load can deposit downstream or be carried to the sink. Recycle is optional and returns sink sediment to active sources weighted by Q; if none are active, retain it in a pending ledger.
 
 ## implementation sketch
 
