@@ -31,4 +31,14 @@
 - changed: `index.html`, `AGENTS.md`, `experiments/curve_flow_test.js` — script order, owner map and curved-reach integration fixture.
 - validation: `node --check` on changed scripts; all experiment fixtures (`curve_flow`, erosion ledger, hydraulics, noise, render, section step, DOM smoke) — pass.
 - decision: erosion consumes the sample metrics owned by curve/hydraulics, not renderer-derived or duplicated estimates; geometry still owns the footprint and waterline.
-- next: a reach/geometry owner must provide live sections and footprints, then the application can exercise the integrated chain each simulation step.
+- next: add source-driven routing and map-derived cross-section footprints before migration is coupled to the live reach.
+
+## central-line geometry bootstrap
+
+- plan: plan-central-line, implementation step 1
+- changed: `river.js` — owns one deterministic arc-sampled central-line reach and initializes shared section metrics.
+- changed: `main.js`, `index.html` — boot the reach before rendering; load after curve/law owners.
+- changed: `experiments/dom_smoke.js` — boot verifies sampled geometry, finite curvature/speed and visible rendering.
+- validation: `node --check` on changed scripts; all seven experiment fixtures — pass.
+- decision: initialize a single clear upstream-to-downstream path as geometry scaffolding only; routing, sediment, migration and terrain footprints remain out of scope until their contracts exist.
+- next: add source-driven discharge routing and cross-section footprint generation, then connect validated erosion to the live sections.

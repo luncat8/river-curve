@@ -74,7 +74,7 @@ const document = {
 const window = { devicePixelRatio: 1, addEventListener() {} };
 
 const root = path.join(__dirname, '..');
-const sources = ['map.js', 'law.js', 'water.js', 'render.js', 'ui.js', 'main.js'];
+const sources = ['map.js', 'law.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'main.js'];
 const scope = vm.createContext({ document, window, Math, Float32Array, Int32Array, Uint8ClampedArray, console });
 for (const source of sources) {
 	vm.runInContext(fs.readFileSync(path.join(root, source), 'utf8'), scope, { filename: source });
@@ -84,7 +84,13 @@ const app = vm.runInContext('APP', scope);
 assert.ok(app.map && app.map.heights.length === 128 * 256, 'boot creates a terrain map');
 assert.equal(app.map.tilt, 0.05, 'boot seeds the live tilt');
 assert.equal(app.scene.map, app.map, 'scene points at the live map');
-assert.equal(app.scene.river, null, 'no river geometry is invented');
+assert.equal(app.scene.river.reaches.length, 1, 'boot creates one centerline reach');
+assert.ok(app.scene.river.reaches[0].samples.length > 2, 'reach has sampled geometry');
+for (const sample of app.scene.river.reaches[0].samples) {
+	assert.ok(Number.isFinite(sample.kappa), 'centerline curvature is finite');
+	assert.ok(Number.isFinite(sample.speed), 'section speed is finite');
+}
+assert.ok(calls.strokes > 0, 'boot renders the centerline');
 
 function walk(element, visit) {
 	visit(element);

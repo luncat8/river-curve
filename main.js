@@ -81,6 +81,7 @@ function boot() {
 	APP.map.tilt = 0.05;
 	MAP.generate(APP.map, APP.seed, 0.1);
 	APP.scene.map = APP.map;
+	APP.scene.river = RIVER.create(APP.map);
 	RENDER.init(canvas);
 	UI.mount();
 	RENDER.resize();
