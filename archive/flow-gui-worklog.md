@@ -105,3 +105,13 @@
 - validation: L0 `node --check` ×2; dom_smoke and render_test pass; all 11 `*_test.js` pass
 - decision: renderer owns hit-testing and the fit transform; the tooltip shows stored height, live ground (with tilt), gradient components/magnitude, then q/w/v/load/cap/sat/slope/wl/gap/kappa/lag of the nearest section — read-only diagnostics, no sim inputs
 - next: use the probe to see why meandering is not visible (where kappa/lag/gain collapse and what the dry gap does)
+
+## meander speed diagnosis
+
+- plan: plan-central-line flow and migration; follow-up of "still no visible meandering"
+- measured: 12k noise .1 after pooled-flow fix — centreline latMean 0.67 / latMax 1.80 cells, sinuosity 1.0075, wMean 7.35; heightmap edits stay in the centerline band (652 cells, max |Δh| 0.079, no NaN)
+- measured: bend drive ≈1e-6 vs footprint cost ≈0.1 → dn ≈1e-5/step; deposit shrink ≈1e-4/step; displacement is deposit-dominated
+- measured variants (12k, noise .1): ERODE_RATE 0.05/0.2/3 → travel 1.08/1.20/3.09, wMean 15/24/18.6 (blowup); TURN_MAX 400–800 no effect; bend scale ×100 → 1.93/4.57, wMean 9.3; ×300 → 3.84/8.49, wMean 11.8; ×100 with strip-depth deposit booking → 1.79/3.27, wMean 5.6
+- decision: keep the tooltip as the diagnostic; do not change the law until the user picks a migration direction — variants are a bend-only drive scale (visible travel, width widens), the same plus a deposit width-booking fix, or leaving the rate as is
+- pitfall: erosion widens a side by dn, deposit narrows by spent/(d·ds) = 0.5·dn for the half-depth strip, so bends net-widen whenever the bend drive is raised without fixing the denominator (findings)
+- next: apply the chosen migration variant + a width-booking fixture, then browser-check movement
