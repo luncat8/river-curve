@@ -117,13 +117,13 @@ assert.deepEqual(tiltedHeight, flatHeight, 'height view ignores tilt');
 
 // river views consume reach metrics; each mode must produce distinct segment colors
 const samples = [
-	{ x: 10, y: 10, w: 4, d: 0.05, load: 0.1, speed: 1, kappa: 0 },
+	{ x: 10, y: 10, w: 2, d: 0.05, load: 0.1, speed: 1, kappa: 0 },
 	{ x: 12, y: 12, w: 4, d: 0.05, load: 0.2, speed: 2, kappa: 0.1 },
-	{ x: 14, y: 10, w: 4, d: 0.05, load: 0.3, speed: 3, kappa: -0.2 },
+	{ x: 14, y: 10, w: 8, d: 0.05, load: 0.3, speed: 3, kappa: -0.2 },
 ];
 const riverScene = { map: makeMap(), river: { reaches: [{ samples }] } };
 
-for (const view of ['speed', 'sediments', 'curvature']) {
+for (const view of ['speed', 'sediments', 'width', 'curvature']) {
 	resetCalls();
 	assert.ok(RENDER.setRiverView(view));
 	RENDER.draw(riverScene);

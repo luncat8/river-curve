@@ -197,10 +197,11 @@ const RIVER = {
 		const spacing = length / (m - 1);
 		const boundary = scratch.boundary;
 		boundary[0] = 0;
-		for (let s = 1; s <= m; s++) boundary[s] = s === m ? length : spacing * s;
+		for (let s = 1; s < m; s++) boundary[s] = spacing * (s - 0.5);
+		boundary[m] = length;
 		let j = 0;
 		for (let s = 0; s < m; s++) {
-			const target = boundary[s];
+			const target = spacing * s;
 			while (j < n - 2 && arc[j + 1] < target) j++;
 			const span = arc[j + 1] - arc[j];
 			const t = span > 0 ? (target - arc[j]) / span : 0;

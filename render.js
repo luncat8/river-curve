@@ -2,7 +2,7 @@
 // edit for: draw layers, palettes, debug views
 
 const MAP_VIEWS = ['height', 'gradient'];
-const RIVER_VIEWS = ['speed', 'sediments', 'curvature'];
+const RIVER_VIEWS = ['speed', 'sediments', 'width', 'curvature'];
 const HEIGHT_VIEW_RANGE = 0.15;
 const GRADIENT_VIEW_RANGE = 0.004;
 const GRADIENT_ARROW_STRIDE = 6;
@@ -33,6 +33,12 @@ const LOAD_RAMP = [
 	0.35, 104, 82, 50,
 	0.70, 186, 138, 72,
 	1.00, 255, 224, 150,
+];
+const WIDTH_RAMP = [
+	0.00, 24, 72, 128,
+	0.35, 40, 166, 174,
+	0.70, 240, 190, 88,
+	1.00, 236, 92, 72,
 ];
 const CURVATURE_RAMP = [
 	0.00, 46, 104, 220,
@@ -170,12 +176,14 @@ const RENDER = {
 		const view = this.riverView;
 		let maxSpeed = 0;
 		let maxLoad = 0;
+		let maxWidth = 0;
 		let maxKappa = 0;
 		for (const reach of reaches) {
 			const samples = reach.samples || [];
 			for (const sample of samples) {
 				if (sample.speed > maxSpeed) maxSpeed = sample.speed;
 				if (sample.load > maxLoad) maxLoad = sample.load;
+				if (sample.w > maxWidth) maxWidth = sample.w;
 				const kappa = Math.abs(sample.kappa || 0);
 				if (kappa > maxKappa) maxKappa = kappa;
 			}
@@ -188,7 +196,7 @@ const RENDER = {
 			for (let j = 1; j < samples.length; j++) {
 				const a = samples[j - 1];
 				const b = samples[j];
-				ctx.strokeStyle = this.riverColor(view, a, b, maxSpeed, maxLoad, maxKappa);
+				ctx.strokeStyle = this.riverColor(view, a, b, maxSpeed, maxLoad, maxKappa, maxWidth);
 				ctx.lineWidth = 2;
 				ctx.beginPath();
 				ctx.moveTo(fit.x + a.x * fit.scale, fit.y + a.y * fit.scale);
@@ -198,7 +206,7 @@ const RENDER = {
 		}
 	},
 
-	riverColor(view, a, b, maxSpeed, maxLoad, maxKappa) {
+	riverColor(view, a, b, maxSpeed, maxLoad, maxKappa, maxWidth) {
 		let t = 0.5;
 		if (view === 'speed') {
 			const speed = ((a.speed || 0) + (b.speed || 0)) * 0.5;
@@ -208,6 +216,10 @@ const RENDER = {
 			const load = ((a.load || 0) + (b.load || 0)) * 0.5;
 			t = maxLoad > 0 ? load / maxLoad : 0;
 			RENDER.rampColor(LOAD_RAMP, t, RENDER.rgb);
+		} else if (view === 'width') {
+			const width = ((a.w || 0) + (b.w || 0)) * 0.5;
+			t = maxWidth > 0 ? width / maxWidth : 0;
+			RENDER.rampColor(WIDTH_RAMP, t, RENDER.rgb);
 		} else if (view === 'curvature') {
 			const kappa = ((a.kappa || 0) + (b.kappa || 0)) * 0.5;
 			t = maxKappa > 0 ? 0.5 + 0.5 * kappa / maxKappa : 0.5;

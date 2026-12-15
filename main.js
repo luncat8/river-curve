@@ -43,7 +43,8 @@ function buildWorld() {
 	APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
 	APP.scene.map = APP.map;
 	APP.scene.river = RIVER.create(APP.map, APP.path);
-	WATER.ledgerStart(APP.map);
+	WATER.seedSediment(APP.scene.river);
+	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
 }
@@ -230,6 +231,7 @@ function wire() {
 		options: [
 			{ id: 'speed', label: 'Speed' },
 			{ id: 'sediments', label: 'Sediments' },
+			{ id: 'width', label: 'Width' },
 			{ id: 'curvature', label: 'Curvature' },
 		],
 		value: RENDER.riverView,

@@ -22,6 +22,23 @@ close(LAW.balanceFactor(0.5), 0, 'neutral water has no straight-flow erosion');
 close(LAW.depositionFactor(0.5), 0, 'neutral water has no straight-flow deposition');
 close(LAW.depositionFactor(1), 1, 'full water capacity deposits at full balance rate');
 assert.equal(RIVER.STRIP_DEPTH * 2, 1, 'two half-cell terrain strips form a one-cell centerline band');
+const uniform = [];
+for (let i = 0; i < 6; i++) {
+	const sample = RIVER.section(20, i * 4);
+	sample.ds = 4;
+	uniform.push(sample);
+}
+for (let i = 0; i < uniform.length; i++) uniform[i].load = 0.5 * LAW.SEDIMENT_CAPACITY * WATER.sectionLength(uniform, i);
+const uniformMass = RIVER.massOf(uniform);
+const spacing = RIVER.SAMPLE_SPACING;
+RIVER.SAMPLE_SPACING = 5.2;
+RIVER.remap(uniform);
+RIVER.SAMPLE_SPACING = spacing;
+CURVE.measureSpacing(uniform);
+close(RIVER.massOf(uniform), uniformMass, 'arc remap conserves uniform sediment');
+for (let i = 0; i < uniform.length; i++) {
+	close(LAW.saturation(uniform[i].load, WATER.sectionLength(uniform, i)), 0.5, `uniform concentration after remap at ${i}`);
+}
 
 const map = MAP.create(0.05);
 const makeFootprint = cell => ({ cells: Int32Array.of(cell), cov: Float32Array.of(1), n: 1 });

@@ -57,3 +57,14 @@
 - decision: source fraction 0/0.5/1 sets clear/neutral/full-capacity feed; straight exchange is symmetric, curvature selects the migration asymmetry; excess sediment is deposited before it can be carried farther
 - pitfall: prior work treated width as physical bank spacing and used a six-cell edit strip; that diagnosis is superseded by the mode contract
 - next: browser-check the narrow visible edit and tune neutral-source long-run migration/width state; only add repose relaxation if its measured frame cost is acceptable
+
+## width view and blocked-flow diagnosis
+
+- plan: plan-flow-gui, plan-erosion
+- changed: render.js/main.js — normalized width-as-color river view; `experiments/render_test.js` and `dom_smoke.js` cover palette and UI selection
+- changed: river.js — keep uniform sample positions separate from midpoint mass boundaries; `sediment_capacity_test.js` verifies concentration through remap
+- changed: water.js/main.js — initialize the full reach at selected source saturation and ledger the initial suspended mass
+- validation: all 12 experiments pass; width/sediment diagnostic at 12k finds 30–39 of 61 sections at Q=0, 3.1 cells travel at noise .01 / 1.6 at .1, ledger drift <1e-10
+- finding: remap midpoint targets compressed the source spacing and concentrated load at the endpoint; corrected positions to `s·spacing`
+- decision: meandering is currently gated by flow: 50%+ of sections pool at Q=0, and the observed bend drive is much smaller than symmetric width exchange
+- next: inspect why terrain pools strand load; separate retained pooled sediment from mobile suspension before retuning meander rates

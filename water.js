@@ -17,11 +17,37 @@ const WATER = {
 
 	MAX_CFL: 0.9,
 
-	// Start from the current post-dig terrain and empty sediment as the closure baseline.
-	ledgerStart(map) {
+	sectionLength(samples, i) {
+		if (samples.length < 2) return 0;
+		if (i === 0) return samples[0].ds * 0.5;
+		if (i === samples.length - 1) return samples[i - 1].ds * 0.5;
+		return (samples[i - 1].ds + samples[i].ds) * 0.5;
+	},
+
+	// Initial water already has the selected source concentration along the whole boot reach.
+	seedSediment(river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const samples = river.reaches[r].samples;
+			for (let i = 0; i < samples.length; i++) {
+				const sample = samples[i];
+				const span = WATER.sectionLength(samples, i);
+				sample.load = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * span;
+			}
+		}
+		return river;
+	},
+
+	// Start from the current post-dig terrain and suspended sediment as the closure baseline.
+	ledgerStart(map, river) {
 		const L = WATER.ledger;
 		L.terrain0 = MAP.total(map);
 		L.load0 = 0;
+		if (river) {
+			for (let r = 0; r < river.reaches.length; r++) {
+				const samples = river.reaches[r].samples;
+				for (let i = 0; i < samples.length; i++) L.load0 += samples[i].load;
+			}
+		}
 		L.input = 0;
 		L.eroded = 0;
 		L.deposited = 0;
@@ -140,14 +166,15 @@ const WATER = {
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
 			const kappa = sample.kappaLag * gains[i];
-			const saturation = LAW.saturation(sample.load, sample.ds);
+			const span = WATER.sectionLength(samples, i);
+			const saturation = LAW.saturation(sample.load, span);
 			const clean = LAW.balanceFactor(saturation);
 			const bend = i > 0 && i < samples.length - 1 ? Math.abs(kappa) : 0;
 			const bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation);
 			const straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
 			let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
 			let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
-			const capacity = LAW.SEDIMENT_CAPACITY * sample.ds;
+			const capacity = LAW.SEDIMENT_CAPACITY * span;
 			const remaining = capacity - sample.load;
 			const offered = driveL + driveR;
 			if (!(remaining > 0)) {
@@ -240,11 +267,12 @@ const WATER = {
 			const sample = samples[i];
 			const pick = WATER.innerFootprints(sample, WATER.branch);
 			const split = pick[1] ? 2 : 1;
-			const saturation = LAW.saturation(sample.load, sample.ds);
+			const span = WATER.sectionLength(samples, i);
+			const saturation = LAW.saturation(sample.load, span);
 			const bend = Math.min(1, Math.abs(sample.kappa) * sample.w * 2);
 			const factor = Math.max(LAW.depositionFactor(saturation), bend);
 			const potential = LAW.depositionBudget(sample.load, sample.speed, step, depositRate * factor, LAW.MIN_SPEED);
-			const excess = sample.load - LAW.SEDIMENT_CAPACITY * sample.ds;
+			const excess = sample.load - LAW.SEDIMENT_CAPACITY * span;
 			const total = excess > potential ? excess : potential;
 			if (!(total > 0)) continue;
 			for (let b = 0; b < 2; b++) {
@@ -364,7 +392,7 @@ const WATER = {
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
 		const source = samples[0];
-		const sourceCapacity = LAW.SEDIMENT_CAPACITY * source.ds;
+		const sourceCapacity = LAW.SEDIMENT_CAPACITY * WATER.sectionLength(samples, 0);
 		const sourceWant = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * source.speed * dt;
 		const sourceRoom = sourceCapacity - source.load;
 		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;

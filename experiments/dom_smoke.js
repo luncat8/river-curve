@@ -103,8 +103,10 @@ walk(document.body, element => {
 	if (element.tagName === 'BUTTON') buttons.push(element);
 });
 assert.equal(inputs.length, 8, 'panel has speed, Q, roughness, sediment, noise and tilt sliders');
-assert.equal(buttons.length, 8, 'panel has playback and view buttons');
+assert.equal(buttons.length, 9, 'panel has playback and view buttons');
 const findButton = label => buttons.find(button => button.textContent === label);
+findButton('Width').dispatch('click');
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'width', 'width button selects width-as-color view');
 const attr = (input, name) => String(input[name]);
 const noiseInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01');
 const tiltInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.005');

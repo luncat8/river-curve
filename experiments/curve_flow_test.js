@@ -87,7 +87,7 @@ console.log('curve_flow_fixtures=pass');
 	const loaded = live.samples.reduce((sum, s) => sum + s.load, 0);
 	assert.equal(loaded, 0, 'fresh reach starts clear');
 	const terrain0 = MAP.total(m);
-	for (const sample of live.samples) sample.load = 0.5 * LAW.SEDIMENT_CAPACITY * sample.ds;
+	for (let i = 0; i < live.samples.length; i++) live.samples[i].load = 0.5 * LAW.SEDIMENT_CAPACITY * WATER.sectionLength(live.samples, i);
 	const loadBefore = live.samples.reduce((sum, sample) => sum + sample.load, 0);
 	const res = WATER.erodeReach(m, live, 0.05, 4, undefined);
 	assert.ok(res.eroded > 0, 'curved live sections erode');
