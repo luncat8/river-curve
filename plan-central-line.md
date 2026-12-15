@@ -2,12 +2,12 @@
 
 ## Scope
 
-Central-line is a simple reference/debug mode: **one clean centerline curve per reach**. Width is virtual; the two shores are virtual, may intersect and are not drawn or topology-resolved by default. No physical shore pair, no bank collision work and no requirement to draw virtual shores. This mode can be implemented in parallel with the other modes after the shared flow/GUI contracts are ready.
+Central-line is a simple reference/debug mode: **one clean centerline curve per reach**. Width is virtual; the two shores are virtual, may intersect and are never topology-resolved. Initially draw one curve; later draw the water silhouette with an SDF or another fast overlap-safe technique. No physical shore pair or bank collision work is required. This mode can be implemented in parallel with the other modes after the shared flow/GUI contracts are ready.
 
 ## Representation
 
 - Store arc-length samples with `x`, `y`, `w`, `d` and `load`; Q, speed and slope come from the shared solver. Samples are numerical points, not separate river segments or physical shores.
-- A single river is rendered as one clean curve. Optional debug may show virtual shore outlines or junction circles; neither is part of the normal river geometry.
+- Initially render a single clean curve per reach. A later water silhouette may cover overlaps using an SDF or another fast method; it must not create physical shore geometry. Optional junction circles are debug only.
 - Virtual shore overlap is allowed and ignored. Do not run bank intersection, welding, contact or remeshing logic on virtual shores. Centerline crossings may create flow bookkeeping nodes; they do not create additional river curves.
 
 ## Flow and migration
@@ -28,7 +28,7 @@ Central-line is a simple reference/debug mode: **one clean centerline curve per 
 
 ## Acceptance
 
-- Normal rendering shows one clean curve per reach; no physical shore pair or forced bank topology.
+- Initial rendering shows one clean curve per reach; later water silhouettes tolerate virtual overlap, with no physical shore pair or forced bank topology.
 - Virtual shores may cross without affecting flow or geometry; optional debug can reveal them without changing behavior.
 - Q, sediment and width updates match shared formulas. A zero-width section is safe and retains the curve/history; short 0/1/2-point reaches must not produce NaN or a fictitious bend.
 - A crossing conserves Q and load; junction circles are optional debug, not required for rendering. Migration acceptance must include a seeded curve whose curvature is strong enough that it beats the resampling/grid zigzag from the start (a weak seed loses its sign flips, collapses its bend run, and appears frozen); measure signed downstream translation of a detrended shape by cross-correlation (with a known moving-sine sign fixture) and wavelength from inflection spacing separately from amplitude/sinuosity. An in-place bend or a static sinuous shape is not a pass.
