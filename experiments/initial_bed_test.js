@@ -153,13 +153,14 @@ for (let i = 2; i < samples.length - 2; i += 5) {
 }
 assert.ok(checked > 3, 'interior footprint strips were checked');
 
-// tilt change updates the live waterline/slope/reference; eroded excess survives
+// tilt change updates the live waterline/slope/reference; eroded excess survives the reference delta
 const before = samples[10];
-before.wExcess = 2.5;
-map.tilt = 0.1;
-RIVER.refresh(map, reach);
-close(samples[10].wExcess, 2.5, 'eroded excess kept through tilt change');
-close(samples[10].w, samples[10].wRef + 2.5, 'wet width follows reference plus excess');
+const excess0 = 2.5;
+before.w = before.wRef + excess0;
+before.wExcess = excess0;
+RIVER.setTilt(map, reach, 0.1);
+close(samples[10].wExcess, excess0, 'eroded excess kept through tilt change');
+close(samples[10].w, samples[10].wRef + excess0, 'wet width follows reference plus excess');
 MAP.generate(map, 7, 0.1);
 map.tilt = 0.05;
 const again = RIVER.create(map, BED.generate(map, 64, 0, 6));

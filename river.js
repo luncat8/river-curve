@@ -18,9 +18,7 @@ const RIVER = {
 	create(map, path) {
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
-		const reach = { samples, path, roughness: RIVER.ROUGHNESS };
-		CURVE.measureSpacing(samples);
-		CURVE.updateNormals(samples);
+		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
 		RIVER.seedSections(map, reach);
 		CURVE.updateCurvature(samples);
 		LAW.updateReach(reach);
@@ -101,6 +99,8 @@ const RIVER = {
 			slope: 0,
 			wRef: 0,
 			wExcess: 0,
+			dnL: 0,
+			dnR: 0,
 			tx: 0,
 			ty: 0,
 			nx: 0,
@@ -119,11 +119,14 @@ const RIVER = {
 	// waterline from live ground, Manning reference width from the local slope
 	seedSections(map, reach) {
 		const samples = reach.samples;
-		for (let i = 0; i < samples.length; i++) samples[i].wl = MAP.sampleGround(map, samples[i].x, samples[i].y);
+		CURVE.measureSpacing(samples);
+		CURVE.updateNormals(samples);
+		RIVER.updateWaterline(map, samples);
 		RIVER.updateSlopes(samples);
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			const ref = LAW.referenceWidth(sample.q, sample.d, sample.slope, reach.roughness);
+			const ref = LAW.referenceWidth(reach.discharge, sample.d, sample.slope, reach.roughness);
+			sample.q = reach.discharge;
 			sample.wRef = ref;
 			sample.w = ref > 0 ? ref : RIVER.DEFAULT_WIDTH;
 			sample.wExcess = sample.w - sample.wRef;
@@ -131,21 +134,58 @@ const RIVER = {
 		RIVER.buildFootprints(map, reach);
 	},
 
-	// live terrain/tilt refresh: waterline, slope, reference width; eroded excess survives Q or tilt changes
-	refresh(map, reach) {
+	// live geometry/terrain/tilt refresh: spacing, normals, monotone waterline, slopes, footprints.
+	// Wet width is persistent: it changes only by Q/tilt reference deltas (respond) and bank displacements,
+	// never by snapping to the local slope. Flat or pooled sections hold width and reference with Q=0.
+	refresh(map, reach, respond) {
 		const samples = reach.samples;
-		for (let i = 0; i < samples.length; i++) {
-			const s = samples[i];
-			s.wl = MAP.sampleGround(map, s.x, s.y);
-		}
+		CURVE.measureSpacing(samples);
+		CURVE.updateNormals(samples);
+		RIVER.updateWaterline(map, samples);
 		RIVER.updateSlopes(samples);
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			s.wRef = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
-			s.w = s.wRef + s.wExcess > 0 ? s.wRef + s.wExcess : 0;
+			if (!(s.slope > 0)) {
+				s.q = 0;
+				continue;
+			}
+			const oldRef = s.wRef;
+			s.q = reach.discharge;
+			if (!respond) continue;
+			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
+			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
+			s.wRef = ref;
+			s.wExcess = s.w - ref;
 		}
+		for (let i = 0; i < samples.length; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
 		RIVER.buildFootprints(map, reach);
 		return reach;
+	},
+
+	// Q change: wet width moves by the Manning-reference delta; eroded excess is preserved
+	setReachQ(map, reach, q) {
+		reach.discharge = q;
+		RIVER.refresh(map, reach, true);
+		return reach;
+	},
+
+	// live tilt change: slope and reference width move, wet width follows the reference delta
+	setTilt(map, reach, tilt) {
+		map.tilt = tilt;
+		RIVER.refresh(map, reach, true);
+		return reach;
+	},
+
+	// waterline follows the ground, pooled at the upstream level where ground rises: no uphill flow
+	updateWaterline(map, samples) {
+		let top = Infinity;
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
+			const raw = MAP.sampleGround(map, s.x, s.y);
+			if (raw < top) top = raw;
+			s.wl = top;
+		}
+		return samples;
 	},
 
 	// central difference of neighbouring waterlines over arc length; one-sided at the open ends

@@ -2,6 +2,14 @@
 // edit for: speed, reference width, section laws, shore displacement
 
 const LAW = {
+	// bar height above the local waterline in stored-height units; zero would leave no fill headroom
+	BAR_HEIGHT: 0.01,
+	// deposition potential: k_d * step / v, capped by the locally available load
+	DEPOSIT_RATE: 1e-4,
+	// speed floor keeps the 1/v potential finite at rest
+	MIN_SPEED: 0.05,
+	// |kappa| * w below this reads as a straight reach: deposit symmetrically on both banks
+	STRAIGHT_BEND: 0.05,
 	// Routing supplies zero discharge at flat or adverse head.
 	speed(q, width, depth) {
 		if (q <= 0 || width <= 0 || depth <= 0) return 0;
@@ -18,9 +26,13 @@ const LAW = {
 		return reach;
 	},
 
+	// Manning starting width; positive slopes below MIN_SLOPE use the floor so near-flat water stays finite
+	MIN_SLOPE: 2e-5,
+
 	referenceWidth(q, depth, slope, roughness) {
 		if (q <= 0 || depth <= 0 || slope <= 0 || roughness <= 0) return 0;
-		return q * roughness / (Math.pow(depth, 5 / 3) * Math.sqrt(slope));
+		const s = slope < LAW.MIN_SLOPE ? LAW.MIN_SLOPE : slope;
+		return q * roughness / (Math.pow(depth, 5 / 3) * Math.sqrt(s));
 	},
 
 	widthAfterReferenceChange(width, oldReference, newReference, slope) {
@@ -38,6 +50,20 @@ const LAW = {
 	displacement(dnMax, material, cost) {
 		if (!(material > 0) || !(dnMax > 0) || !(cost >= 0)) return 0;
 		return dnMax * material / (material + cost * dnMax);
+	},
+
+	// fill advance stops when the covered footprint has no material cost: nothing is below the target
+	fillAdvance(dnMax, budget, cost) {
+		if (!(budget > 0) || !(dnMax > 0) || !(cost > 0)) return 0;
+		return dnMax * budget / (budget + cost * dnMax);
+	},
+
+	// 1/v potential: slower water drops more of its load, floored so zero speed stays finite
+	depositionBudget(load, speed, step, rate, minSpeed) {
+		if (!(load > 0) || !(rate > 0) || !(step > 0) || Number.isNaN(speed)) return 0;
+		const v = speed > minSpeed ? speed : minSpeed;
+		const want = rate * step / v;
+		return want < load ? want : load;
 	}
 };
 

@@ -39,8 +39,7 @@ function wire() {
 		step: 0.005,
 		value: 0.05,
 		onInput: value => {
-			APP.map.tilt = value;
-			for (const reach of APP.scene.river.reaches) RIVER.refresh(APP.map, reach);
+			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, value);
 			draw();
 		},
 	});

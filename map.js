@@ -105,8 +105,12 @@ const MAP = {
 	},
 
 	// tilt is a live read-time potential: heights stay untilted so regeneration and the mass invariant never see it
+	tiltAt(map, i) {
+		return map.tilt * (1 - ((i / map.nx) | 0) / (map.ny - 1));
+	},
+
 	ground(map, i) {
-		return map.heights[i] + map.tilt * (1 - ((i / map.nx) | 0) / (map.ny - 1));
+		return map.heights[i] + MAP.tiltAt(map, i);
 	},
 
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid
@@ -181,6 +185,31 @@ const MAP = {
 		const h = map.heights[i];
 		map.heights[i] = h + amount;
 		out.visible = map.heights[i] - h;
+		return out;
+	},
+
+	// material still needed to raise the covered cell to the stored target height
+	fillCost(map, i, target, coverage) {
+		if (!(coverage > 0) || coverage > 1) return 0;
+		const head = target - map.heights[i];
+		return head > 0 ? coverage * head : 0;
+	},
+
+	// partial fill toward a stored target: fraction of the coverage-weighted headroom, like carve's top-down share;
+	// reaching the target at full coverage stores the next float at or above it, never the reserve
+	fillCapped(map, i, target, coverage, fraction) {
+		const out = map.measured;
+		out.visible = 0;
+		out.virtual = 0;
+		if (!Number.isFinite(target) || !(coverage > 0) || coverage > 1 || !(fraction > 0)) return out;
+		const h = map.heights[i];
+		const head = target - h;
+		if (!(head > 0)) return out;
+		const want = fraction >= 1 ? head : fraction * coverage * head;
+		const next = want >= head ? MAP.justAbove(target) : Math.fround(h + want);
+		if (!(next > h)) return out;
+		map.heights[i] = next;
+		out.visible = next - h;
 		return out;
 	},
 
