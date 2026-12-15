@@ -128,7 +128,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 - review next step plan. improve it if have a concrete reason, then implement.
 - write `archive/*-worklog.md`
 
-- separate planning from implementation: commit plans and drafts to github separate from implementation and worklogs. no PR, push to gh.
+- separate planning from implementation: push plans and drafts to github separate from implementation and worklogs. no PR, but do push to gh.
 
 after commit:
 - if user can visually inspect: ask using tool-call chat: is change looks as expected
