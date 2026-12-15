@@ -40,9 +40,13 @@ const LAW = {
 		return Math.max(0, width + newReference - oldReference);
 	},
 
+	// bank erodibility: material budget per unit curvature·speed·step. At 1 the reserve cost of a bank
+	// cell holds the retreat under a hundredth of a cell per 1000 steps; 8 makes a seeded bend migrate a
+	// cell every few hundred steps while the inner bank still keeps up (rate parity keeps width steady)
+	ERODE_RATE: 8,
 	// non-negative material budget for one section step; NaN or adverse inputs fall to zero like the other laws
 	erosionDrive(kappa, speed, step) {
-		const m = Math.abs(kappa) * speed * step;
+		const m = Math.abs(kappa) * speed * step * LAW.ERODE_RATE;
 		return m > 0 ? m : 0;
 	},
 

@@ -108,7 +108,7 @@ const findButton = label => buttons.find(button => button.textContent === label)
 const attr = (input, name) => String(input[name]);
 const noiseInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01');
 const tiltInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.005');
-const speedInput = inputs.find(input => attr(input, 'max') === '4');
+const speedInput = inputs.find(input => attr(input, 'max') === '32');
 const dischargeInput = inputs.find(input => attr(input, 'max') === '0.08');
 const roughnessInput = inputs.find(input => attr(input, 'max') === '0.1');
 

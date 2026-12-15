@@ -85,7 +85,8 @@ const CURVE = {
 
 	// Elastic banks: total signed turn over each same-sign run tapers the drive with (1-u)^2,
 	// clamped to zero at the limit so it never recovers past its reference; straight runs keep gain 1.
-	TURN_MAX: 100 * Math.PI / 180,
+	// 200° lets a natural bend grow to a horseshoe (a bed path's own S already turns 90-118°, which 100° stonewalled)
+	TURN_MAX: 200 * Math.PI / 180,
 	bendGains(samples, out) {
 		const n = samples.length;
 		let gains = out;

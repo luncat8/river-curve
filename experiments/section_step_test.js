@@ -63,9 +63,9 @@ map.tilt = 0;
 close(MAP.advanceCost(map, 0, wlTilt, 1), map.reserve[0], 'cost drops with tilt');
 close(MAP.total(map), before, 'tilt revert keeps ledger');
 
-// drive: non-negative, sign-insensitive, NaN-safe
-close(LAW.erosionDrive(0.5, 2, 1), 1, 'drive');
-close(LAW.erosionDrive(-0.5, 2, 1), 1, 'drive ignores sign');
+// drive: non-negative, sign-insensitive, NaN-safe, scaled by the erodibility constant
+close(LAW.erosionDrive(0.5, 2, 1), LAW.ERODE_RATE, 'drive');
+close(LAW.erosionDrive(-0.5, 2, 1), LAW.ERODE_RATE, 'drive ignores sign');
 close(LAW.erosionDrive(0.5, 0, 1), 0, 'drive needs speed');
 close(LAW.erosionDrive(0, 2, 1), 0, 'drive needs curvature');
 close(LAW.erosionDrive(NaN, 2, 1), 0, 'drive NaN');
@@ -99,9 +99,12 @@ const s2 = MAP.create(d);
 for (const i of fp.cells) s2.heights[i] = 0.3;
 const total1 = MAP.total(s2);
 const limit = 0.03;
+// the halving count follows the rate constants, so derive it from the same candidate the solver starts with
+let retriedDn = LAW.displacement(dnMax, drive, cost);
+while (retriedDn > limit) retriedDn *= 0.5;
 const r2 = WATER.erodeSection(s2, fp, wl, kappa, speed, dnMax, dt, dn => dn <= limit);
-close(r2.dn, 0.02, 'retried dn');
-close(r2.factor, 0.2, 'retry factor');
+close(r2.dn, retriedDn, 'retried dn');
+close(r2.factor, retriedDn / dnMax, 'retry factor');
 close(r2.material, r2.dn * cost, 'retry amounts scale with factor');
 close(total1 - MAP.total(s2), r2.material, 'retry ledger');
 assert.equal(r2.rejected, 0, 'retry accepted');

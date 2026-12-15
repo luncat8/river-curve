@@ -103,3 +103,14 @@ The Fable prototype is the primary curve/topology reference (see `plan.md`). Its
   - `findings-pitfalls.md`: added Fable and Gemini method inventories (topology order, `mergeNodes` fusion rule, `nextHalf` ring walk, `rebuildFaces` inheritance and holes, topology-counter caching, integration caps, split-edge state, scratch/grid/free-list discipline, UI pointer/DPR details, Gemini per-step remesh caps and hop exclusion) with the off-limits items restated.
 
 Reusable fixture procedure: [River geometry and ledger validation](skills/river-validation.md).
+
+## Frozen central-line reaches (2026-12-15)
+
+Measured on the one-reach boot at `noise 0.01`, `tilt 0.05`, 12000 steps (`experiments/erosion_visibility.js`):
+
+- A straight bed path has zero curvature, so `erosionDrive`, `erodeSection` and the whole shoal of sediment bookkeeping are identically zero. No amount of tilt or discharge restarts it. A world that must always move needs a geometric seed (a long-wave normal offset), because the bar instability that would start a real meander is not modelled.
+- The elastic taper is computed per same-sign run of the *whole* bend, and a minimum-path bed path already turns 90-118° inside its own S. Against a 100° reference every bend in the initial reach gets gain ≈ 0.01, so the migration drive is deleted exactly where it is needed. Widening the reference to 200° (a horseshoe, not a quadrant) lifts those bends to gain 0.2-0.6.
+- Drive and cost live in different units: `|κ|·v·dt` is dimensionless while `advanceCost` is material per unit of bank retreat, so the ratio needs an explicit erodibility coefficient. With one implicit unit of it, a bank retreat stayed below a hundredth of a cell per thousand steps — arithmetic that no amount of watching will reveal.
+- Erosion and deposition are not symmetric per cell: a unit of retreat cuts `map.depth` of reserve per covered cell while the bar can store only `BAR_HEIGHT` above the waterline. A one-cell footprint therefore widens the channel (measured 8.6 → 17.3 cells) while the centerline barely moves; a `depth/barHeight`-deep strip returns the cut volume through the inner bank and keeps the width. Diagnosis shortcut: compare `Σ(dnL+dnR)` with the eroded mass; when the width grows faster than the mass explains, the footprint is deeper than one cell's worth of reserve.
+- When a footprint cell's reserve is already spent, `carve` returns less material than `dn·unit`, so the mean width can grow faster than the eroded mass suggests. Ledger closure does not catch it: the deltas are all measured, only the geometry response is inflated.
+- Seeding must happen on the polyline before the final arc resample. Offsetting the finished samples along their normals compresses the spacing to 2.1 cells around a bend, because the normal field rotates faster than the offset changes.

@@ -10,6 +10,8 @@ const APP = {
 	depth: 0.05,
 	noise: 0.1,
 	tilt: 0.05,
+	// inlet row as a fraction of the map height: keeps the source off the top border
+	SOURCE_DROP: 0.2,
 	scene: { map: null, river: null },
 	// simulation clock: sim-seconds per fixed step, steps per second at speed 1, speed multiplier
 	speed: 1,
@@ -20,7 +22,7 @@ const APP = {
 	accumulator: 0,
 	dt: 0.25,
 	STEPS_PER_SECOND: 60,
-	maxStepsPerFrame: 16,
+	maxStepsPerFrame: 32,
 };
 
 function draw() {
@@ -38,7 +40,7 @@ function buildWorld() {
 	APP.map = MAP.create(APP.depth);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, APP.noise);
-	APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
+	APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
 	APP.scene.map = APP.map;
 	APP.scene.river = RIVER.create(APP.map, APP.path);
 	WATER.ledgerStart(APP.map);
@@ -109,8 +111,8 @@ function wire() {
 		id: 'speed',
 		label: 'Speed',
 		min: 0,
-		max: 4,
-		step: 0.25,
+		max: 32,
+		step: 0.5,
 		value: APP.speed,
 		format: value => `${value.toFixed(2)}x`,
 		onInput: value => {

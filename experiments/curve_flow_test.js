@@ -78,7 +78,11 @@ console.log('curve_flow_fixtures=pass');
 	MAP.generate(m, 7, 0.1);
 	m.tilt = 0.05;
 	const path = BED.generate(m, m.nx >> 1, 0, 6);
+	// the boot seed would bend a straight fixture; this block tests the curvature drive itself
+	const seed = RIVER.SEED_AMPLITUDE;
+	RIVER.SEED_AMPLITUDE = 0;
 	const r = RIVER.create(m, path);
+	RIVER.SEED_AMPLITUDE = seed;
 	const live = r.reaches[0];
 	const loaded = live.samples.reduce((sum, s) => sum + s.load, 0);
 	assert.equal(loaded, 0, 'fresh reach starts clear');

@@ -9,7 +9,14 @@ const RIVER = {
 	DEFAULT_WIDTH: 8,
 	SMOOTH_PASSES: 3,
 	BAND: 6,
-	STRIP_DEPTH: 1,
+	// footprint thickness along the bank normal. A unit of bank retreat cuts map.depth of reserve per
+	// cell while the bar stores only LAW.BAR_HEIGHT, so the strip must be depth/barHeight cells deep for
+	// the inner bank to return the cut volume and hold the wet width; the same thickness spreads the
+	// bank cut over that many cells, which is what keeps the retreat from outrunning the bar
+	STRIP_DEPTH: 6,
+	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
+	SEED_AMPLITUDE: 2,
+	SEED_WAVELENGTH: 96,
 	FP_CAP: 64,
 	MIGRATION_SMOOTH_PASSES: 2,
 	// reused so footprint rebuilds allocate nothing
@@ -24,6 +31,10 @@ const RIVER = {
 		CURVE.updateCurvature(samples);
 		LAW.updateReach(reach);
 		return { reaches: [reach] };
+	},
+
+	clamp(value, max) {
+		return value < 0 ? 0 : value > max ? max : value;
 	},
 
 	straightPath(map) {
@@ -49,9 +60,30 @@ const RIVER = {
 			RIVER.smoothArray(raw.y);
 		}
 		const fixed = RIVER.resample(raw.x, raw.y, raw.n);
-		const samples = new Array(fixed.n);
-		for (let i = 0; i < fixed.n; i++) samples[i] = RIVER.section(fixed.x[i], fixed.y[i]);
+		const seeded = RIVER.seedMeander(fixed);
+		const samples = new Array(seeded.n);
+		for (let i = 0; i < seeded.n; i++) samples[i] = RIVER.section(seeded.x[i], seeded.y[i]);
 		return samples;
+	},
+
+	// normal offset on the polyline, then resampled again so the arc spacing stays uniform: setup only
+	seedMeander(poly) {
+		const n = poly.n;
+		const x = new Float64Array(n);
+		const y = new Float64Array(n);
+		let arc = 0;
+		for (let i = 0; i < n; i++) {
+			if (i > 0) arc += Math.hypot(poly.x[i] - poly.x[i - 1], poly.y[i] - poly.y[i - 1]);
+			const a = i > 0 ? i - 1 : 0;
+			const b = i < n - 1 ? i + 1 : n - 1;
+			const len = Math.hypot(poly.x[b] - poly.x[a], poly.y[b] - poly.y[a]);
+			const tx = len > 1e-12 ? (poly.x[b] - poly.x[a]) / len : 0;
+			const ty = len > 1e-12 ? (poly.y[b] - poly.y[a]) / len : 1;
+			const offset = RIVER.SEED_AMPLITUDE * Math.sin(2 * Math.PI * arc / RIVER.SEED_WAVELENGTH);
+			x[i] = RIVER.clamp(poly.x[i] - ty * offset, RIVER.MAP_NX - 1);
+			y[i] = RIVER.clamp(poly.y[i] + tx * offset, RIVER.MAP_NY - 1);
+		}
+		return RIVER.resample(x, y, n);
 	},
 
 	resample(px, py, count) {
@@ -347,7 +379,7 @@ const RIVER = {
 		}
 	},
 
-	// unit-thickness strip along one bank: side +1/-1 picks +n/-n, out +1 outward, -1 into the channel
+	// strip along one bank: side +1/-1 picks +n/-n, out +1 outward, -1 into the channel
 	buildStrip(map, sample, side, out, fp) {
 		fp.n = 0;
 		if (!(sample.ds > 0) || !(sample.w > 0) || (!sample.tx && !sample.ty)) return fp;
