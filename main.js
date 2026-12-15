@@ -11,26 +11,26 @@ const APP = {
 	noise: 0.1,
 	tilt: 0.05,
 	scene: { map: null, river: null },
-	// simulation clock: sim speed in sim-seconds per frame, fixed max catch-up frames
+	// simulation clock: sim-seconds per fixed step, steps per second at speed 1, speed multiplier
 	speed: 1,
 	paused: false,
 	steps: 0,
 	frameId: 0,
 	lastTime: 0,
 	accumulator: 0,
-	// fixed simulation dt (seconds) per step, independent of render rate
 	dt: 0.25,
-	maxCatchUp: 4,
+	STEPS_PER_SECOND: 60,
+	maxStepsPerFrame: 16,
 };
 
 function draw() {
 	RENDER.draw(APP.scene);
 }
 
-// advance the simulation by one fixed dt and redraw
+// advance the simulation by one fixed step
 function advance() {
 	if (!APP.scene.river) return;
-	WATER.stepRiver(APP.map, APP.scene.river, APP.dt * APP.speed, WATER.DN_MAX);
+	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX);
 	APP.steps++;
 }
 
@@ -46,20 +46,21 @@ function buildWorld() {
 	APP.accumulator = 0;
 }
 
-// real-time loop: accumulate wall time, run at most maxCatchUp fixed steps, redraw last
+// real-time loop: wall time buys fixed steps at STEPS_PER_SECOND × speed, bounded per frame
 function loop(now) {
 	if (!APP.frameId) return;
 	if (!APP.lastTime) APP.lastTime = now;
 	const elapsed = Math.min(0.1, (now - APP.lastTime) / 1000);
 	APP.lastTime = now;
 	if (!APP.paused) {
-		APP.accumulator += elapsed;
+		APP.accumulator += elapsed * APP.STEPS_PER_SECOND * APP.speed;
 		let ran = 0;
-		while (APP.accumulator >= APP.dt && ran < APP.maxCatchUp) {
+		while (APP.accumulator >= 1 && ran < APP.maxStepsPerFrame) {
 			advance();
-			APP.accumulator -= APP.dt;
+			APP.accumulator -= 1;
 			ran++;
 		}
+		if (APP.accumulator > 1) APP.accumulator = 1;
 		if (ran > 0) draw();
 	}
 	APP.frameId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(loop) : 0;
@@ -108,7 +109,7 @@ function wire() {
 		id: 'speed',
 		label: 'Speed',
 		min: 0,
-		max: 8,
+		max: 4,
 		step: 0.25,
 		value: APP.speed,
 		format: value => `${value.toFixed(2)}x`,
