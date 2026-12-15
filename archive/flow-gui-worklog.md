@@ -21,3 +21,14 @@
 - decision: one renderer owns both layers but keeps separate palettes; river views consume reach samples' own `speed`, `load` and `kappa` and never recompute hydraulics. The shared layer does not invent a curve, so `scene.river` stays null until the curve owner supplies it.
 - pitfall: single-octave value noise leaves axis-aligned seams; gradient noise plus fBm removes the block lattice, and min/max normalization prevents the amplitude control from becoming a nearly invisible contrast change.
 - next: curve owner supplies `scene.river` samples; then feed real curvature and speed into `erodeSection` from the same reach metrics the river view reads.
+
+## curve and hydraulics to section erosion
+
+- plan: shared curve/hydraulic metrics into the first erosion section chain
+- changed: `curve.js` — owns signed three-point curvature for open reach samples, including short/degenerate safety.
+- changed: `law.js` — computes each sample's actual `Q/(w·d)` speed from local hydraulics.
+- changed: `water.js` — recomputes both owner metrics and passes each sample's curvature/speed/footprint into `erodeSection`; validator receives its sample context.
+- changed: `index.html`, `AGENTS.md`, `experiments/curve_flow_test.js` — script order, owner map and curved-reach integration fixture.
+- validation: `node --check` on changed scripts; all experiment fixtures (`curve_flow`, erosion ledger, hydraulics, noise, render, section step, DOM smoke) — pass.
+- decision: erosion consumes the sample metrics owned by curve/hydraulics, not renderer-derived or duplicated estimates; geometry still owns the footprint and waterline.
+- next: a reach/geometry owner must provide live sections and footprints, then the application can exercise the integrated chain each simulation step.

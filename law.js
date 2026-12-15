@@ -8,6 +8,16 @@ const LAW = {
 		return q / (width * depth);
 	},
 
+	// Hydraulics owns actual section velocity; geometry only supplies Q, wet width and depth.
+	updateReach(reach) {
+		const samples = reach.samples;
+		for (let i = 0; i < samples.length; i++) {
+			const sample = samples[i];
+			sample.speed = LAW.speed(sample.q, sample.w, sample.d);
+		}
+		return reach;
+	},
+
 	referenceWidth(q, depth, slope, roughness) {
 		if (q <= 0 || depth <= 0 || slope <= 0 || roughness <= 0) return 0;
 		return q * roughness / (Math.pow(depth, 5 / 3) * Math.sqrt(slope));

@@ -20,6 +20,8 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sources = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1]);
 assert.ok(sources.indexOf('water.js') > sources.indexOf('law.js'), 'water.js loads after law.js');
+assert.ok(sources.indexOf('curve.js') > sources.indexOf('law.js'), 'curve.js loads after law.js');
+assert.ok(sources.indexOf('water.js') > sources.indexOf('curve.js'), 'water.js loads after curve.js');
 const scope = vm.createContext({});
 for (const src of sources) {
 	vm.runInContext(fs.readFileSync(path.join(root, src), 'utf8'), scope, { filename: src });

@@ -6,10 +6,11 @@ const WATER = {
 	RETRIES: 8,
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, rejected: 0 },
+	reachResult: { material: 0, moved: 0, rejected: 0 },
 
 	// one section: drive M → footprint cost → displacement → halve-and-retry → carve commit
 	// curvature sign picks the bank upstream; lag and elastic resistance apply before the call
-	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate) {
+	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context) {
 		const out = WATER.result;
 		out.dn = 0;
 		out.factor = 0;
@@ -20,12 +21,12 @@ const WATER = {
 		let cost = 0;
 		for (let k = 0; k < fp.n; k++) cost += MAP.advanceCost(map, fp.cells[k], wl, fp.cov[k]);
 		let dn = LAW.displacement(dnMax, drive, cost);
-		let accepted = !validate || validate(dn);
+		let accepted = !validate || validate(dn, context);
 		let tries = 0;
 		while (!accepted && tries < WATER.RETRIES) {
 			dn *= 0.5;
 			tries++;
-			accepted = validate(dn);
+			accepted = validate(dn, context);
 		}
 		if (!accepted) {
 			out.rejected = 1;
@@ -41,6 +42,25 @@ const WATER = {
 		out.dn = dn;
 		out.factor = dn / dnMax;
 		out.material = material;
+		return out;
+	},
+
+	// The same measured curve/hydraulic values used for river views drive each section's carve.
+	erodeReach(map, reach, dnMax, step, validate) {
+		const out = WATER.reachResult;
+		out.material = 0;
+		out.moved = 0;
+		out.rejected = 0;
+		const samples = reach.samples;
+		CURVE.updateCurvature(samples);
+		LAW.updateReach(reach);
+		for (let i = 0; i < samples.length; i++) {
+			const sample = samples[i];
+			const result = WATER.erodeSection(map, sample.fp, sample.wl, sample.kappa, sample.speed, dnMax, step, validate, sample);
+			out.material += result.material;
+			if (result.dn > 0) out.moved++;
+			out.rejected += result.rejected;
+		}
 		return out;
 	},
 };
