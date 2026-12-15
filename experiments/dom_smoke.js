@@ -102,7 +102,7 @@ walk(document.body, element => {
 	if (element.tagName === 'INPUT') inputs.push(element);
 	if (element.tagName === 'BUTTON') buttons.push(element);
 });
-assert.equal(inputs.length, 5, 'panel has speed, Q, roughness, noise and tilt sliders');
+assert.equal(inputs.length, 8, 'panel has speed, Q, roughness, sediment, noise and tilt sliders');
 assert.equal(buttons.length, 8, 'panel has playback and view buttons');
 const findButton = label => buttons.find(button => button.textContent === label);
 const attr = (input, name) => String(input[name]);
@@ -111,6 +111,18 @@ const tiltInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(inpu
 const speedInput = inputs.find(input => attr(input, 'max') === '32');
 const dischargeInput = inputs.find(input => attr(input, 'max') === '0.08');
 const roughnessInput = inputs.find(input => attr(input, 'max') === '0.1');
+const erosionInput = inputs.find(input => attr(input, 'max') === '0.05');
+const sourceSedimentInput = inputs.find(input => attr(input, 'max') === '1' && attr(input, 'step') === '0.05');
+const capacityInput = inputs.find(input => attr(input, 'max') === '1' && attr(input, 'step') === '0.01');
+erosionInput.value = '0.02';
+erosionInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.ERODE_RATE', scope), 0.02, 'erosion slider updates the rate');
+sourceSedimentInput.value = '1';
+sourceSedimentInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.SOURCE_SEDIMENT', scope), 1, 'source sediment slider reaches full saturation');
+capacityInput.value = '0.25';
+capacityInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.SEDIMENT_CAPACITY', scope), 0.25, 'capacity slider updates the carrying limit');
 
 // noise amplitude regenerates terrain; tilt is a live read-time value
 noiseInput.value = '0.2';

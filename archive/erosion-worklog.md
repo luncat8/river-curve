@@ -43,4 +43,17 @@
 - decision: the drive is dimensionless while the cost is material per unit of retreat, so the law needs an explicit erodibility scale; the elastic reference belongs at a horseshoe (200°), not a quadrant
 - decision: a unit of retreat cuts `depth` of reserve but the bar stores only `barHeight`, so a one-cell strip let the cut outrun deposition and the reach widened (8.6→17.3) instead of migrating; a six-cell strip returns the volume and holds the width
 - pitfall: seeding after the final resample broke the 4-cell arc spacing (2.1 cells); seed the polyline and resample again (finding)
-- next: the suspended load saturates (26-41 units after 12k steps at noise ≥ 0.1) because a full bar has no fill headroom — a bar target that follows the local bank crest, or a bed-aggradation sink, is the next lever
+- next: central-line mode has no physical shore curves; the follow-up section below supersedes the old bank-offset interpretation and replaces curvature-only erosion with capacity/saturation exchange
+
+## central-line terrain locality and sediment capacity
+
+- plan: plan-flow-gui, plan-erosion
+- changed: river.js/render.js — one-cell centerline terrain band; remove width halo (no physical banks in this mode)
+- changed: law.js/water.js — source sediment fraction, carrying capacity, saturation-gated symmetric exchange, curvature migration, explicit external-input ledger
+- changed: main.js — live erosion-rate, source-sediment and sediment-capacity sliders
+- changed: experiments/sediment_capacity_test.js — clear/neutral/full straight-flow and two-side footprint fixtures
+- validation: `node --check` on changed scripts and all experiments pass; `erosion_visibility.js 12000` closes mass to <1e-14 relative drift; 0.35–0.54 ms/step
+- decision: `sample.w` is hydraulic state, never rendered as physical shores or used to place centerline terrain edits
+- decision: source fraction 0/0.5/1 sets clear/neutral/full-capacity feed; straight exchange is symmetric, curvature selects the migration asymmetry; excess sediment is deposited before it can be carried farther
+- pitfall: prior work treated width as physical bank spacing and used a six-cell edit strip; that diagnosis is superseded by the mode contract
+- next: browser-check the narrow visible edit and tune neutral-source long-run migration/width state; only add repose relaxation if its measured frame cost is acceptable

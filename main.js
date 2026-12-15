@@ -146,6 +146,43 @@ function wire() {
 			draw();
 		},
 	});
+	UI.section('Sediment');
+	UI.slider({
+		id: 'erosion-rate',
+		label: 'Erosion rate',
+		min: 0,
+		max: 0.05,
+		step: 0.001,
+		value: LAW.ERODE_RATE,
+		format: value => value.toFixed(3),
+		onInput: value => {
+			LAW.ERODE_RATE = value;
+		},
+	});
+	UI.slider({
+		id: 'source-sediment',
+		label: 'Source sediment',
+		min: 0,
+		max: 1,
+		step: 0.05,
+		value: LAW.SOURCE_SEDIMENT,
+		format: value => `${Math.round(value * 100)}%`,
+		onInput: value => {
+			LAW.SOURCE_SEDIMENT = value;
+		},
+	});
+	UI.slider({
+		id: 'sediment-capacity',
+		label: 'Sediment capacity',
+		min: 0.01,
+		max: 1,
+		step: 0.01,
+		value: LAW.SEDIMENT_CAPACITY,
+		format: value => value.toFixed(2),
+		onInput: value => {
+			LAW.SEDIMENT_CAPACITY = value;
+		},
+	});
 	UI.section('Terrain');
 	UI.slider({
 		id: 'noise',

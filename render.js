@@ -185,17 +185,6 @@ const RENDER = {
 		for (const reach of reaches) {
 			const samples = reach.samples || [];
 			if (samples.length < 2) continue;
-			let width = 0;
-			for (const sample of samples) width += sample.w || 0;
-			width /= samples.length;
-			ctx.strokeStyle = 'rgba(112, 205, 255, 0.16)';
-			ctx.lineWidth = Math.max(1, Math.min(18, width * fit.scale));
-			ctx.beginPath();
-			ctx.moveTo(fit.x + samples[0].x * fit.scale, fit.y + samples[0].y * fit.scale);
-			for (let j = 1; j < samples.length; j++) {
-				ctx.lineTo(fit.x + samples[j].x * fit.scale, fit.y + samples[j].y * fit.scale);
-			}
-			ctx.stroke();
 			for (let j = 1; j < samples.length; j++) {
 				const a = samples[j - 1];
 				const b = samples[j];

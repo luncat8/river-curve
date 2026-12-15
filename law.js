@@ -5,7 +5,7 @@ const LAW = {
 	// bar height above the local waterline in stored-height units; zero would leave no fill headroom
 	BAR_HEIGHT: 0.01,
 	// deposition potential: k_d * step / v, capped by the locally available load
-	DEPOSIT_RATE: 1e-4,
+	DEPOSIT_RATE: 2.5e-4,
 	// speed floor keeps the 1/v potential finite at rest
 	MIN_SPEED: 0.05,
 	// |kappa| * w below this reads as a straight reach: deposit symmetrically on both banks
@@ -40,10 +40,28 @@ const LAW = {
 		return Math.max(0, width + newReference - oldReference);
 	},
 
-	// bank erodibility: material budget per unit curvature·speed·step. At 1 the reserve cost of a bank
-	// cell holds the retreat under a hundredth of a cell per 1000 steps; 8 makes a seeded bend migrate a
-	// cell every few hundred steps while the inner bank still keeps up (rate parity keeps width steady)
-	ERODE_RATE: 8,
+	// material budget per unit speed·step for clean-water exchange; live UI may override this
+	ERODE_RATE: 0.01,
+	// local transport capacity as sediment mass per arc-length cell
+	SEDIMENT_CAPACITY: 0.1,
+	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source
+	SOURCE_SEDIMENT: 0.5,
+
+	saturation(load, ds) {
+		const capacity = LAW.SEDIMENT_CAPACITY * ds;
+		if (!(capacity > 0) || !(load > 0)) return 0;
+		const value = load / capacity;
+		return value > 1 ? 1 : value;
+	},
+
+	balanceFactor(saturation) {
+		return saturation < 0.5 ? 1 - 2 * saturation : 0;
+	},
+
+	depositionFactor(saturation) {
+		return saturation > 0.5 ? 2 * saturation - 1 : 0;
+	},
+
 	// non-negative material budget for one section step; NaN or adverse inputs fall to zero like the other laws
 	erosionDrive(kappa, speed, step) {
 		const m = Math.abs(kappa) * speed * step * LAW.ERODE_RATE;

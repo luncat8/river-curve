@@ -13,7 +13,7 @@ const WATER = {
 	reachResult: { material: 0, eroded: 0, deposited: 0, moved: 0, rejected: 0 },
 	depositResult: { spent: 0, cells: 0 },
 	// mass ledger: terrain0 + load0 is the closure baseline; recycled mass returns to a source, pending waits
-	ledger: { terrain0: 0, load0: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
+	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
 
 	MAX_CFL: 0.9,
 
@@ -22,6 +22,7 @@ const WATER = {
 		const L = WATER.ledger;
 		L.terrain0 = MAP.total(map);
 		L.load0 = 0;
+		L.input = 0;
 		L.eroded = 0;
 		L.deposited = 0;
 		L.exported = 0;
@@ -40,13 +41,14 @@ const WATER = {
 			for (let i = 0; i < samples.length; i++) suspended += samples[i].load;
 		}
 		const mass = terrain + suspended + L.pending + L.exported;
-		const residual = mass - L.terrain0 - L.load0;
+		const residual = mass - L.terrain0 - L.load0 - L.input;
 		return {
 			terrain,
 			suspended,
 			residual,
 			drift: L.terrain0 + L.load0 > 1e-12 ? residual / (L.terrain0 + L.load0) : 0,
 			terrainDelta: L.terrain0 - terrain,
+			input: L.input,
 			eroded: L.eroded,
 			deposited: L.deposited,
 			exported: L.exported,
@@ -86,13 +88,13 @@ const WATER = {
 
 	// one section: drive M → footprint cost → displacement → halve-and-retry → carve commit
 	// curvature sign picks the bank upstream; lag and elastic resistance apply before the call
-	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context) {
+	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride) {
 		const out = WATER.result;
 		out.dn = 0;
 		out.factor = 0;
 		out.material = 0;
 		out.rejected = 0;
-		const drive = LAW.erosionDrive(kappa, speed, step);
+		const drive = driveOverride === undefined ? LAW.erosionDrive(kappa, speed, step) : driveOverride;
 		if (!(drive > 0) || !(dnMax > 0) || !(fp.n > 0)) return out;
 		let cost = 0;
 		for (let k = 0; k < fp.n; k++) cost += MAP.advanceCost(map, fp.cells[k], wl, fp.cov[k]);
@@ -138,18 +140,40 @@ const WATER = {
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
 			const kappa = sample.kappaLag * gains[i];
-			if (!(Math.abs(kappa) > 0)) continue;
-			const fp = (kappa < 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
-			const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample);
-			out.material += result.material;
-			if (result.dn > 0) {
+			const saturation = LAW.saturation(sample.load, sample.ds);
+			const clean = LAW.balanceFactor(saturation);
+			const bend = i > 0 && i < samples.length - 1 ? Math.abs(kappa) : 0;
+			const bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation);
+			const straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
+			let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
+			let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
+			const capacity = LAW.SEDIMENT_CAPACITY * sample.ds;
+			const remaining = capacity - sample.load;
+			const offered = driveL + driveR;
+			if (!(remaining > 0)) {
+				driveL = 0;
+				driveR = 0;
+			} else if (offered > remaining) {
+				const scale = remaining / offered;
+				driveL *= scale;
+				driveR *= scale;
+			}
+			let moved = false;
+			for (let side = 0; side < 2; side++) {
+				const drive = side === 0 ? driveL : driveR;
+				if (!(drive > 0)) continue;
+				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
+				const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample, drive);
+				out.material += result.material;
+				out.rejected += result.rejected;
+				if (!(result.dn > 0)) continue;
 				sample.load += result.material;
-				if (kappa < 0) sample.dnL += result.dn;
+				if (side === 0) sample.dnL += result.dn;
 				else sample.dnR += result.dn;
 				out.eroded += result.material;
-				out.moved++;
+				moved = true;
 			}
-			out.rejected += result.rejected;
+			if (moved) out.moved++;
 		}
 		return out;
 	},
@@ -216,7 +240,12 @@ const WATER = {
 			const sample = samples[i];
 			const pick = WATER.innerFootprints(sample, WATER.branch);
 			const split = pick[1] ? 2 : 1;
-			const total = LAW.depositionBudget(sample.load, sample.speed, step, depositRate, LAW.MIN_SPEED);
+			const saturation = LAW.saturation(sample.load, sample.ds);
+			const bend = Math.min(1, Math.abs(sample.kappa) * sample.w * 2);
+			const factor = Math.max(LAW.depositionFactor(saturation), bend);
+			const potential = LAW.depositionBudget(sample.load, sample.speed, step, depositRate * factor, LAW.MIN_SPEED);
+			const excess = sample.load - LAW.SEDIMENT_CAPACITY * sample.ds;
+			const total = excess > potential ? excess : potential;
 			if (!(total > 0)) continue;
 			for (let b = 0; b < 2; b++) {
 				const fp = pick[b];
@@ -334,6 +363,15 @@ const WATER = {
 		LAW.updateReach(reach);
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
+		const source = samples[0];
+		const sourceCapacity = LAW.SEDIMENT_CAPACITY * source.ds;
+		const sourceWant = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * source.speed * dt;
+		const sourceRoom = sourceCapacity - source.load;
+		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
+		if (input > 0) {
+			source.load += input;
+			WATER.ledger.input += input;
+		}
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
 		WATER.migrateReach(reach, opts.migrate);

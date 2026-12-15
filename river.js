@@ -9,11 +9,8 @@ const RIVER = {
 	DEFAULT_WIDTH: 8,
 	SMOOTH_PASSES: 3,
 	BAND: 6,
-	// footprint thickness along the bank normal. A unit of bank retreat cuts map.depth of reserve per
-	// cell while the bar stores only LAW.BAR_HEIGHT, so the strip must be depth/barHeight cells deep for
-	// the inner bank to return the cut volume and hold the wet width; the same thickness spreads the
-	// bank cut over that many cells, which is what keeps the retreat from outrunning the bar
-	STRIP_DEPTH: 6,
+	// each side covers half a cell; together the virtual bank edit band is one cell wide at the centerline
+	STRIP_DEPTH: 0.5,
 	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
 	SEED_AMPLITUDE: 2,
 	SEED_WAVELENGTH: 96,
@@ -383,7 +380,7 @@ const RIVER = {
 	buildStrip(map, sample, side, out, fp) {
 		fp.n = 0;
 		if (!(sample.ds > 0) || !(sample.w > 0) || (!sample.tx && !sample.ty)) return fp;
-		const half = sample.w * 0.5 * side;
+		const half = 0;
 		const bx = sample.x + sample.nx * half;
 		const by = sample.y + sample.ny * half;
 		const tx = sample.tx;

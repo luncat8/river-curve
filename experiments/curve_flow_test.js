@@ -25,11 +25,11 @@ CURVE.updateCurvature(degenerate);
 assert.equal(degenerate[1].kappa, 0, 'coincident points do not create invalid curvature');
 
 const samples = [
-	{ x: 10, y: 10, q: 0, w: 2, d: 0.5 },
-	{ x: 11, y: 10, q: 2, w: 2, d: 0.5 },
-	{ x: 12, y: 11, q: 3, w: 3, d: 0.5 },
-	{ x: 13, y: 13, q: 4, w: 2, d: 0.5 },
-	{ x: 14, y: 16, q: 5, w: 2, d: 0.5 },
+	{ x: 10, y: 10, q: 0, w: 2, d: 0.5, ds: 1, load: 0.05 },
+	{ x: 11, y: 10, q: 2, w: 2, d: 0.5, ds: 1, load: 0.05 },
+	{ x: 12, y: 11, q: 3, w: 3, d: 0.5, ds: 1, load: 0.05 },
+	{ x: 13, y: 13, q: 4, w: 2, d: 0.5, ds: 1, load: 0.05 },
+	{ x: 14, y: 16, q: 5, w: 2, d: 0.5, ds: 1, load: 0.05 },
 ];
 const reach = { samples };
 CURVE.updateCurvature(samples);
@@ -87,13 +87,15 @@ console.log('curve_flow_fixtures=pass');
 	const loaded = live.samples.reduce((sum, s) => sum + s.load, 0);
 	assert.equal(loaded, 0, 'fresh reach starts clear');
 	const terrain0 = MAP.total(m);
+	for (const sample of live.samples) sample.load = 0.5 * LAW.SEDIMENT_CAPACITY * sample.ds;
+	const loadBefore = live.samples.reduce((sum, sample) => sum + sample.load, 0);
 	const res = WATER.erodeReach(m, live, 0.05, 4, undefined);
 	assert.ok(res.eroded > 0, 'curved live sections erode');
 	assert.ok(res.moved > 0, 'some sections moved');
 	close(terrain0 - MAP.total(m), res.eroded, 'terrain drop equals booked erosion');
 	const loadedAfter = live.samples.reduce((sum, s) => sum + s.load, 0);
-	close(loadedAfter, res.eroded, 'carved material enters suspended load');
+	close(loadedAfter - loadBefore, res.eroded, 'carved material enters suspended load');
 	// only curved sections carry load; straight seeds stay clear
-	assert.ok(live.samples.every(s => s.load === 0 || s.kappa !== 0), 'load appears only on curved sections');
+	assert.ok(live.samples.every(s => s.load <= 0.5 * LAW.SEDIMENT_CAPACITY * s.ds + 1e-9 || s.kappaLag !== 0), 'added erosion load appears only on curved sections');
 }
 console.log('curve_flow_sediment_fixtures=pass');

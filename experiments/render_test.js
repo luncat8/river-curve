@@ -127,7 +127,7 @@ for (const view of ['speed', 'sediments', 'curvature']) {
 	resetCalls();
 	assert.ok(RENDER.setRiverView(view));
 	RENDER.draw(riverScene);
-	const segmentStrokes = calls.strokes.slice(1);
+	const segmentStrokes = calls.strokes;
 	assert.equal(segmentStrokes.length, 2, `${view} draws one stroke per segment`);
 	assert.notEqual(segmentStrokes[0].style, segmentStrokes[1].style, `${view} colors segments by metric`);
 }

@@ -130,12 +130,12 @@ for (let i = 0; i < samples.length; i++) {
 	assert.ok(samples[i].ds > 2.5 && samples[i].ds < 7, `arc spacing near the 4-cell target at ${i}`);
 }
 
-// footprints are strips at the bank: each bank's four footprints cover depth × spacing
-// samples whose banks run past the map edge legitimately clip their strip, so only interior ones are checked
+// center-line mode edits a one-cell terrain band, split into half-cell strips on either side of the curve
+// samples near a map edge legitimately clip their strip, so only interior ones are checked
 let checked = 0;
 for (let i = 2; i < samples.length - 2; i += 5) {
 	const sample = samples[i];
-	const out = sample.w * 0.5 + RIVER.STRIP_DEPTH + 0.5;
+	const out = RIVER.STRIP_DEPTH + 0.5;
 	if (sample.x < out || sample.x > nx - 1 - out || sample.y < out || sample.y > ny - 1 - out) continue;
 	const check = (fp, label) => {
 		let area = 0;

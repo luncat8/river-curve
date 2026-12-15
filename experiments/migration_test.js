@@ -195,6 +195,8 @@ function migrate(reach, steps) {
 	}
 	return reach;
 }
+const baselineErodeRate = LAW.ERODE_RATE;
+LAW.ERODE_RATE = 8;
 const strong = seedSine(10);
 const strongStart = profile(strong);
 migrate(strong, 120);
@@ -216,6 +218,7 @@ for (let i = 0; i < weakStart.length; i++) weakMove = Math.max(weakMove, Math.ab
 let strongMove = 0;
 for (let i = 0; i < strongStart.length; i++) strongMove = Math.max(strongMove, Math.abs(strongEnd[i] - strongStart[i]));
 assert.ok(strongMove > weakMove, `strong seed moves more than weak (${strongMove.toFixed(3)} vs ${weakMove.toFixed(3)})`);
+LAW.ERODE_RATE = baselineErodeRate;
 
 // a zero-width section is safe and retains its curve and history through migration
 const zmap = MAP.create(0.05);
