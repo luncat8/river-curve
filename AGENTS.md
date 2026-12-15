@@ -131,7 +131,7 @@ Scope = blast radius of the change. Never "run everything to be safe".
 - separate planning from implementation: commit plans and drafts to github separate from implementation and worklogs. no PR, push to gh.
 
 after commit:
-- if user can visually inspect: ask is change looks as expected
+- if user can visually inspect: ask using tool-call chat: is change looks as expected
 - suggest continue work or stop
 
 if user select or ask to stop: end the job with a next step suggestion (prompt to next agent).
