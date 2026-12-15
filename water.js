@@ -1,5 +1,5 @@
 // owns: step pipeline and the validated cross-section shore step
-// edit for: step order, solver modes, shore rates
+// edit for: step order, sediment transport, shore rates
 
 const WATER = {
 	// 8 halvings floor a candidate at dnMax/256; below that the step is not worth committing
@@ -7,6 +7,37 @@ const WATER = {
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, rejected: 0 },
 	reachResult: { material: 0, moved: 0, rejected: 0 },
+
+	MAX_CFL: 0.9,
+
+	// Clear inflow, open sink. Return exported mass for the caller's ledger.
+	advectReach(reach, dt) {
+		const samples = reach.samples;
+		if (dt <= 0 || samples.length < 2) return 0;
+		CURVE.measureSpacing(samples);
+		LAW.updateReach(reach);
+		let maxRate = 0;
+		for (let i = 0; i < samples.length; i++) {
+			const a = samples[i];
+			if (a.ds > 0) maxRate = Math.max(maxRate, a.speed / a.ds);
+		}
+		if (!maxRate) return 0;
+		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
+		const step = dt / steps;
+		let exported = 0;
+		for (let k = 0; k < steps; k++) {
+			// Reverse order prevents arrivals from departing again in this substep.
+			for (let i = samples.length - 1; i >= 0; i--) {
+				const a = samples[i];
+				if (!a.load || !a.ds) continue;
+				const mass = a.load * (a.speed * step / a.ds);
+				a.load -= mass;
+				if (i + 1 < samples.length) samples[i + 1].load += mass;
+				else exported += mass;
+			}
+		}
+		return exported;
+	},
 
 	// one section: drive M → footprint cost → displacement → halve-and-retry → carve commit
 	// curvature sign picks the bank upstream; lag and elastic resistance apply before the call

@@ -20,6 +20,8 @@ const RIVER = {
 				w: RIVER.WIDTH,
 				d: RIVER.DEPTH,
 				q: RIVER.DISCHARGE,
+				s: 0,
+				ds: 0,
 				load: 0,
 				speed: 0,
 				kappa: 0,
@@ -27,6 +29,7 @@ const RIVER = {
 		}
 		const reach = { samples };
 		const river = { reaches: [reach] };
+		CURVE.measureSpacing(samples);
 		CURVE.updateCurvature(samples);
 		LAW.updateReach(reach);
 		return river;

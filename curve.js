@@ -2,6 +2,18 @@
 // edit for: sampling, geometry measurements, curve resampling
 
 const CURVE = {
+	// The open outlet uses the last interval; isolated samples have no transport length.
+	measureSpacing(samples) {
+		let s = 0;
+		for (let i = 0; i < samples.length; i++) {
+			const a = samples[i];
+			const b = samples[i + 1];
+			a.s = s;
+			a.ds = b ? Math.hypot(b.x - a.x, b.y - a.y) : i ? samples[i - 1].ds : 0;
+			s += a.ds;
+		}
+	},
+
 	// Three-point circumcircle curvature is signed and scales in inverse cell units.
 	updateCurvature(samples) {
 		const n = samples.length;
