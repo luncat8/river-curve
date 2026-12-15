@@ -1,0 +1,168 @@
+// owns: initial-bed generator and live reach seeding fixtures
+// edit for: path rules, monotone envelope, footprint/waterline cases
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const MAP = require('../map.js');
+const LAW = require('../law.js');
+const CURVE = require('../curve.js');
+// classic scripts resolve MAP/LAW/CURVE at call time; CommonJS has no shared lexical scope
+global.MAP = MAP;
+global.LAW = LAW;
+global.CURVE = CURVE;
+const BED = require('../bed.js');
+const RIVER = require('../river.js');
+
+const close = (actual, expected, label, tol = 1e-6) =>
+	assert.ok(Math.abs(actual - expected) < tol, `${label}: ${actual} != ${expected}`);
+
+// index.html load order runs in one browser-like scope
+const root = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const sources = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1]);
+assert.ok(sources.indexOf('bed.js') > sources.indexOf('map.js'), 'bed.js loads after map.js');
+assert.ok(sources.indexOf('river.js') > sources.indexOf('bed.js'), 'river.js loads after bed.js');
+const scope = vm.createContext({});
+for (const src of sources) vm.runInContext(fs.readFileSync(path.join(root, src), 'utf8'), scope, { filename: src });
+assert.equal(vm.runInContext('typeof BED.generate', scope), 'function');
+assert.equal(vm.runInContext('typeof RIVER.create', scope), 'function');
+
+// fixed seed/noise/tilt reproduces the path; another seed changes it
+const seeded = () => {
+	const map = MAP.create(0.05);
+	MAP.generate(map, 7, 0.1);
+	map.tilt = 0.05;
+	return map;
+};
+const a = seeded();
+const pathA = BED.generate(a, 64, 0, 6);
+const field = Float32Array.from(a.heights);
+const b = seeded();
+const pathB = BED.generate(b, 64, 0, 6);
+assert.deepEqual(Array.from(pathA), Array.from(pathB), 'fixed seed reproduces path');
+assert.deepEqual(Array.from(a.heights), Array.from(b.heights), 'fixed seed reproduces dug heights');
+const c = MAP.create(0.05);
+MAP.generate(c, 8, 0.1);
+c.tilt = 0.05;
+const pathC = BED.generate(c, 64, 0, 6);
+assert.notDeepEqual(Array.from(pathA), Array.from(pathC), 'another seed changes path');
+
+// path is 8-connected, unique, ends on the bottom row
+const nx = a.nx;
+const ny = a.ny;
+const seen = new Set();
+for (let k = 0; k < pathA.length; k++) {
+	assert.ok(!seen.has(pathA[k]), 'path does not revisit a cell');
+	seen.add(pathA[k]);
+	if (k === 0) continue;
+	const dx = Math.abs((pathA[k] % nx) - (pathA[k - 1] % nx));
+	const dy = Math.abs(((pathA[k] / nx) | 0) - ((pathA[k - 1] / nx) | 0));
+	assert.ok(dx <= 1 && dy <= 1 && dx + dy > 0, `8-connected step at ${k}`);
+}
+assert.equal(((pathA[pathA.length - 1] / nx) | 0), ny - 1, 'path ends on the bottom sink row');
+assert.equal(pathA[0] % nx, 64, 'path starts at the source column');
+
+// dug ground descends strictly along path cells, at least grade per step, within float precision
+const grade = BED.grade(a);
+for (let k = 1; k < pathA.length; k++) {
+	const step = Math.max(Math.abs((pathA[k] % nx) - (pathA[k - 1] % nx)), Math.abs(((pathA[k] / nx) | 0) - ((pathA[k - 1] / nx) | 0)));
+	const g0 = MAP.ground(a, pathA[k - 1]);
+	const g1 = MAP.ground(a, pathA[k]);
+	assert.ok(g1 < g0, `ground descends at ${k}`);
+	assert.ok(g0 - g1 >= grade * step - 1e-5, `grade floor at ${k}`);
+}
+// the dig books nothing and keeps the reserve: only visible height dropped
+close(a.reserve[pathA[10]], 0.05, 'band dig keeps the reserve');
+assert.ok(a.heights[pathA[10]] < 0.05, 'band dig carved the visible surface');
+
+// flat world digs a straight column at the grade floor to the bottom sink
+const flat = MAP.create(0.05);
+MAP.generate(flat, 7, 0);
+flat.tilt = 0;
+const flatPath = BED.generate(flat, 64, 0, 6);
+assert.equal(flatPath.length, ny, 'flat path is one cell per row');
+for (let k = 0; k < flatPath.length; k++) {
+	assert.equal(flatPath[k] % nx, 64, 'flat path holds the source column');
+	assert.equal((flatPath[k] / nx) | 0, k, 'flat path steps one row at a time');
+	if (k > 0) close(MAP.ground(flat, flatPath[k - 1]) - MAP.ground(flat, flatPath[k]), BED.MIN_GRADE, 'flat grade floor', 1e-5);
+}
+
+// synthetic pit: jumps to the nearest strictly lower cell, line skips visited cells
+const pocket = MAP.create(0.05);
+MAP.generate(pocket, 7, 0);
+pocket.tilt = 0;
+pocket.heights.fill(0.03);
+const row0 = 5 * nx;
+pocket.heights[row0 + 64] = 0.01;
+pocket.heights[row0 + 60] = 0.0005;
+pocket.heights[(5 + 20) * nx + 90] = 0.0002;
+pocket.heights[(ny - 1) * nx + 64] = 0;
+// 64 at row 5 has only higher neighbours -> pit; nearest lower cell is (60,5) at 0.0005 (d=16)
+const pitPath = BED.generate(pocket, 64, 5, 6);
+const jump = pitPath.indexOf(60 + row0);
+assert.ok(jump > 0, 'pit jump lands on the nearest lower cell');
+assert.equal(((pitPath[0] / nx) | 0), 5, 'starts at the requested row');
+assert.equal(pitPath[0], 64 + row0, 'starts at the requested source cell');
+// the last cell falls back to the bottom sink of its column when no lower cell lies in the line
+assert.equal(((pitPath[pitPath.length - 1] / nx) | 0), ny - 1, 'synthetic path still reaches the bottom sink');
+
+// waterlines strictly descend along the sampled centreline and widths seed from w_ref
+const map = seeded();
+const path2 = BED.generate(map, 64, 0, 6);
+const river = RIVER.create(map, path2);
+const reach = river.reaches[0];
+const samples = reach.samples;
+assert.ok(samples.length > 8, 'reach has samples');
+assert.ok(samples[0].y < 1 && samples[samples.length - 1].y > ny - 2, 'endpoints pinned to source and outlet');
+for (let i = 1; i < samples.length; i++) assert.ok(samples[i].wl < samples[i - 1].wl, `waterline descends at ${i}`);
+for (const sample of samples) {
+	assert.ok(sample.slope > 0, 'every seeded slope is positive');
+	assert.ok(Number.isFinite(sample.kappa), 'curvature finite');
+	assert.ok(Number.isFinite(sample.speed), 'speed finite');
+	const ref = LAW.referenceWidth(sample.q, sample.d, sample.slope, reach.roughness);
+	close(sample.wRef, ref, 'w_ref from local slope');
+	close(sample.w, sample.wRef + sample.wExcess, 'width splits into reference plus excess');
+	assert.ok(sample.w > 0, 'boot width positive');
+}
+for (let i = 0; i < samples.length; i++) {
+	assert.ok(samples[i].ds > 2.5 && samples[i].ds < 7, `arc spacing near the 4-cell target at ${i}`);
+}
+
+// footprints are unit-depth strips at the bank: each bank's four footprints cover the strip area
+// samples whose banks run past the map edge legitimately clip their strip, so only interior ones are checked
+let checked = 0;
+for (let i = 2; i < samples.length - 2; i += 5) {
+	const sample = samples[i];
+	const out = sample.w * 0.5 + 1.5;
+	if (sample.x < out || sample.x > nx - 1 - out || sample.y < out || sample.y > ny - 1 - out) continue;
+	const check = (fp, label) => {
+		let area = 0;
+		for (let k = 0; k < fp.n; k++) {
+			assert.ok(fp.cov[k] > 0 && fp.cov[k] <= 1 + 1e-6, `${label} coverage in (0,1]`);
+			area += fp.cov[k];
+		}
+		close(area, sample.ds, `${label} strip area equals spacing`, 1e-3);
+	};
+	check(sample.fpOutL, 'outer left');
+	check(sample.fpOutR, 'outer right');
+	check(sample.fpInL, 'inner left');
+	check(sample.fpInR, 'inner right');
+	checked++;
+}
+assert.ok(checked > 3, 'interior footprint strips were checked');
+
+// tilt change updates the live waterline/slope/reference; eroded excess survives
+const before = samples[10];
+before.wExcess = 2.5;
+map.tilt = 0.1;
+RIVER.refresh(map, reach);
+close(samples[10].wExcess, 2.5, 'eroded excess kept through tilt change');
+close(samples[10].w, samples[10].wRef + 2.5, 'wet width follows reference plus excess');
+MAP.generate(map, 7, 0.1);
+map.tilt = 0.05;
+const again = RIVER.create(map, BED.generate(map, 64, 0, 6));
+assert.ok(again.reaches[0].samples.length === samples.length, 'fixed-seed reset reproduces sampling');
+
+console.log('initial_bed_fixtures=pass');

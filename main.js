@@ -5,6 +5,7 @@ const $ = id => document.getElementById(id);
 
 const APP = {
 	map: null,
+	path: null,
 	seed: 7,
 	depth: 0.05,
 	scene: { map: null, river: null },
@@ -25,6 +26,8 @@ function wire() {
 		value: 0.1,
 		onInput: value => {
 			MAP.generate(APP.map, APP.seed, value);
+			APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
+			APP.scene.river = RIVER.create(APP.map, APP.path);
 			draw();
 		},
 	});
@@ -37,6 +40,7 @@ function wire() {
 		value: 0.05,
 		onInput: value => {
 			APP.map.tilt = value;
+			for (const reach of APP.scene.river.reaches) RIVER.refresh(APP.map, reach);
 			draw();
 		},
 	});
@@ -80,8 +84,9 @@ function boot() {
 	APP.map = MAP.create(APP.depth);
 	APP.map.tilt = 0.05;
 	MAP.generate(APP.map, APP.seed, 0.1);
+	APP.path = BED.generate(APP.map, APP.map.nx >> 1, 0, RIVER.BAND);
 	APP.scene.map = APP.map;
-	APP.scene.river = RIVER.create(APP.map);
+	APP.scene.river = RIVER.create(APP.map, APP.path);
 	RENDER.init(canvas);
 	UI.mount();
 	RENDER.resize();

@@ -109,6 +109,39 @@ const MAP = {
 		return map.heights[i] + map.tilt * (1 - ((i / map.nx) | 0) / (map.ny - 1));
 	},
 
+	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid
+	sampleGround(map, x, y) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const cx = x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
+		const cy = y < 0 ? 0 : y > ny - 1 ? ny - 1 : y;
+		const x0 = Math.floor(cx);
+		const y0 = Math.floor(cy);
+		const x1 = x0 < nx - 1 ? x0 + 1 : x0;
+		const y1 = y0 < ny - 1 ? y0 + 1 : y0;
+		const fx = cx - x0;
+		const fy = cy - y0;
+		const a = MAP.ground(map, x0 + y0 * nx);
+		const b = MAP.ground(map, x1 + y0 * nx);
+		const c = MAP.ground(map, x0 + y1 * nx);
+		const d = MAP.ground(map, x1 + y1 * nx);
+		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+	},
+
+	F32: new Float32Array(1),
+	I32: new Int32Array(1),
+
+	// smallest float32 at or above a value; a stored fill must reach the rounded waterline or it stays dry
+	justAbove(value) {
+		const f = Math.fround(value);
+		if (f >= value) return f;
+		MAP.F32[0] = f;
+		if (f > 0) MAP.I32[0] += 1;
+		else if (f < 0) MAP.I32[0] -= 1;
+		else return 1.401298464324817e-45;
+		return MAP.F32[0];
+	},
+
 	// material per unit of shore advance over the covered part, stored-height units
 	advanceCost(map, i, wl, coverage) {
 		if (!(coverage > 0) || coverage > 1) return 0;

@@ -74,7 +74,7 @@ const document = {
 const window = { devicePixelRatio: 1, addEventListener() {} };
 
 const root = path.join(__dirname, '..');
-const sources = ['map.js', 'law.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'main.js'];
+const sources = ['map.js', 'law.js', 'bed.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'main.js'];
 const scope = vm.createContext({ document, window, Math, Float32Array, Int32Array, Uint8ClampedArray, console });
 for (const source of sources) {
 	vm.runInContext(fs.readFileSync(path.join(root, source), 'utf8'), scope, { filename: source });

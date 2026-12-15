@@ -14,6 +14,33 @@ const CURVE = {
 		}
 	},
 
+	// Unit tangents and left normals from central differences; a 1-2 sample curve has no bend but still a heading.
+	updateNormals(samples) {
+		const n = samples.length;
+		for (let i = 0; i < n; i++) {
+			const a = samples[i > 0 ? i - 1 : 0];
+			const b = samples[i < n - 1 ? i + 1 : n - 1];
+			let tx = b.x - a.x;
+			let ty = b.y - a.y;
+			const len = Math.hypot(tx, ty);
+			if (len > 1e-12) {
+				tx /= len;
+				ty /= len;
+			} else if (i > 0) {
+				tx = samples[i - 1].tx;
+				ty = samples[i - 1].ty;
+			} else {
+				tx = 0;
+				ty = 1;
+			}
+			samples[i].tx = tx;
+			samples[i].ty = ty;
+			samples[i].nx = -ty;
+			samples[i].ny = tx;
+		}
+		return samples;
+	},
+
 	// Three-point circumcircle curvature is signed and scales in inverse cell units.
 	updateCurvature(samples) {
 		const n = samples.length;

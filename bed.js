@@ -1,0 +1,161 @@
+// owns: connection-map minimum path from source to sink and the monotone initial channel dig
+// edit for: path search rules, grade floor, channel band width
+
+const BED = {
+	MIN_GRADE: 1e-4,
+	// 8-neighbour scan order: below first, then diagonals, sides, above
+	NEIGHBORS: Int32Array.of(0, 1, -1, 1, 1, 1, -1, 0, 1, 0, -1, -1, 0, -1, 1, -1),
+	bed: null,
+	bedAt: null,
+	dist: null,
+	target: { x: 0, y: 0 },
+
+	// global tilt drop per cell, floored so a flat world still drains
+	grade(map) {
+		const g = map.tilt / (map.ny - 1);
+		return g > BED.MIN_GRADE ? g : BED.MIN_GRADE;
+	},
+
+	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row
+	generate(map, sx, sy, halfBand) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const seen = new Uint8Array(nx * ny);
+		const cells = [];
+		const add = (x, y) => {
+			seen[x + y * nx] = 1;
+			cells.push(x + y * nx);
+		};
+		let cx = sx < 0 ? 0 : sx > nx - 1 ? nx - 1 : Math.round(sx);
+		let cy = sy < 0 ? 0 : sy > ny - 1 ? ny - 1 : Math.round(sy);
+		add(cx, cy);
+		while (cy < ny - 1) {
+			const here = MAP.ground(map, cx + cy * nx);
+			let best = -1;
+			let lowest = here;
+			for (let k = 0; k < BED.NEIGHBORS.length; k += 2) {
+				const x = cx + BED.NEIGHBORS[k];
+				const y = cy + BED.NEIGHBORS[k + 1];
+				if (x < 0 || x >= nx || y < 0 || y >= ny) continue;
+				const g = MAP.ground(map, x + y * nx);
+				if (g < lowest) {
+					lowest = g;
+					best = k;
+				}
+			}
+			if (best >= 0) {
+				cx += BED.NEIGHBORS[best];
+				cy += BED.NEIGHBORS[best + 1];
+				if (!seen[cx + cy * nx]) add(cx, cy);
+				continue;
+			}
+			const target = BED.lowerTarget(map, seen, cx, cy);
+			const tx = target.x;
+			const ty = target.y;
+			const steps = Math.max(Math.abs(tx - cx), Math.abs(ty - cy));
+			for (let s = 1; s <= steps; s++) {
+				const x = Math.round(cx + (tx - cx) * s / steps);
+				const y = Math.round(cy + (ty - cy) * s / steps);
+				if (!seen[x + y * nx]) add(x, y);
+			}
+			cx = tx;
+			cy = ty;
+		}
+		const path = Int32Array.from(cells);
+		BED.dig(map, path, halfBand);
+		return path;
+	},
+
+	// nearest cell below the pit level in rows at or below the pit, else the sink under the pit column
+	lowerTarget(map, seen, cx, cy) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const level = MAP.ground(map, cx + cy * nx);
+		const out = BED.target;
+		out.x = cx;
+		out.y = ny - 1;
+		let best = Infinity;
+		for (let y = cy; y < ny; y++) {
+			for (let x = 0; x < nx; x++) {
+				const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+				if (d >= best) continue;
+				if (!(MAP.ground(map, x + y * nx) < level)) continue;
+				if (!BED.lineClear(seen, nx, cx, cy, x, y)) continue;
+				best = d;
+				out.x = x;
+				out.y = y;
+			}
+		}
+		return out;
+	},
+
+	lineClear(seen, nx, x0, y0, x1, y1) {
+		const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+		for (let s = 1; s < steps; s++) {
+			const x = Math.round(x0 + (x1 - x0) * s / steps);
+			const y = Math.round(y0 + (y1 - y0) * s / steps);
+			if (seen[x + y * nx]) return false;
+		}
+		return true;
+	},
+
+	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
+	dig(map, path, halfBand) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const size = nx * ny;
+		const grade = BED.grade(map);
+		const band = halfBand > 1 ? halfBand : 1.5;
+		const reach = Math.ceil(band);
+		const count = path.length;
+		const beds = BED.bed && BED.bed.length >= count ? BED.bed : (BED.bed = new Float64Array(size));
+		for (let k = 0; k < count; k++) {
+			const i = path[k];
+			let bed = MAP.ground(map, i);
+			if (k > 0) {
+				const prev = path[k - 1];
+				const step = Math.max(Math.abs((i % nx) - (prev % nx)), Math.abs(((i / nx) | 0) - ((prev / nx) | 0)));
+				const natural = beds[k - 1] - grade * step;
+				if (natural < bed) bed = natural;
+			}
+			beds[k] = bed;
+		}
+		let near = BED.bedAt;
+		let dist = BED.dist;
+		if (!near || near.length !== size) near = BED.bedAt = new Float64Array(size);
+		if (!dist || dist.length !== size) dist = BED.dist = new Float64Array(size);
+		dist.fill(Infinity);
+		near.fill(Infinity);
+		for (let k = 0; k < count; k++) {
+			const i = path[k];
+			const x = i % nx;
+			const y = (i / nx) | 0;
+			const bed = beds[k];
+			const y0 = y - reach < 0 ? 0 : y - reach;
+			const y1 = y + reach >= ny ? ny - 1 : y + reach;
+			for (let yy = y0; yy <= y1; yy++) {
+				const dy = yy - y;
+				const row = yy * nx;
+				for (let xx = x - reach < 0 ? 0 : x - reach, end = x + reach >= nx ? nx - 1 : x + reach; xx <= end; xx++) {
+					const dx = xx - x;
+					const d = dx * dx + dy * dy;
+					if (d > band * band) continue;
+					const j = row + xx;
+					if (d < dist[j]) {
+						dist[j] = d;
+						near[j] = bed;
+					}
+				}
+			}
+		}
+		for (let j = 0; j < size; j++) {
+			const bed = near[j];
+			if (bed === Infinity) continue;
+			const ground = MAP.ground(map, j);
+			if (ground > bed) MAP.carve(map, j, bed, ground - bed, 1);
+		}
+		return count;
+	},
+};
+
+if (typeof module !== 'undefined') module.exports = BED;
