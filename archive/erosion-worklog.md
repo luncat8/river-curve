@@ -68,3 +68,17 @@
 - finding: remap midpoint targets compressed the source spacing and concentrated load at the endpoint; corrected positions to `s·spacing`
 - decision: meandering is currently gated by flow: 50%+ of sections pool at Q=0, and the observed bend drive is much smaller than symmetric width exchange
 - next: inspect why terrain pools strand load; separate retained pooled sediment from mobile suspension before retuning meander rates
+
+## pooled flow and retained sediment
+
+- plan: plan-flow-gui, plan-erosion, plan-central-line
+- changed: water.js — `advectReach` moves mass on `sectionLength` spans (CFL cap and sender fraction), not `ds`
+- changed: river.js — `refresh`/`seedSections` give every section the reach discharge while head `wl[0]−wl[last] > 0`; flat local slope no longer zeroes Q
+- changed: river.js/water.js — `fpInL`/`fpInR` are aliases of the `+n`/`−n` half-strips (`fpOutL`/`fpOutR`); the inner pick is the opposite sign of curvature, and deposit booking books the strip's own side
+- changed: experiments/advection_test.js (span split), initial_bed_test.js (zero/step head), sediment_capacity_test.js (inner strip sign + booking)
+- validation: L0 ×5; all 11 `*_test.js` and `dom_smoke` pass; `erosion_visibility.js 12000`: q0 0 everywhere, noise .1 travel 1.67 / er 21.7 / dep 40.2 / live load 12.2 (was 0–39 q0 and 1319 retained), drift ~1e-16, 0.2–0.3 ms/step
+- decision: pool retention and the width collapse were three stacked defects, not one: span-vs-ds drain, per-section Q gating, and inner/outer strips built on the same cells. Each alone still collapses width or leaves 34–46 pooled sections.
+- decision: discharge is a reach property; the monotone waterline only needs a positive reach head. A flat section keeps its flow, so pooled sediment stays mobile instead of parking at Q=0.
+- decision: reject the waterline-only deposit target (`BAR_HEIGHT = 0`): zero fill cost stops deposition and freezes the exchange (eroded .7, travel .08). Dry crests on the deposited bank are the visible bar.
+- pitfall: the old inner pick was geometrically the outer side and booked the same edge it eroded, so bends filled their own strip; fixtures now pin the strip sign and booking side (findings).
+- next: browser-check the visible meander/bar change; then revisit migration drive if 1.7 cells per 12k steps is still too slow.
