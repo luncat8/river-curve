@@ -169,6 +169,13 @@ const RIVER = {
 		return reach;
 	},
 
+	// roughness change: same reference-width response as Q; the live sections keep excess history
+	setRoughness(map, reach, n) {
+		reach.roughness = n;
+		RIVER.refresh(map, reach, true);
+		return reach;
+	},
+
 	// live tilt change: slope and reference width move, wet width follows the reference delta
 	setTilt(map, reach, tilt) {
 		map.tilt = tilt;

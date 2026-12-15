@@ -102,13 +102,15 @@ walk(document.body, element => {
 	if (element.tagName === 'INPUT') inputs.push(element);
 	if (element.tagName === 'BUTTON') buttons.push(element);
 });
-assert.equal(inputs.length, 3, 'panel has speed, noise and tilt sliders');
+assert.equal(inputs.length, 5, 'panel has speed, Q, roughness, noise and tilt sliders');
 assert.equal(buttons.length, 8, 'panel has playback and view buttons');
 const findButton = label => buttons.find(button => button.textContent === label);
 const attr = (input, name) => String(input[name]);
 const noiseInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01');
-const tiltInput = inputs.find(input => attr(input, 'step') === '0.005');
+const tiltInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.005');
 const speedInput = inputs.find(input => attr(input, 'max') === '8');
+const dischargeInput = inputs.find(input => attr(input, 'max') === '0.08');
+const roughnessInput = inputs.find(input => attr(input, 'max') === '0.1');
 
 // noise amplitude regenerates terrain; tilt is a live read-time value
 noiseInput.value = '0.2';
@@ -141,6 +143,30 @@ assert.equal(play.textContent, 'Play', 'pause button label flips');
 play.dispatch('click');
 assert.equal(app.paused, false, 'play toggles the clock back');
 assert.equal(play.textContent, 'Pause', 'play button label flips back');
+
+// live source Q and roughness: wet width follows the Manning reference delta, eroded excess is preserved
+const reach = app.scene.river.reaches[0];
+for (const sample of reach.samples) {
+	sample.wExcess = 1.5;
+	sample.w = sample.wRef + 1.5;
+}
+const widthBefore = reach.samples.map(sample => sample.w);
+dischargeInput.value = '0.04';
+dischargeInput.dispatch('input');
+assert.equal(reach.discharge, 0.04, 'Q slider updates the reach discharge');
+reach.samples.forEach((sample, i) => {
+	assert.ok(sample.wRef > 0, 'Q change has a reference width');
+	assert.ok(Math.abs(sample.wExcess - 1.5) < 1e-9, 'Q change preserves eroded excess');
+	assert.ok(sample.w > widthBefore[i], 'higher Q widens by the reference delta');
+});
+const widthAfterQ = reach.samples.map(sample => sample.w);
+roughnessInput.value = '0.08';
+roughnessInput.dispatch('input');
+assert.equal(reach.roughness, 0.08, 'roughness slider updates the reach');
+reach.samples.forEach((sample, i) => {
+	assert.ok(sample.w > widthAfterQ[i], 'higher roughness widens reference and wet width');
+	assert.ok(Math.abs(sample.wExcess - 1.5) < 1e-9, 'roughness change preserves eroded excess');
+});
 
 // view buttons switch renderer-owned state
 findButton('Total height gradient').dispatch('click');

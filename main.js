@@ -116,6 +116,33 @@ function wire() {
 			APP.speed = value;
 		},
 	});
+	UI.section('River');
+	UI.slider({
+		id: 'discharge',
+		label: 'Source Q',
+		min: 0.005,
+		max: 0.08,
+		step: 0.005,
+		value: RIVER.DISCHARGE,
+		format: value => value.toFixed(3),
+		onInput: value => {
+			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, value);
+			draw();
+		},
+	});
+	UI.slider({
+		id: 'roughness',
+		label: 'Roughness n',
+		min: 0.01,
+		max: 0.1,
+		step: 0.01,
+		value: RIVER.ROUGHNESS,
+		format: value => value.toFixed(2),
+		onInput: value => {
+			for (const reach of APP.scene.river.reaches) RIVER.setRoughness(APP.map, reach, value);
+			draw();
+		},
+	});
 	UI.section('Terrain');
 	UI.slider({
 		id: 'noise',
