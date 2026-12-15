@@ -5,6 +5,9 @@ const MAP = {
 	NX: 128,
 	NY: 256,
 	NOISE_SCALE: 16,
+	NOISE_OCTAVES: 4,
+	NOISE_LACUNARITY: 2,
+	NOISE_GAIN: 0.5,
 
 	create(depth) {
 		const size = MAP.NX * MAP.NY;
@@ -29,14 +32,14 @@ const MAP = {
 		return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 	},
 
-	// smoothstep-interpolated value noise over the NOISE_SCALE lattice
+	// quintic interpolation: smoothstep is only C1 and leaves a faint cell-edge ridge
 	valueNoise(x, y, seed) {
 		const x0 = Math.floor(x);
 		const y0 = Math.floor(y);
 		const fx = x - x0;
 		const fy = y - y0;
-		const sx = fx * fx * (3 - 2 * fx);
-		const sy = fy * fy * (3 - 2 * fy);
+		const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+		const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
 		const a = MAP.hash(x0, y0, seed);
 		const b = MAP.hash(x0 + 1, y0, seed);
 		const c = MAP.hash(x0, y0 + 1, seed);
@@ -44,13 +47,28 @@ const MAP = {
 		return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 	},
 
-	// explicit terrain rebuild: heights and reserve rebaseline together; live tilt is never touched
+	// fBm: normalized octave weights keep amplitude a hard bound; heights and reserve rebaseline together
 	generate(map, seed, amplitude) {
 		const amp = amplitude > 0 ? amplitude : 0;
 		const h = map.heights;
+		const scales = [];
+		const weights = [];
+		let weight = 1;
+		let norm = 0;
+		for (let o = 0; o < MAP.NOISE_OCTAVES; o++) {
+			scales.push(MAP.NOISE_SCALE * Math.pow(MAP.NOISE_LACUNARITY, o));
+			weights.push(weight);
+			norm += weight;
+			weight *= MAP.NOISE_GAIN;
+		}
+		const inv = 1 / norm;
 		for (let y = 0; y < map.ny; y++) {
 			for (let x = 0; x < map.nx; x++) {
-				h[x + y * map.nx] = amp * MAP.valueNoise(x / MAP.NOISE_SCALE, y / MAP.NOISE_SCALE, seed);
+				let value = 0;
+				for (let o = 0; o < MAP.NOISE_OCTAVES; o++) {
+					value += weights[o] * MAP.valueNoise(x / scales[o], y / scales[o], seed + o * 1013);
+				}
+				h[x + y * map.nx] = amp * value * inv;
 			}
 		}
 		map.reserve.fill(map.depth);
