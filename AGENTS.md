@@ -143,10 +143,11 @@ if user select or ask to stop: end the job with a next step suggestion (prompt t
 
 ## current workstream
 
-[rewritten each phase, never accumulated. only constraints that matter right now. delete lines that stopped mattering.]
+Central-line mode is live end to end: initial bed → reach seeding → erosion/deposition with closed sediment ledger → playback → centerline migration. Remaining recommended items and open plan gaps:
 
-e.g. splitting ui.js per plan 0.4: dom_smoke after each move, benches at end only.
-e.g. experiment loader derives scripts from index.html and runs them in one VM context.
+- add the sediment/width/Q/slope debug views and threshold/capacity/migration/elastic-limit controls from plan-flow-gui
+- source add/remove/select (the plan's source controls; one source seeded at boot)
+- mode selector (central-line, two shores, gas P1, water body, spline+contours) and the other mode plans
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.
 
