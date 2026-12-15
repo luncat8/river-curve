@@ -11,6 +11,7 @@ Centerline is rethought as **one clean curve per reach**. Width is virtual; virt
 | Plan | Scope | Order |
 | --- | --- | --- |
 | [Shared flow math and GUI](plan-flow-gui.md) | Hydraulics, source/sink, sediment boundary, controls, renderer contracts and tests | First; common to all modes |
+| [Initial river bed generator](plan-initial-bed.md) | Connection-map minimum path and monotone channel dig from source to bottom sink | World init; after the terrain baseline, before flow |
 | [Central-line — one curve](plan-central-line.md) | One centerline per reach; virtual width/shores; optional flow-junction debug | Parallel mode track |
 | [Two shores](plan-two-shores.md) | Explicit left/right banks, contact/merge topology, derived wet-face junctions | Parallel mode track |
 | [Gas pressure P1](plan-gas-pressure.md) | Compressible gas between shores; pressure/terrain experiment | Parallel mode track |
