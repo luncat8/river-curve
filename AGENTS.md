@@ -54,9 +54,9 @@ getObj().data().action()
 	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
 	law.js     — owns the law constants and the rates of one section. edit for rate formulas, thresholds, turn damping.
 	bed.js     — owns the connection-map minimum path and the monotone initial channel dig. edit for path search rules, grade floor, channel band width.
-	curve.js   — owns one curve's section series, signed curvature and tangents/normals. edit for arc-length grid, curvature/lag formulas, resampling.
-	water.js   — owns the step pipeline, the central-line solver and the two-shores mode. edit for step order, hydraulics, solver modes, shore rates.
-	river.js   — owns central-line reaches, live waterline/slope/width seeding and bank footprints. edit for reach seeds, sample spacing, section footprints.
+	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
+	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
+	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and the state-preserving arc remap. edit for reach seeds, sample spacing, section footprints, remap rules.
 	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
 	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
 	main.js    — owns boot and wiring only. edit for load order, boot, wiring.

@@ -11,6 +11,7 @@ const RIVER = {
 	BAND: 6,
 	STRIP_DEPTH: 1,
 	FP_CAP: 64,
+	MIGRATION_SMOOTH_PASSES: 2,
 	// reused so footprint rebuilds allocate nothing
 	poly: new Float64Array(16),
 	edge: new Float64Array(16),
@@ -132,6 +133,134 @@ const RIVER = {
 			sample.wExcess = sample.w - sample.wRef;
 		}
 		RIVER.buildFootprints(map, reach);
+	},
+
+	MAP_NX: MAP.NX,
+	MAP_NY: MAP.NY,
+	// arc-length resample of a moved reach, in place: geometry and section state interpolate along the old
+	// arc, section mass is distributed over interval overlap (sender departure = receiver arrival once),
+	// then the conserved sum is renormalized with a newTotal > 1e-12 guard. Sample objects are recycled.
+	remap(samples) {
+		const n = samples.length;
+		if (n < 2) return samples;
+		const scratch = RIVER.scratchFor(n);
+		const arc = scratch.arc;
+		arc[0] = 0;
+		for (let i = 1; i < n; i++) {
+			arc[i] = arc[i - 1] + Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		}
+		const length = arc[n - 1];
+		if (!(length > 0)) return samples;
+		for (let i = 0; i < n; i++) {
+			const a = samples[i];
+			scratch.x[i] = a.x;
+			scratch.y[i] = a.y;
+			scratch.w[i] = a.w;
+			scratch.d[i] = a.d;
+			scratch.wl[i] = a.wl;
+			scratch.wRef[i] = a.wRef;
+			scratch.slope[i] = a.slope;
+			scratch.load[i] = a.load;
+		}
+		const total = RIVER.massOf(samples);
+		const m = Math.max(2, Math.round(length / RIVER.SAMPLE_SPACING) + 1);
+		RIVER.resizeSamples(samples, m);
+		const spacing = length / (m - 1);
+		const boundary = scratch.boundary;
+		boundary[0] = 0;
+		for (let s = 1; s <= m; s++) boundary[s] = s === m ? length : spacing * s;
+		let j = 0;
+		for (let s = 0; s < m; s++) {
+			const target = boundary[s];
+			while (j < n - 2 && arc[j + 1] < target) j++;
+			const span = arc[j + 1] - arc[j];
+			const t = span > 0 ? (target - arc[j]) / span : 0;
+			const out = samples[s];
+			out.x = scratch.x[j] + (scratch.x[j + 1] - scratch.x[j]) * t;
+			out.y = scratch.y[j] + (scratch.y[j + 1] - scratch.y[j]) * t;
+			out.w = scratch.w[j] + (scratch.w[j + 1] - scratch.w[j]) * t;
+			out.d = scratch.d[j] + (scratch.d[j + 1] - scratch.d[j]) * t;
+			out.wl = scratch.wl[j] + (scratch.wl[j + 1] - scratch.wl[j]) * t;
+			out.wRef = scratch.wRef[j] + (scratch.wRef[j + 1] - scratch.wRef[j]) * t;
+			out.wExcess = out.w - out.wRef;
+			out.slope = scratch.slope[j] + (scratch.slope[j + 1] - scratch.slope[j]) * t;
+			out.load = 0;
+		}
+		RIVER.distributeMass(scratch, arc, n, boundary, samples, m, length);
+		if (total > 1e-12) {
+			const now = RIVER.massOf(samples);
+			if (now > 1e-12 && Math.abs(now - total) > 1e-12 * total) {
+				const k = total / now;
+				for (let s = 0; s < m; s++) samples[s].load *= k;
+			}
+		}
+		return samples;
+	},
+
+	// each old station owns the arc between neighbouring midpoints; its mass spreads over the new
+	// stations whose cells overlap that arc, weighted by the overlap length, so arrival equals departure
+	distributeMass(scratch, arc, n, boundary, samples, m, length) {
+		const old = scratch.load;
+		const mass = scratch.mass;
+		for (let s = 0; s < m; s++) mass[s] = 0;
+		let station = 0;
+		for (let i = 0; i < n; i++) {
+			const load = old[i];
+			if (!(load > 0)) continue;
+			const lo = i === 0 ? 0 : (arc[i - 1] + arc[i]) * 0.5;
+			const hi = i === n - 1 ? length : (arc[i] + arc[i + 1]) * 0.5;
+			const span = hi - lo;
+			if (!(span > 0)) {
+				while (station < m - 1 && boundary[station + 1] < arc[i]) station++;
+				mass[station] += load;
+				continue;
+			}
+			while (station < m - 1 && boundary[station + 1] <= lo) station++;
+			for (let s = station; s < m && boundary[s] < hi; s++) {
+				const a = boundary[s] > lo ? boundary[s] : lo;
+				const b = boundary[s + 1] < hi ? boundary[s + 1] : hi;
+				if (!(b > a)) continue;
+				mass[s] += load * (b - a) / span;
+			}
+		}
+		for (let s = 0; s < m; s++) samples[s].load = mass[s];
+	},
+
+	scratchFor(n) {
+		let s = RIVER.remapScratch;
+		if (s && s.cap >= n) return s;
+		const cap = Math.max(16, n * 2);
+		s = RIVER.remapScratch = {
+			cap,
+			arc: new Float64Array(cap),
+			x: new Float64Array(cap),
+			y: new Float64Array(cap),
+			w: new Float64Array(cap),
+			d: new Float64Array(cap),
+			wl: new Float64Array(cap),
+			wRef: new Float64Array(cap),
+			slope: new Float64Array(cap),
+			load: new Float64Array(cap),
+			mass: new Float64Array(cap),
+			boundary: new Float64Array(cap + 1),
+		};
+		return s;
+	},
+
+	spare: [],
+	resizeSamples(samples, m) {
+		while (samples.length < m) {
+			const extra = RIVER.spare.pop() || RIVER.section(0, 0);
+			samples.push(extra);
+		}
+		for (let i = m; i < samples.length; i++) RIVER.spare.push(samples[i]);
+		samples.length = m;
+	},
+
+	massOf(samples) {
+		let sum = 0;
+		for (let i = 0; i < samples.length; i++) sum += samples[i].load;
+		return sum;
 	},
 
 	// live geometry/terrain/tilt refresh: spacing, normals, monotone waterline, slopes, footprints.

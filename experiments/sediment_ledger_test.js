@@ -106,16 +106,18 @@ rm.tilt = 0.05;
 const rpath = BED.generate(rm, rm.nx >> 1, 0, RIVER.BAND);
 const rr = RIVER.create(rm, rpath);
 const rreach = rr.reaches[0];
+rreach.samples[rreach.samples.length - 1].load = 1;
 WATER.ledgerStart(rm);
+WATER.ledger.load0 = 1;
 let recycled = 0;
-for (let step = 0; step < 40; step++) {
+for (let step = 0; step < 60; step++) {
 	const res = WATER.stepReach(rm, rreach, dt, WATER.DN_MAX, { recycle: true });
 	recycled += res.recycled;
 	const led = WATER.ledgerReconcile(rm, rr);
 	assert.ok(Math.abs(led.residual) < 1e-9, `recycle mass closes at step ${step}: ${led.residual}`);
 }
 assert.ok(recycled > 0, 'recycle returned sink export to the active source');
-close(rreach.samples[0].load >= 0 ? 0 : 1, 0, 'source load valid');
+assert.ok(rreach.samples[0].load > 0, 'source picked up the recycled export');
 assert.equal(WATER.ledger.pending, 0, 'active source leaves nothing pending');
 
 // pending: with no active source (Q=0) recycle parks export until the source returns

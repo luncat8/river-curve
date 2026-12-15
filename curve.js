@@ -67,6 +67,49 @@ const CURVE = {
 		}
 		return samples;
 	},
+
+	// Causal downstream curvature lag: the peak bank cut lands just downstream of the apex, which
+	// translates bends instead of growing them in place; alpha = ds / (2.5 w).
+	lagCurvature(samples) {
+		const n = samples.length;
+		let lag = 0;
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			const width = s.w > 0 ? s.w : 1;
+			const alpha = s.ds > 0 ? Math.min(1, s.ds / (2.5 * width)) : 1;
+			lag += (s.kappa - lag) * alpha;
+			s.kappaLag = lag;
+		}
+		return samples;
+	},
+
+	// Elastic banks: total signed turn over each same-sign run tapers the drive with (1-u)^2,
+	// clamped to zero at the limit so it never recovers past its reference; straight runs keep gain 1.
+	TURN_MAX: 100 * Math.PI / 180,
+	bendGains(samples, out) {
+		const n = samples.length;
+		let gains = out;
+		if (!gains || gains.length < n) gains = new Float32Array(Math.max(n, 16));
+		let runStart = 0;
+		let runTurn = 0;
+		let sign = 0;
+		for (let i = 0; i <= n; i++) {
+			const ds = i < n && samples[i].ds > 0 ? samples[i].ds : 0;
+			const turn = i < n ? samples[i].kappa * ds : 0;
+			const s = turn > 0 ? 1 : turn < 0 ? -1 : sign;
+			if (i === n || (sign !== 0 && s !== sign)) {
+				const u = Math.abs(runTurn) / CURVE.TURN_MAX;
+				const gain = u < 1 ? (1 - u) * (1 - u) : 0;
+				for (let k = runStart; k < i; k++) gains[k] = gain;
+				runStart = i;
+				runTurn = 0;
+				sign = 0;
+			}
+			if (!sign && s) sign = s;
+			if (s === sign) runTurn += turn;
+		}
+		return gains;
+	},
 };
 
 if (typeof module !== 'undefined') module.exports = CURVE;

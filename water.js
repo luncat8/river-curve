@@ -6,6 +6,8 @@ const WATER = {
 	RETRIES: 8,
 	// per-step shore displacement cap: a velocity/migration safety limit, never a width or curvature cap
 	DN_MAX: 0.05,
+	// per-step centerline move cap (cells) on the smoothed displacement field
+	MIGRATION_CAP: 0.5,
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, rejected: 0 },
 	reachResult: { material: 0, eroded: 0, deposited: 0, moved: 0, rejected: 0 },
@@ -129,12 +131,13 @@ const WATER = {
 		out.rejected = 0;
 		const samples = reach.samples;
 		CURVE.updateCurvature(samples);
-		WATER.updateBendGains(samples);
-		const gains = WATER.gainScratch;
+		CURVE.lagCurvature(samples);
+		const gains = CURVE.bendGains(samples, WATER.gainScratch) || WATER.gainScratch;
+		WATER.gainScratch = gains;
 		LAW.updateReach(reach);
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			const kappa = sample.kappa * gains[i];
+			const kappa = sample.kappaLag * gains[i];
 			if (!(Math.abs(kappa) > 0)) continue;
 			const fp = (kappa < 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
 			const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample);
@@ -150,36 +153,7 @@ const WATER = {
 		}
 		return out;
 	},
-
-	// elastic banks: total signed turn over each same-sign bend run tapers the drive to zero at turnMax;
-	// the squared taper never recovers past its reference, straight runs keep full gain
 	gainScratch: null,
-	TURN_MAX: 100 * Math.PI / 180,
-	updateBendGains(samples) {
-		const n = samples.length;
-		let gains = WATER.gainScratch;
-		if (!gains || gains.length < n) gains = WATER.gainScratch = new Float32Array(Math.max(n, 16));
-		let runStart = 0;
-		let runTurn = 0;
-		let sign = 0;
-		for (let i = 0; i <= n; i++) {
-			const ds = i < n && samples[i].ds > 0 ? samples[i].ds : 0;
-			const turn = i < n ? samples[i].kappa * ds : 0;
-			const s = turn > 0 ? 1 : turn < 0 ? -1 : sign;
-			if (i === n || (sign !== 0 && s !== sign)) {
-				const total = Math.abs(runTurn);
-				const u = total / WATER.TURN_MAX;
-				const gain = u < 1 ? (1 - u) * (1 - u) : 0;
-				for (let k = runStart; k < i; k++) gains[k] = gain;
-				runStart = i;
-				runTurn = 0;
-				sign = 0;
-			}
-			if (!sign && s) sign = s;
-			if (s === sign) runTurn += turn;
-		}
-		return gains;
-	},
 
 	// outer-bank footprint follows curvature sign; samples seeded before footprints keep their single fp
 	outerFootprint(sample) {
@@ -284,6 +258,54 @@ const WATER = {
 		return reach;
 	},
 
+	// centerline migration: Δc = (dnL - dnR)/2 along the left normal, displaced with 2 convex smoothing passes
+	// on the signed displacement (never on positions), endpoints pinned; width change is dnL + dnR (already in
+	// applyWidth). The moved curve is resampled to fixed arc spacing with section mass remapped by arc coverage.
+	migrateReach(reach, amount) {
+		const samples = reach.samples;
+		const n = samples.length;
+		if (n < 3) {
+			RIVER.remap(samples);
+			return reach;
+		}
+		const gain = amount > 0 ? amount : 1;
+		let disp = WATER.dispScratch;
+		if (!disp || disp.length < n) disp = WATER.dispScratch = new Float64Array(n);
+		for (let i = 0; i < n; i++) disp[i] = (samples[i].dnL - samples[i].dnR) * 0.5;
+		for (let pass = 0; pass < RIVER.MIGRATION_SMOOTH_PASSES; pass++) {
+			WATER.smoothDisplacement(disp, n);
+		}
+		for (let i = 0; i < n; i++) {
+			const sample = samples[i];
+			if (i === 0 || i === n - 1) continue;
+			let dx = sample.nx * disp[i] * gain;
+			let dy = sample.ny * disp[i] * gain;
+			const len = Math.sqrt(dx * dx + dy * dy);
+			const cap = WATER.MIGRATION_CAP;
+			if (len > cap) {
+				dx *= cap / len;
+				dy *= cap / len;
+			}
+			sample.x += dx;
+			sample.y += dy;
+			if (sample.x < 0) sample.x = 0;
+			else if (sample.x > RIVER.MAP_NX - 1) sample.x = RIVER.MAP_NX - 1;
+			if (sample.y < 0) sample.y = 0;
+			else if (sample.y > RIVER.MAP_NY - 1) sample.y = RIVER.MAP_NY - 1;
+		}
+		RIVER.remap(samples);
+		return reach;
+	},
+
+	// 2-pass convex 3-point Laplacian on the signed displacement, endpoints held; sign of impulses preserved
+	smoothDisplacement(disp, n) {
+		let copy = WATER.dispCopy;
+		if (!copy || copy.length < n) copy = WATER.dispCopy = new Float64Array(n);
+		for (let i = 0; i < n; i++) copy[i] = disp[i];
+		for (let i = 1; i < n - 1; i++) disp[i] = 0.25 * copy[i - 1] + 0.5 * copy[i] + 0.25 * copy[i + 1];
+		return disp;
+	},
+
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
 	// deposition precedes advection so the locally eroded load can feed the same section's bar; the sink sees post-step load
 	stepReach(map, reach, dt, dnMax, options) {
@@ -312,6 +334,9 @@ const WATER = {
 		LAW.updateReach(reach);
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
+		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
+		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
+		WATER.migrateReach(reach, opts.migrate);
 		const L = WATER.ledger;
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
