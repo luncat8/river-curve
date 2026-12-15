@@ -6,6 +6,10 @@ const RIVER_VIEWS = ['speed', 'sediments', 'width', 'curvature'];
 const HEIGHT_VIEW_RANGE = 0.15;
 const GRADIENT_VIEW_RANGE = 0.004;
 const GRADIENT_ARROW_STRIDE = 6;
+// cursor probe: section lookup radius in cells and tooltip metrics
+const PROBE_RADIUS = 3;
+const TOOLTIP_PAD = 8;
+const TOOLTIP_LINE = 15;
 const TERRAIN_RAMP = [
 	0.00, 16, 26, 36,
 	0.10, 26, 52, 62,
@@ -60,6 +64,9 @@ const RENDER = {
 	rgb: new Float32Array(3),
 	mapViews: MAP_VIEWS,
 	riverViews: RIVER_VIEWS,
+	pointer: { active: false, x: 0, y: 0 },
+	probe: { wx: 0, wy: 0, height: 0, ground: 0, gx: 0, gy: 0, mag: 0, near: false, index: -1, distance: 0, span: 0, sample: null },
+	lines: [],
 
 	init(canvas) {
 		this.canvas = canvas;
@@ -96,6 +103,134 @@ const RENDER = {
 		const fit = this.fit(map);
 		this.drawMap(ctx, map, fit);
 		if (scene.river) this.drawRiver(ctx, scene.river, fit);
+		if (this.pointer.active) this.drawTooltip(ctx, scene, fit);
+	},
+
+	setPointer(clientX, clientY) {
+		const rect = this.canvas.getBoundingClientRect();
+		this.pointer.x = clientX - rect.left;
+		this.pointer.y = clientY - rect.top;
+		this.pointer.active = true;
+	},
+
+	clearPointer() {
+		this.pointer.active = false;
+	},
+
+	// bilinear sample at a cell-space point; ground adds the read-time tilt of each corner
+	samplePoint(map, x, y, ground) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const cx = x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
+		const cy = y < 0 ? 0 : y > ny - 1 ? ny - 1 : y;
+		const x0 = Math.floor(cx);
+		const y0 = Math.floor(cy);
+		const x1 = x0 < nx - 1 ? x0 + 1 : x0;
+		const y1 = y0 < ny - 1 ? y0 + 1 : y0;
+		const fx = cx - x0;
+		const fy = cy - y0;
+		const h = map.heights;
+		const tilt = ground ? map.tilt || 0 : 0;
+		const t0 = tilt * (1 - y0 / (ny - 1));
+		const t1 = tilt * (1 - y1 / (ny - 1));
+		const a = h[x0 + y0 * nx] + t0;
+		const b = h[x1 + y0 * nx] + t0;
+		const c = h[x0 + y1 * nx] + t1;
+		const d = h[x1 + y1 * nx] + t1;
+		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+	},
+
+	// cursor probe: stored height, live ground gradient and the nearest river section within the radius
+	probePoint(scene, wx, wy) {
+		const map = scene.map;
+		const out = this.probe;
+		out.wx = wx;
+		out.wy = wy;
+		out.height = this.samplePoint(map, wx, wy, false);
+		out.ground = this.samplePoint(map, wx, wy, true);
+		const gx = wx < 0.5 ? 0.5 : wx > map.nx - 1.5 ? map.nx - 1.5 : wx;
+		const gy = wy < 0.5 ? 0.5 : wy > map.ny - 1.5 ? map.ny - 1.5 : wy;
+		out.gx = this.samplePoint(map, gx + 0.5, gy, true) - this.samplePoint(map, gx - 0.5, gy, true);
+		out.gy = this.samplePoint(map, gx, gy + 0.5, true) - this.samplePoint(map, gx, gy - 0.5, true);
+		out.mag = Math.sqrt(out.gx * out.gx + out.gy * out.gy);
+		out.near = false;
+		out.index = -1;
+		out.distance = 0;
+		out.span = 0;
+		out.sample = null;
+		const reaches = scene.river && scene.river.reaches;
+		if (!reaches) return out;
+		let best = PROBE_RADIUS * PROBE_RADIUS;
+		for (let r = 0; r < reaches.length; r++) {
+			const samples = reaches[r].samples || [];
+			for (let i = 0; i < samples.length; i++) {
+				const s = samples[i];
+				const dx = s.x - wx;
+				const dy = s.y - wy;
+				const d2 = dx * dx + dy * dy;
+				if (!(d2 < best)) continue;
+				best = d2;
+				out.near = true;
+				out.index = i;
+				out.distance = Math.sqrt(d2);
+				out.sample = s;
+				const ds = s.ds || 0;
+				if (i === 0) out.span = ds * 0.5;
+				else if (i === samples.length - 1) out.span = (samples[i - 1].ds || ds) * 0.5;
+				else out.span = ((samples[i - 1].ds || 0) + ds) * 0.5;
+			}
+		}
+		return out;
+	},
+
+	// tooltip next to the cursor; counts and river parameters are diagnostics, never simulation inputs
+	drawTooltip(ctx, scene, fit) {
+		const px = this.pointer.x;
+		const py = this.pointer.y;
+		const map = scene.map;
+		const wx = (px - fit.x) / fit.scale;
+		const wy = (py - fit.y) / fit.scale;
+		if (!(wx >= 0 && wy >= 0 && wx <= map.nx - 1 && wy <= map.ny - 1)) return;
+		const p = this.probePoint(scene, wx, wy);
+		const lines = this.lines;
+		lines.length = 0;
+		lines.push(`cell ${wx.toFixed(1)}, ${wy.toFixed(1)}`);
+		lines.push(`height ${p.height.toFixed(4)}  ground ${p.ground.toFixed(4)}`);
+		lines.push(`grad ${p.gx.toFixed(4)}, ${p.gy.toFixed(4)}  |g| ${p.mag.toFixed(4)}`);
+		const s = p.sample;
+		if (s) {
+			const cap = LAW.SEDIMENT_CAPACITY * p.span;
+			const sat = cap > 0 && s.load > 0 ? Math.min(1, s.load / cap) : 0;
+			lines.push(`river #${p.index}  ${p.distance.toFixed(1)} cells`);
+			lines.push(`q ${(s.q || 0).toFixed(3)}  w ${(s.w || 0).toFixed(2)}  v ${(s.speed || 0).toFixed(3)}`);
+			lines.push(`load ${(s.load || 0).toFixed(3)}  cap ${cap.toFixed(3)}  sat ${sat.toFixed(2)}`);
+			lines.push(`slope ${(s.slope || 0).toExponential(1)}  wl ${(s.wl || 0).toFixed(4)}  gap ${(p.ground - (s.wl || 0)).toFixed(4)}`);
+			lines.push(`kappa ${(s.kappa || 0).toFixed(3)}  lag ${(s.kappaLag || 0).toFixed(3)}`);
+		}
+		ctx.save();
+		ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+		ctx.textBaseline = 'top';
+		let width = 0;
+		for (let k = 0; k < lines.length; k++) {
+			const w = ctx.measureText(lines[k]).width;
+			if (w > width) width = w;
+		}
+		const bw = width + TOOLTIP_PAD * 2;
+		const bh = lines.length * TOOLTIP_LINE + TOOLTIP_PAD * 2 - 2;
+		let bx = px + 16;
+		let by = py + 16;
+		if (bx + bw > this.width - 4) bx = px - bw - 16;
+		if (by + bh > this.height - 4) by = py - bh - 16;
+		if (bx < 4) bx = 4;
+		if (by < 4) by = 4;
+		ctx.fillStyle = 'rgba(9, 14, 20, 0.88)';
+		ctx.fillRect(bx, by, bw, bh);
+		ctx.strokeStyle = 'rgba(120, 170, 220, 0.45)';
+		ctx.lineWidth = 1;
+		ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+		ctx.fillStyle = '#dbe7f3';
+		for (let k = 0; k < lines.length; k++) ctx.fillText(lines[k], bx + TOOLTIP_PAD, by + TOOLTIP_PAD + k * TOOLTIP_LINE);
+		ctx.restore();
 	},
 
 	drawMap(ctx, map, fit) {

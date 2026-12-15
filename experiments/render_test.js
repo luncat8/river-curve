@@ -28,6 +28,9 @@ function makeContext() {
 			return { width, height, data: new Uint8ClampedArray(width * height * 4) };
 		},
 		putImageData(image) { calls.images.push(image); },
+		measureText(text) { return { width: text.length * 7 }; },
+		fillText() {},
+		strokeRect() {},
 	};
 	return { ctx, calls };
 }
@@ -134,4 +137,23 @@ for (const view of ['speed', 'sediments', 'width', 'curvature']) {
 assert.equal(RENDER.setRiverView('pressure'), false, 'unknown river view rejected');
 assert.equal(RENDER.setMapView('pressure'), false, 'unknown map view rejected');
 
+// cursor probe: bilinear height/ground and stencil gradient include live tilt; nearest section is found
+const probeMap = makeMap(0.1);
+probeMap.nx = 128;
+probeMap.ny = 256;
+RENDER.setMapView('height');
+RENDER.setRiverView('speed');
+const probeScene = { map: probeMap, river: { reaches: [{ samples }] } };
+const mid = RENDER.probePoint(probeScene, 10.5, 10.5);
+close(mid.height, RENDER.samplePoint(probeMap, 10.5, 10.5, false), 'probe height reads stored terrain');
+close(mid.ground - mid.height, 0.1 * (1 - 10.5 / 255), 'probe ground includes live tilt', 1e-6);
+assert.ok(mid.mag > 0, 'probe computes a gradient magnitude');
+assert.ok(mid.near && mid.index === 0 && mid.distance < 0.71, 'probe snaps to the nearest section');
+assert.equal(mid.sample, samples[0], 'probe exposes the section sample');
+const far = RENDER.probePoint(probeScene, 80, 80);
+assert.equal(far.near, false, 'probe reports no river beyond the radius');
+RENDER.setPointer(0, 0);
+assert.ok(RENDER.pointer.active, 'pointer becomes active');
+RENDER.clearPointer();
+assert.equal(RENDER.pointer.active, false, 'pointer clears');
 console.log('render_fixtures=pass');

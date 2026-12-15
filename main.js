@@ -244,6 +244,17 @@ function wire() {
 		RENDER.resize();
 		draw();
 	});
+	const canvas = $('canv');
+	if (canvas) {
+		canvas.addEventListener('pointermove', event => {
+			RENDER.setPointer(event.clientX, event.clientY);
+			draw();
+		});
+		canvas.addEventListener('pointerleave', () => {
+			RENDER.clearPointer();
+			draw();
+		});
+	}
 }
 
 function boot() {

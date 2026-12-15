@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function makeContext() {
-	const calls = { images: 0, draws: 0, strokes: 0 };
+	const calls = { images: 0, draws: 0, strokes: 0, texts: 0 };
 	const ctx = {
 		fillStyle: '',
 		strokeStyle: '',
@@ -27,6 +27,9 @@ function makeContext() {
 			return { width, height, data: new Uint8ClampedArray(width * height * 4) };
 		},
 		putImageData() { calls.images++; },
+		measureText(text) { return { width: text.length * 7 }; },
+		fillText() { calls.texts++; },
+		strokeRect() {},
 	};
 	return { ctx, calls };
 }
@@ -42,7 +45,7 @@ function makeElement(tag) {
 		appendChild(child) { this.children.push(child); return child; },
 		append(...children) { for (const child of children) this.appendChild(child); },
 		addEventListener(type, listener) { listeners.set(type, listener); },
-		dispatch(type) { const listener = listeners.get(type); if (listener) listener(); },
+		dispatch(type, event) { const listener = listeners.get(type); if (listener) listener(event); },
 		set textContent(value) { this._text = String(value); },
 		get textContent() { return this._text || ''; },
 		set value(value) { this._value = value; },
@@ -52,7 +55,7 @@ function makeElement(tag) {
 		addClass(name) { classes.add(name); },
 		removeClass(name) { classes.delete(name); },
 		toggleClass(name, force) { const on = force === undefined ? !classes.has(name) : force; if (on) classes.add(name); else classes.delete(name); },
-		getBoundingClientRect() { return { width: 800, height: 600 }; },
+		getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; },
 		getContext() { return element._ctx; },
 	};
 	return element;
@@ -190,4 +193,20 @@ assert.equal(vm.runInContext('RENDER.riverView', scope), 'curvature', 'river vie
 assert.equal(calls.draws >= 1, true, 'view changes redraw');
 assert.ok(resetNoise > 0, 'noise amplitude survived reset (it is not a world setting)');
 
+// cursor probe: pointer position over the canvas draws a tooltip with height, gradient and river state
+const textsBefore = calls.texts;
+const liveReach = app.scene.river.reaches[0];
+const midSample = liveReach.samples[Math.floor(liveReach.samples.length / 2)];
+const fit = vm.runInContext('RENDER.fit(APP.map)', scope);
+canvas.dispatch('pointermove', { clientX: fit.x + midSample.x * fit.scale, clientY: fit.y + midSample.y * fit.scale });
+assert.equal(vm.runInContext('RENDER.pointer.active', scope), true, 'pointermove activates the probe');
+assert.ok(calls.texts > textsBefore, 'tooltip draws text lines');
+const probe = vm.runInContext('RENDER.probe', scope);
+assert.ok(probe.near, 'cursor on the centreline finds a river section');
+assert.ok(Number.isFinite(probe.height) && Number.isFinite(probe.mag), 'probe reports height and gradient');
+assert.ok(probe.span > 0, 'probe reports the section span');
+canvas.dispatch('pointermove', { clientX: fit.x + 4 * fit.scale, clientY: fit.y + 4 * fit.scale });
+assert.equal(vm.runInContext('RENDER.probe.near', scope), false, 'far corner inside the map is away from the reach');
+canvas.dispatch('pointerleave');
+assert.equal(vm.runInContext('RENDER.pointer.active', scope), false, 'pointerleave hides the tooltip');
 console.log('dom_smoke=pass');

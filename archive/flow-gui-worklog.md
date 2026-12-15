@@ -95,3 +95,13 @@
 - decision: remap builds the new samples into the same array via a recycled pool; the old arc/w/load arrays are snapshotted before resampling so interpolation reads the pre-move grid (plan-erosion pre-move grid remap)
 - pitfall: an amplitude-9 sine with wavelength 60 exceeds 100° total turn, so elastic gain stalls it; the translation fixture uses amplitude 10 / wavelength 140 to stay below the reference
 - next: pixel-level sediment/width debug views and thresholds/capacity controls from the plan, then mode selector
+
+## cursor probe tooltip
+
+- plan: plan-flow-gui (debug views), review step "still no visible meandering"
+- changed: render.js — `pointer`/`probe` state, `setPointer`/`clearPointer`, `samplePoint` bilinear height/ground, `probePoint` (stencil gradient + nearest section within 3 cells), `drawTooltip`
+- changed: main.js — canvas pointermove/pointerleave wiring, redraw on move
+- changed: experiments/dom_smoke.js, experiments/render_test.js — pointer stubs (`measureText`/`fillText`/`strokeRect`, rect left/top) and probe/tooltip assertions
+- validation: L0 `node --check` ×2; dom_smoke and render_test pass; all 11 `*_test.js` pass
+- decision: renderer owns hit-testing and the fit transform; the tooltip shows stored height, live ground (with tilt), gradient components/magnitude, then q/w/v/load/cap/sat/slope/wl/gap/kappa/lag of the nearest section — read-only diagnostics, no sim inputs
+- next: use the probe to see why meandering is not visible (where kappa/lag/gain collapse and what the dry gap does)
