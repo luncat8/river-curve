@@ -7,3 +7,17 @@
 - validation: `node --check law.js`, `node --check experiments/hydraulics_test.js`, `node experiments/hydraulics_test.js` — pass.
 - decision: count virtual-depth material separately from visible terrain, preserving carved history and preventing double-counting; Q-only width changes do not erode it.
 - next: choose and test a finite displacement solver on exhausted terrain, then implement the virtual-reserve terrain ledger before coupling erosion.
+
+## renderer, view modes and terrain controls
+
+- plan: plan-flow-gui
+- changed: `map.js` — multi-octave gradient/fBm noise with quintic fade; per-field normalization keeps the amplitude slider meaningful; `groundAt` exposes the live tilt potential to consumers.
+- changed: `render.js` — new owner: canvas sizing, aspect-preserving world fit, map views (`height`, `total gradient`) and river views (`speed`, `sediments`, `curvature`).
+- changed: `ui.js` — new owner: right-side panel, slider rows and segmented view selectors.
+- changed: `main.js` — new owner: boot, terrain seeding, live tilt/noise wiring, resize redraw.
+- changed: `index.html` — load order adds render.js, ui.js and main.js after the shared math; panel layout sits below the canvas on narrow screens.
+- changed: `experiments/noise_test.js`, `experiments/render_test.js`, `experiments/dom_smoke.js` — noise range/smoothness, renderer aspect/view fixtures, and a DOM-stub boot/control smoke.
+- validation: `node --check` on all six scripts; noise, render and DOM smoke fixtures; existing erosion-ledger, hydraulics and section-step fixtures — pass.
+- decision: one renderer owns both layers but keeps separate palettes; river views consume reach samples' own `speed`, `load` and `kappa` and never recompute hydraulics. The shared layer does not invent a curve, so `scene.river` stays null until the curve owner supplies it.
+- pitfall: single-octave value noise leaves axis-aligned seams; gradient noise plus fBm removes the block lattice, and min/max normalization prevents the amplitude control from becoming a nearly invisible contrast change.
+- next: curve owner supplies `scene.river` samples; then feed real curvature and speed into `erodeSection` from the same reach metrics the river view reads.

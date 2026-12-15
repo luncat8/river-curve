@@ -1,0 +1,137 @@
+// owns: renderer view-mode and aspect-fit fixtures
+// edit for: palette/layer changes, canvas stubs
+
+const assert = require('node:assert/strict');
+const RENDER = require('../render.js');
+
+const close = (actual, expected, label) =>
+	assert.ok(Math.abs(actual - expected) < 1e-6, `${label || ''}: ${actual} != ${expected}`);
+
+function makeContext() {
+	const calls = { draws: [], images: [], strokes: [], lines: 0, paths: 0 };
+	const ctx = {
+		fillStyle: '',
+		strokeStyle: '',
+		lineWidth: 1,
+		imageSmoothingEnabled: true,
+		setTransform() {},
+		clearRect() {},
+		fillRect() {},
+		save() {},
+		restore() {},
+		drawImage(...args) { calls.draws.push(args); },
+		beginPath() { calls.paths++; },
+		moveTo() {},
+		lineTo() { calls.lines++; },
+		stroke() { calls.strokes.push({ style: ctx.strokeStyle, width: ctx.lineWidth }); },
+		createImageData(width, height) {
+			return { width, height, data: new Uint8ClampedArray(width * height * 4) };
+		},
+		putImageData(image) { calls.images.push(image); },
+	};
+	return { ctx, calls };
+}
+
+const { ctx, calls } = makeContext();
+const canvas = {
+	width: 0,
+	height: 0,
+	getContext: () => ctx,
+	getBoundingClientRect: () => ({ width: 800, height: 600 }),
+};
+global.document = {
+	createElement: () => ({
+		width: 0,
+		height: 0,
+		getContext: () => ctx,
+	}),
+};
+global.window = { devicePixelRatio: 1 };
+RENDER.init(canvas);
+
+function makeMap(tilt = 0) {
+	const nx = 128;
+	const ny = 256;
+	const heights = new Float32Array(nx * ny);
+	for (let y = 0; y < ny; y++) {
+		for (let x = 0; x < nx; x++) {
+			heights[x + y * nx] = 0.05 * (0.5 + 0.5 * Math.sin(x / 13 + y / 23));
+		}
+	}
+	return {
+		nx,
+		ny,
+		heights,
+		tilt,
+		groundAt: i => heights[i] + tilt * (1 - ((i / nx) | 0) / (ny - 1)),
+	};
+}
+
+function resetCalls() {
+	calls.draws.length = 0;
+	calls.images.length = 0;
+	calls.strokes.length = 0;
+	calls.lines = 0;
+	calls.paths = 0;
+}
+
+function packedColors(image) {
+	const colors = new Set();
+	for (let i = 0; i < image.data.length / 4; i++) {
+		const p = i * 4;
+		colors.add(`${image.data[p]},${image.data[p + 1]},${image.data[p + 2]}`);
+	}
+	return colors;
+}
+
+// height view: full-field image, varied palette, aspect-preserving fit
+resetCalls();
+assert.ok(RENDER.setMapView('height'));
+RENDER.draw({ map: makeMap() });
+assert.equal(calls.draws.length, 1, 'height draws one world image');
+const heightImage = calls.images[calls.images.length - 1];
+assert.ok(packedColors(heightImage).size > 20, 'height view has varied colors');
+close(calls.draws[0][3] / calls.draws[0][4], 128 / 256, 'world aspect is preserved');
+
+// gradient view: slope palette plus direction arrows, and it reads live tilt
+assert.ok(RENDER.setMapView('gradient'));
+resetCalls();
+RENDER.draw({ map: makeMap(0) });
+const flatGradient = Uint8ClampedArray.from(calls.images[calls.images.length - 1].data);
+assert.ok(calls.lines > 0, 'gradient view draws direction arrows');
+assert.ok(calls.strokes.length >= 1, 'gradient arrows are stroked');
+resetCalls();
+RENDER.draw({ map: makeMap(0.1) });
+const tiltedGradient = Uint8ClampedArray.from(calls.images[calls.images.length - 1].data);
+assert.notDeepEqual(tiltedGradient, flatGradient, 'gradient includes tilt');
+
+// height view remains raw terrain: tilt must not leak into the height palette
+assert.ok(RENDER.setMapView('height'));
+resetCalls();
+RENDER.draw({ map: makeMap(0.1) });
+const tiltedHeight = Uint8ClampedArray.from(calls.images[calls.images.length - 1].data);
+resetCalls();
+RENDER.draw({ map: makeMap(0) });
+const flatHeight = Uint8ClampedArray.from(calls.images[calls.images.length - 1].data);
+assert.deepEqual(tiltedHeight, flatHeight, 'height view ignores tilt');
+
+// river views consume reach metrics; each mode must produce distinct segment colors
+const samples = [
+	{ x: 10, y: 10, w: 4, d: 0.05, load: 0.1, speed: 1, kappa: 0 },
+	{ x: 12, y: 12, w: 4, d: 0.05, load: 0.2, speed: 2, kappa: 0.1 },
+	{ x: 14, y: 10, w: 4, d: 0.05, load: 0.3, speed: 3, kappa: -0.2 },
+];
+const riverScene = { map: makeMap(), river: { reaches: [{ samples }] } };
+
+for (const view of ['speed', 'sediments', 'curvature']) {
+	resetCalls();
+	assert.ok(RENDER.setRiverView(view));
+	RENDER.draw(riverScene);
+	const segmentStrokes = calls.strokes.slice(1);
+	assert.equal(segmentStrokes.length, 2, `${view} draws one stroke per segment`);
+	assert.notEqual(segmentStrokes[0].style, segmentStrokes[1].style, `${view} colors segments by metric`);
+}
+assert.equal(RENDER.setRiverView('pressure'), false, 'unknown river view rejected');
+assert.equal(RENDER.setMapView('pressure'), false, 'unknown map view rejected');
+
+console.log('render_fixtures=pass');

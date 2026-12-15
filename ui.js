@@ -1,0 +1,93 @@
+// owns: settings panel DOM and the row table
+// edit for: controls layout, row specs
+
+const UI = {
+	panel: null,
+	current: null,
+	rows: new Map(),
+
+	mount() {
+		if (this.panel) return;
+		const panel = document.createElement('aside');
+		panel.id = 'panel';
+		const title = document.createElement('div');
+		title.className = 'panel-title';
+		title.textContent = 'River';
+		panel.appendChild(title);
+		this.panel = panel;
+		this.current = panel;
+		document.body.appendChild(panel);
+	},
+
+	section(title) {
+		const section = document.createElement('section');
+		const heading = document.createElement('h2');
+		heading.textContent = title;
+		section.appendChild(heading);
+		this.current.appendChild(section);
+		this.current = section;
+	},
+
+	addRow(id, element) {
+		this.rows.set(id, element);
+		this.current.appendChild(element);
+	},
+
+	slider(spec) {
+		const row = document.createElement('label');
+		row.className = 'row';
+		const head = document.createElement('span');
+		head.className = 'row-head';
+		const name = document.createElement('span');
+		name.textContent = spec.label;
+		const value = document.createElement('span');
+		value.className = 'value';
+		head.append(name, value);
+		const input = document.createElement('input');
+		input.type = 'range';
+		input.min = spec.min;
+		input.max = spec.max;
+		input.step = spec.step;
+		input.value = spec.value;
+		const format = spec.format || String;
+		value.textContent = format(spec.value);
+		input.addEventListener('input', () => {
+			const next = Number(input.value);
+			value.textContent = format(next);
+			if (spec.onInput) spec.onInput(next);
+		});
+		row.append(head, input);
+		this.addRow(spec.id, row);
+		this.rows.set(`${spec.id}-input`, input);
+		return input;
+	},
+
+	segment(spec) {
+		const row = document.createElement('div');
+		row.className = 'segment-row';
+		const label = document.createElement('span');
+		label.className = 'segment-label';
+		label.textContent = spec.label;
+		const group = document.createElement('div');
+		group.className = 'segment';
+		const buttons = [];
+		for (const option of spec.options) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = option.label;
+			button.className = option.id === spec.value ? 'active' : '';
+			button.addEventListener('click', () => {
+				for (const other of buttons) other.className = other === button ? 'active' : '';
+				if (spec.onInput) spec.onInput(option.id);
+			});
+			buttons.push(button);
+			group.appendChild(button);
+		}
+		row.append(label, group);
+		this.addRow(spec.id, row);
+		this.rows.set(spec.id, buttons);
+		return buttons;
+	},
+};
+
+if (typeof module !== 'undefined') module.exports = UI;

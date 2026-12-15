@@ -1,10 +1,14 @@
-// owns: heightmap grid, seeded noise baseline and the virtual-reserve terrain ledger
+// owns: heightmap grid, seeded gradient-noise baseline and the virtual-reserve terrain ledger
 // edit for: terrain storage, noise/tilt, carve/fill accounting, reserve rules
 
 const MAP = {
 	NX: 128,
 	NY: 256,
-	NOISE_SCALE: 16,
+	NOISE_SCALE: 64,
+	NOISE_OCTAVES: 4,
+	NOISE_LACUNARITY: 2,
+	NOISE_GAIN: 0.5,
+	GRADIENTS: new Float32Array(32),
 
 	create(depth) {
 		const size = MAP.NX * MAP.NY;
@@ -19,6 +23,7 @@ const MAP = {
 			measured: { visible: 0, virtual: 0 },
 		};
 		map.reserve.fill(depth);
+		map.groundAt = i => MAP.ground(map, i);
 		return map;
 	},
 
@@ -29,29 +34,72 @@ const MAP = {
 		return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 	},
 
-	// smoothstep-interpolated value noise over the NOISE_SCALE lattice
-	valueNoise(x, y, seed) {
+	// quintic fade removes the value-noise derivative seams that read as blocks
+	fade(t) {
+		return t * t * t * (t * (t * 6 - 15) + 10);
+	},
+
+	// one lattice gradient dot a 2D sample; the table keeps generation allocation-free
+	gradientDot(x, y, dx, dy, seed) {
+		const g = (MAP.hash(x, y, seed) * 16) | 0;
+		return MAP.GRADIENTS[g * 2] * dx + MAP.GRADIENTS[g * 2 + 1] * dy;
+	},
+
+	gradientNoise(x, y, seed) {
 		const x0 = Math.floor(x);
 		const y0 = Math.floor(y);
 		const fx = x - x0;
 		const fy = y - y0;
-		const sx = fx * fx * (3 - 2 * fx);
-		const sy = fy * fy * (3 - 2 * fy);
-		const a = MAP.hash(x0, y0, seed);
-		const b = MAP.hash(x0 + 1, y0, seed);
-		const c = MAP.hash(x0, y0 + 1, seed);
-		const d = MAP.hash(x0 + 1, y0 + 1, seed);
-		return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+		const u = MAP.fade(fx);
+		const v = MAP.fade(fy);
+		const n00 = MAP.gradientDot(x0, y0, fx, fy, seed);
+		const n10 = MAP.gradientDot(x0 + 1, y0, fx - 1, fy, seed);
+		const n01 = MAP.gradientDot(x0, y0 + 1, fx, fy - 1, seed);
+		const n11 = MAP.gradientDot(x0 + 1, y0 + 1, fx - 1, fy - 1, seed);
+		const nx0 = n00 + (n10 - n00) * u;
+		const nx1 = n01 + (n11 - n01) * u;
+		return nx0 + (nx1 - nx0) * v;
+	},
+
+	// normalized fBm: broad landforms plus finer banks, no single lattice cell dominates
+	noise(x, y, seed) {
+		let sum = 0;
+		let amp = 1;
+		let norm = 0;
+		for (let o = 0; o < MAP.NOISE_OCTAVES; o++) {
+			const scale = MAP.NOISE_SCALE * Math.pow(MAP.NOISE_LACUNARITY, o);
+			sum += amp * MAP.gradientNoise(x / scale, y / scale, seed + o * 1013);
+			norm += amp;
+			amp *= MAP.NOISE_GAIN;
+		}
+		return sum / norm;
 	},
 
 	// explicit terrain rebuild: heights and reserve rebaseline together; live tilt is never touched
 	generate(map, seed, amplitude) {
 		const amp = amplitude > 0 ? amplitude : 0;
 		const h = map.heights;
+		if (amp === 0) {
+			h.fill(0);
+			map.reserve.fill(map.depth);
+			return;
+		}
+		let min = Infinity;
+		let max = -Infinity;
 		for (let y = 0; y < map.ny; y++) {
 			for (let x = 0; x < map.nx; x++) {
-				h[x + y * map.nx] = amp * MAP.valueNoise(x / MAP.NOISE_SCALE, y / MAP.NOISE_SCALE, seed);
+				const v = 0.5 + 0.5 * MAP.noise(x, y, seed);
+				h[x + y * map.nx] = v;
+				if (v < min) min = v;
+				if (v > max) max = v;
 			}
+		}
+		const span = max - min;
+		if (span > 1e-9) {
+			const k = amp / span;
+			for (let i = 0; i < h.length; i++) h[i] = (h[i] - min) * k;
+		} else {
+			h.fill(amp * 0.5);
 		}
 		map.reserve.fill(map.depth);
 	},
@@ -118,5 +166,11 @@ const MAP = {
 		return sum;
 	},
 };
+
+for (let i = 0; i < 16; i++) {
+	const a = i * Math.PI / 8;
+	MAP.GRADIENTS[i * 2] = Math.cos(a);
+	MAP.GRADIENTS[i * 2 + 1] = Math.sin(a);
+}
 
 if (typeof module !== 'undefined') module.exports = MAP;
