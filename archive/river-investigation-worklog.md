@@ -31,3 +31,14 @@
 - Decisions: one op per pass with a fresh grid; never splice a pure crossing (kind2 insert-only); fragments (closed, ≤6 stations, at most one non-joint station) fold eagerly because they are operationally inert; the reach cap stays 256 and a blocked cut leaves a pinch, not an X.
 - Pitfalls: blanket joint exemptions left old-joint crossings uncut (need joint AND on-line epsilon); re-cutting a breach churns the same waist (a candidate within 0.25 of a joint was already cut); junction visits drift apart by curvature and re-fire forever (bond + snap); tiny fragments fill the cap, and the cap-skip then blocks every other pair (sweep at both ends).
 - Next: visual pass of scene-topo-15k/30k PNGs; re-check width asymptote; crossing-node feature stays optional per draft.
+
+## Fourth pass — local subdivide/merge replaces the whole-reach remap (2026-12-16)
+
+- Reported defect: the spacing repair still glitched — any uneven interval rebuilt the whole river by arc resample, re-interpolating every station (weird angles, lost geometry, old parts disappearing). Refactored to the c52 prototype's remesh shape per plan-two-shores: subdivide long spans with a 4-point cubic midpoint, merge short ones, never remesh between fixed endpoints.
+- river.js: `needsRemap`/`remap`/`distributeMass`/`scratchFor`/`resizeSamples` removed; `adaptSpacing` (one bounded pass, spans in [0.5, 1.5] x spacing), `splitMid` (tangent-continuation midpoint clamped to 0.2 x span; endpoints never move; load from exact midpoint-cell overlap), `mergeShort` (drop the second station, endpoints and joints never go; cell load passes by arc ratio), recycled `spare` pool — no hot-path allocation.
+- Joint gaps subdivide (a stretched span beside an anchored joint built a footprint strip half its length wide — fpMaxDist 8.09); merges stay joint-exempt. `mergeShort` also refuses a joint directly.
+- water.js: migrateReach now calls `adaptSpacing` instead of the remap; the four topology appliers and dockFollow likewise.
+- Metrics: the crossing detectors in scene_dump/topodiag now mirror the resolver's touch rule — an intersection within TOUCH of an anchored joint is a constructed node (docked mouth, junction), not an X; the raw sign test counted those as crossings while the finders correctly skipped them.
+- Fixtures: migration_test, sediment_capacity_test (spacing 5.2 → 2.5 so splits actually fire) and remap_stability_test rewritten to the local ops — subdivide must never move or drop an existing station (the old test asserted the remap DID lose geometry), mass and concentration conserved, repair idempotent.
+- Validation: suite 19/19; scene_dump NOISE 0.1 cross 0 at 15k/30k (fpMaxDist 3.75/3.71, ds in bounds, drift 0); topodiag NOISE 0.2 cross 0 through 30k (reaches 24, cap/skip 0, 3.5 ms/step).
+- Next: visual pass of scene-topo PNGs in the live GUI; watch the width asymptote.
