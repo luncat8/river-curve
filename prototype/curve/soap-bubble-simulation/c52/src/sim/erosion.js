@@ -4,7 +4,7 @@
 const BRUSH_RADIUS = 4.2;
 const BRUSH_RADIUS2 = BRUSH_RADIUS * BRUSH_RADIUS;
 const INV_BRUSH_RADIUS2 = 1 / BRUSH_RADIUS2;
-const MAX_BED_HEIGHT = 0.45;
+export const MAX_BED_HEIGHT = 0.45;
 const TALUS_SLOPE = 0.004;
 const BANK_PROBE_PX = 12;
 
@@ -57,7 +57,7 @@ export function resetErosionBaseline(er, map) {
     er.dirty = true;
 }
 
-function sampleStoredHeight(map, cx, cy) {
+export function sampleStoredHeight(map, cx, cy) {
     const nx = map.nx;
     const ny = map.ny;
     const x = cx < 0 ? 0 : cx > nx - 1 ? nx - 1 : cx;
@@ -100,19 +100,23 @@ export function bankMobility(sim, x, y, ux, uy, resistance) {
  * signedAmount < 0 erodes (clamped to minHeight); > 0 deposits (clamped to MAX_BED_HEIGHT).
  * Returns the exact signed Float32-measured terrain height sum added (<= 0 for erosion, >= 0 for deposition).
  */
-function applyBrush(er, map, cx, cy, signedAmount, minHeight, maxHeight = MAX_BED_HEIGHT) {
+export function applyBrush(er, map, cx, cy, signedAmount, minHeight, maxHeight = MAX_BED_HEIGHT, radius = BRUSH_RADIUS, clampBudget = false) {
     if (!(Math.abs(signedAmount) > 1e-12))
         return 0;
     const nx = er.nx;
     const ny = er.ny;
+    const r = radius > 0.5 ? radius : 0.5;
+    const r2 = r === BRUSH_RADIUS ? BRUSH_RADIUS2 : r * r;
+    const invR2 = r === BRUSH_RADIUS ? INV_BRUSH_RADIUS2 : 1 / r2;
     const x = cx < 0 ? 0 : cx > nx - 1 ? nx - 1 : cx;
     const y = cy < 0 ? 0 : cy > ny - 1 ? ny - 1 : cy;
-    const x0 = Math.max(0, Math.floor(x - BRUSH_RADIUS));
-    const x1 = Math.min(nx - 1, Math.ceil(x + BRUSH_RADIUS));
-    const y0 = Math.max(0, Math.floor(y - BRUSH_RADIUS));
-    const y1 = Math.min(ny - 1, Math.ceil(y + BRUSH_RADIUS));
+    const x0 = Math.max(0, Math.floor(x - r));
+    const x1 = Math.min(nx - 1, Math.ceil(x + r));
+    const y0 = Math.max(0, Math.floor(y - r));
+    const y1 = Math.min(ny - 1, Math.ceil(y + r));
     const ki = er.ki;
     const kw = er.kw;
+    const cap = ki.length;
     let count = 0;
     let wSum = 0;
     for (let iy = y0; iy <= y1; iy++) {
@@ -121,9 +125,9 @@ function applyBrush(er, map, cx, cy, signedAmount, minHeight, maxHeight = MAX_BE
         for (let ix = x0; ix <= x1; ix++) {
             const dx = ix - x;
             const d2 = dx * dx + dy2;
-            if (d2 >= BRUSH_RADIUS2)
+            if (d2 >= r2 || count >= cap)
                 continue;
-            const t = 1 - d2 * INV_BRUSH_RADIUS2;
+            const t = 1 - d2 * invR2;
             const w = t * t;
             ki[count] = ix + iy * nx;
             kw[count] = w;
@@ -155,7 +159,12 @@ function applyBrush(er, map, cx, cy, signedAmount, minHeight, maxHeight = MAX_BE
                 continue;
             const next = prev + kw[k] * invW;
             h[i] = next > maxHeight ? maxHeight : next;
-            measured += h[i] - prev;
+            const d = h[i] - prev;
+            if (clampBudget && d > 0 && measured + d > signedAmount) {
+                h[i] = prev;
+                continue;
+            }
+            measured += d;
         }
     }
     if (measured !== 0)
@@ -326,7 +335,7 @@ export function updateWetMask(er, sim) {
  * Mass-conserving diffusion of stored heights (excluding live tilt) inside the wet river channel,
  * plus gentle downhill talus slumping where steep dry bank cliffs border the wet bed.
  */
-export function smoothRiverBed(er, sim, dt) {
+export function smoothRiverBed(er, sim, dt, talusSlope = TALUS_SLOPE) {
     const P = sim.params;
     const kWet = Math.min(0.2, P.bedSmooth * dt);
     const kSlump = Math.min(0.1, P.bankSlump * dt);
@@ -355,13 +364,13 @@ export function smoothRiverBed(er, sim, dt) {
                 }
                 else if (kSlump > 0 && wi !== wj) {
                     const diff = hi - h[j];
-                    if (wj && diff > TALUS_SLOPE) {
-                        const f = kSlump * (diff - TALUS_SLOPE);
+                    if (wj && diff > talusSlope) {
+                        const f = kSlump * (diff - talusSlope);
                         d[i] -= f;
                         d[j] += f;
                     }
-                    else if (wi && -diff > TALUS_SLOPE) {
-                        const f = kSlump * (-diff - TALUS_SLOPE);
+                    else if (wi && -diff > talusSlope) {
+                        const f = kSlump * (-diff - talusSlope);
                         d[i] += f;
                         d[j] -= f;
                     }
@@ -377,13 +386,13 @@ export function smoothRiverBed(er, sim, dt) {
                 }
                 else if (kSlump > 0 && wi !== wj) {
                     const diff = hi - h[j];
-                    if (wj && diff > TALUS_SLOPE) {
-                        const f = kSlump * (diff - TALUS_SLOPE);
+                    if (wj && diff > talusSlope) {
+                        const f = kSlump * (diff - talusSlope);
                         d[i] -= f;
                         d[j] += f;
                     }
-                    else if (wi && -diff > TALUS_SLOPE) {
-                        const f = kSlump * (-diff - TALUS_SLOPE);
+                    else if (wi && -diff > talusSlope) {
+                        const f = kSlump * (-diff - talusSlope);
                         d[i] += f;
                         d[j] -= f;
                     }

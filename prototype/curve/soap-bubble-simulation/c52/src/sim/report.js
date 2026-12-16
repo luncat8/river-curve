@@ -2,8 +2,9 @@
 // edit for: snapshot fields, chain export format, clipboard wiring
 
 import REPORT from "../../../../../../report.js";
-import { isRiverScene } from "./Sim.js";
+import { isErosionScene, isRiverScene } from "./Sim.js";
 import { measureErosion } from "./erosion.js";
+import { measureBanks } from "./banks.js";
 
 const PROFILE_BANDS = 16;
 
@@ -24,16 +25,21 @@ export function formatParameters(sim, viewOpts = {}) {
     if (isRiverScene(sim.scene)) {
         const nx = sim.map ? sim.map.nx : 0;
         const ny = sim.map ? sim.map.ny : 0;
-        const mapView = viewOpts.mapView || (sim.scene === "erosion" ? "height" : "total");
+        const mapView = viewOpts.mapView || (isErosionScene(sim.scene) ? "height" : "total");
         lines.push(
             `terrain seed=${Math.round(P.terrainSeed)} noise=${num(P.noise, 3)} tilt=${num(P.tilt, 3)} nx=${nx} ny=${ny} mapView=${mapView}`
         );
         lines.push(
             `river spawnRate=${num(P.spawnRate, 0)} shrinkSpeed=${num(P.shrinkSpeed, 0)} gravity=${num(P.riverGravity, 0)} inertia=${num(P.inertia, 2)} bounce=${num(P.bounce, 2)} wallPush=${num(P.wallPush, 0)} particleSpread=${num(P.particleSpread, 0)} spawnSpread=${num(P.spawnSpread, 0)} maxSpeed=${num(P.maxSpeed, 0)} maxParticles=${Math.round(P.maxParticles)}`
         );
-        if (sim.scene === "erosion") {
+        if (isErosionScene(sim.scene)) {
             lines.push(
                 `erosion erodeRate=${num(P.erodeRate, 2)} depositRate=${num(P.depositRate, 2)} sedimentCapacity=${num(P.sedimentCapacity, 4)} sourceSediment=${num(P.sourceSediment, 2)} bankErode=${num(P.bankErode, 2)} bankResistance=${num(P.bankResistance, 0)} helicalShift=${num(P.helicalShift, 2)} bedSmooth=${num(P.bedSmooth, 2)} bankSlump=${num(P.bankSlump, 2)} bedFloor=${num(P.bedFloor, 3)}`
+            );
+        }
+        if (sim.scene === "banks") {
+            lines.push(
+                `banks segCapacity=${num(P.segCapacity, 3)} shoreExchange=${num(P.shoreExchange, 2)} bedExchange=${num(P.bedExchange, 2)} barHeight=${num(P.barHeight, 3)} bankDrift=${num(P.bankDrift, 2)} bankUndercut=${num(P.bankUndercut, 3)}`
             );
         }
     }
@@ -196,7 +202,7 @@ function buildRiverProfile(sim) {
 
 export function formatTopology(sim, viewOpts = {}) {
     const isRiver = isRiverScene(sim.scene);
-    const isErosion = sim.scene === "erosion";
+    const isErosion = isErosionScene(sim.scene);
     const lines = [formatParameters(sim, viewOpts)];
     const { nx, ny, nalive, nwall, npinned, adj, ea, eb, ealive, ewall, falive, farea, fperim, fP, friver, particles } = sim;
     let nodes = 0;
@@ -303,10 +309,16 @@ export function formatTopology(sim, viewOpts = {}) {
             `riverMetrics area=${num(riverArea, 0)} perim=${num(riverPerim, 0)} meanWidth=${num(prof.meanWidth, 1)} minWidth=${num(prof.minWidth, 1)} maxWidth=${num(prof.maxWidth, 1)} swing=${num(prof.swing, 1)} sinuosity=${num(prof.sinuosity, 3)}`
         );
         if (isErosion && sim.erosion && sim.map) {
-            const m = measureErosion(sim.erosion, sim);
+            const isBanks = sim.scene === "banks";
+            const m = isBanks ? measureBanks(sim.erosion, sim) : measureErosion(sim.erosion, sim);
             lines.push(
                 `erosionMetrics input=${num(m.input, 3)} eroded=${num(m.eroded, 3)} deposited=${num(m.deposited, 3)} suspended=${num(m.suspended, 3)} exported=${num(m.exported, 3)} terrainDelta=${num(m.terrainDelta, 3)} drift=${Number.isFinite(m.drift) ? m.drift.toExponential(2) : String(m.drift)} minDelta=${num(m.minDelta, 4)} maxDelta=${num(m.maxDelta, 4)} wetCells=${m.wetCells} wetRoughness=${num(m.wetRoughness, 5)} wetRoughness0=${num(m.wetRoughness0, 5)}`
             );
+            if (isBanks) {
+                lines.push(
+                    `bankMetrics bankStored=${num(m.bankStored, 3)} maxFill=${num(m.maxFill, 3)} overCapEdges=${m.overCapEdges} activeEdges=${m.activeEdges}`
+                );
+            }
         }
         lines.push(`spawn x=${num(sim.riverSpawnX, 1)} y=${num(sim.riverSpawnY, 1)} crownY=${num(sim.riverCrownY, 1)} face=${sim.riverFace}`);
         lines.push(...prof.rows);

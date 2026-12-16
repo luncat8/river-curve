@@ -1,4 +1,5 @@
-import { haloWidth, isRiverScene } from "./Sim";
+import { haloWidth, isErosionScene, isRiverScene } from "./Sim";
+import { edgeFill } from "./banks";
 const TWO_PI = Math.PI * 2;
 const HEIGHT_VIEW_RANGE = 0.15;
 const EROSION_HEIGHT_MIN = -0.025;
@@ -32,6 +33,14 @@ const DELTA_RAMP = [
 ];
 const SED_BAND_CUTS = [-1, 0.35, 0.65, 1.0, Infinity];
 const SED_BAND_FILLS = ["#86e4ff", "#d8f6ff", "#f6dc9b", "#ffb65c"];
+const BANK_BAND_CUTS = [-1, 0.25, 0.6, 1.0, Infinity];
+const BANK_BAND_STROKES = [
+    "rgba(220,242,255,0.82)",
+    "rgba(248,236,196,0.92)",
+    "rgba(252,196,92,0.96)",
+    "rgba(242,118,52,1.00)",
+];
+const BANK_BAND_WIDTHS = [1.5, 2.1, 2.7, 3.4];
 const terrainCache = {
     canvas: null,
     ctx: null,
@@ -218,7 +227,8 @@ export function render(ctx, sim, view, opts) {
     const { scale, ox, oy, dpr, w, h } = view;
     const { nx, ny, nalive, nwall, npinned, adj, ea, eb, ealive, ewall } = sim;
     const isRiver = isRiverScene(sim.scene);
-    const isErosion = sim.scene === "erosion";
+    const isErosion = isErosionScene(sim.scene);
+    const isBanks = sim.scene === "banks";
     const mapView = opts.mapView || (isErosion ? "height" : "total");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#05070b";
@@ -328,9 +338,52 @@ export function render(ctx, sim, view, opts) {
         ctx.lineWidth = isRiver ? 6 : 5;
         ctx.stroke();
     }
-    ctx.strokeStyle = isRiver ? "rgba(236,248,255,0.88)" : "rgba(222,238,255,0.58)";
-    ctx.lineWidth = isRiver ? 1.6 : 1.1;
-    ctx.stroke();
+    if (isBanks) {
+        if (!lite) {
+            ctx.beginPath();
+            for (let e = 0; e < nE; e++) {
+                if (!ealive[e] || ewall[e])
+                    continue;
+                const fill = edgeFill(sim, e);
+                if (fill <= 0.6)
+                    continue;
+                const a = ea[e];
+                const b = eb[e];
+                ctx.moveTo(nx[a], ny[a]);
+                ctx.lineTo(nx[b], ny[b]);
+            }
+            ctx.strokeStyle = "rgba(255,172,72,0.34)";
+            ctx.lineWidth = 6.8;
+            ctx.lineCap = "round";
+            ctx.stroke();
+        }
+        ctx.lineCap = "round";
+        for (let band = 0; band < 4; band++) {
+            const lo = BANK_BAND_CUTS[band];
+            const hi = BANK_BAND_CUTS[band + 1];
+            ctx.beginPath();
+            for (let e = 0; e < nE; e++) {
+                if (!ealive[e] || ewall[e])
+                    continue;
+                const fill = edgeFill(sim, e);
+                if (fill <= lo || fill > hi)
+                    continue;
+                const a = ea[e];
+                const b = eb[e];
+                ctx.moveTo(nx[a], ny[a]);
+                ctx.lineTo(nx[b], ny[b]);
+            }
+            ctx.strokeStyle = BANK_BAND_STROKES[band];
+            ctx.lineWidth = BANK_BAND_WIDTHS[band];
+            ctx.stroke();
+        }
+        ctx.lineCap = "butt";
+    }
+    else {
+        ctx.strokeStyle = isRiver ? "rgba(236,248,255,0.88)" : "rgba(222,238,255,0.58)";
+        ctx.lineWidth = isRiver ? 1.6 : 1.1;
+        ctx.stroke();
+    }
     // ---- border
     ctx.beginPath();
     for (let e = 0; e < nE; e++) {

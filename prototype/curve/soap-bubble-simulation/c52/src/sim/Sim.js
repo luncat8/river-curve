@@ -1,6 +1,8 @@
 import MAP from "../../../../../../map.js";
 import { bankMobility, createErosion, exchangeParticle, resetErosionBaseline, smoothRiverBed } from "./erosion.js";
-export const isRiverScene = (scene) => scene === "river" || scene === "erosion";
+import { addNodePressure, createBanks, edgeShrinkFactor, exchangeBedParticle, exchangeParticleHit, flushHitPush, invalidatePrevNode, nodeLoadMobility, recordHitPush, releaseEdgeSediment, resetBanks, smoothBanksBed, stepBanks } from "./banks.js";
+export const isRiverScene = (scene) => scene === "river" || scene === "erosion" || scene === "banks";
+export const isErosionScene = (scene) => scene === "erosion" || scene === "banks";
 /**
  * Plateau — a 2D film / cell simulation.
  *
@@ -44,6 +46,8 @@ const RIVER_DEPTH = 0.05;
 const RIVER_CORNER = 20;
 const RIVER_PUSH_BAND = 20;
 const RIVER_SPREAD_RANGE = 18;
+const BANKS_PUSH_BAND = 8;
+const BANKS_SPREAD_RANGE = 24;
 const RIVER_SLOPE_SCALE = 1000;
 const RIVER_IMPACT_GAIN = 0.9;
 export const defaultParams = () => ({
@@ -79,6 +83,12 @@ export const defaultParams = () => ({
     bedSmooth: 1.6,
     bankSlump: 0.55,
     bedFloor: -0.02,
+    segCapacity: 0.05,
+    shoreExchange: 3.0,
+    bedExchange: 0.12,
+    barHeight: 0.03,
+    bankDrift: 1.4,
+    bankUndercut: 0.022,
 });
 export const riverFlowDefaults = () => ({
     spawnRate: 22,
@@ -113,6 +123,34 @@ export const erosionDefaults = () => ({
     bedSmooth: 1.6,
     bankSlump: 0.55,
     bedFloor: -0.02,
+});
+export const banksDefaults = () => ({
+    spawnRate: 18,
+    shrinkSpeed: 28,
+    riverGravity: 145,
+    inertia: 0.74,
+    bounce: 0.36,
+    wallPush: 270,
+    particleSpread: 115,
+    spawnSpread: 11,
+    maxSpeed: 280,
+    maxParticles: 220,
+    erodeRate: 0.68,
+    depositRate: 0.74,
+    sedimentCapacity: 0.032,
+    sourceSediment: 0.45,
+    bankErode: 4.2,
+    bankResistance: 40,
+    helicalShift: 5.2,
+    bedSmooth: 0.14,
+    bankSlump: 0.12,
+    bedFloor: -0.02,
+    segCapacity: 0.05,
+    shoreExchange: 3.0,
+    bedExchange: 0.12,
+    barHeight: 0.03,
+    bankDrift: 1.4,
+    bankUndercut: 0.022,
 });
 function mulberry32(seed) {
     let a = seed | 0;
@@ -158,6 +196,7 @@ export class Sim {
         this.erest = [];
         this.ewall = [];
         this.ealive = [];
+        this.esed = [];
         this.freeEdges = [];
         // ---- cells
         this.fgas = [];
@@ -180,6 +219,8 @@ export class Sim {
         this.ly = new Float64Array(0);
         this.snx = new Float64Array(0);
         this.sny = new Float64Array(0);
+        this.snw = new Float64Array(0);
+        this.snf = new Float64Array(0);
         this.tTh = new Float64Array(16);
         this.tR = new Float64Array(16);
         this.tN = new Int32Array(16);
@@ -210,6 +251,7 @@ export class Sim {
         this.scene = "";
         this.map = null;
         this.erosion = null;
+        this.banks = null;
         this.mapSeed = NaN;
         this.mapNoise = NaN;
         this.mapTilt = NaN;
@@ -269,10 +311,14 @@ export class Sim {
             this.pinY[i] = y;
             this.adj[i].length = 0;
         }
+        if (this.scene === "banks" && this.banks)
+            invalidatePrevNode(this.banks, i);
         this.topo++;
         return i;
     }
     removeNode(i) {
+        if (this.scene === "banks" && this.banks)
+            invalidatePrevNode(this.banks, i);
         this.nalive[i] = 0;
         this.npinned[i] = 0;
         this.adj[i].length = 0;
@@ -290,6 +336,7 @@ export class Sim {
             this.erest.push(rest);
             this.ewall.push(wall);
             this.ealive.push(1);
+            this.esed.push(0);
         }
         else {
             this.ea[e] = a;
@@ -299,6 +346,7 @@ export class Sim {
             this.erest[e] = rest;
             this.ewall[e] = wall;
             this.ealive[e] = 1;
+            this.esed[e] = 0;
         }
         this.adj[a].push(e);
         this.adj[b].push(e);
@@ -306,6 +354,9 @@ export class Sim {
         return e;
     }
     removeEdge(e) {
+        if (this.scene === "banks" && this.esed[e] > 0)
+            releaseEdgeSediment(this, e, -1);
+        this.esed[e] = 0;
         unlink(this.adj[this.ea[e]], e);
         unlink(this.adj[this.eb[e]], e);
         this.ealive[e] = 0;
@@ -359,6 +410,8 @@ export class Sim {
         this.ly = new Float64Array(m);
         this.snx = new Float64Array(m);
         this.sny = new Float64Array(m);
+        this.snw = new Float64Array(m);
+        this.snf = new Float64Array(m);
     }
     // ------------------------------------------------------------------- border
     /**
@@ -581,16 +634,24 @@ export class Sim {
             changed = true;
             regenerated = true;
         }
-        if (this.scene === "erosion") {
+        if (isErosionScene(this.scene)) {
             if (!this.erosion) {
                 this.erosion = createErosion(this.map.nx, this.map.ny);
                 regenerated = true;
             }
+            if (this.scene === "banks" && !this.banks) {
+                this.banks = createBanks();
+            }
             if (regenerated) {
                 resetErosionBaseline(this.erosion, this.map);
-                // preserve ledger closure if terrain seed/noise is changed while particles are live
+                // preserve ledger closure if terrain seed/noise is changed while particles or banks hold sediment
                 for (let i = 0; i < this.particles.length; i++)
                     this.erosion.input += this.particles[i].sediment || 0;
+                if (this.scene === "banks") {
+                    for (let e = 0; e < this.ealive.length; e++)
+                        if (this.ealive[e] && !this.ewall[e])
+                            this.erosion.input += this.esed[e] || 0;
+                }
             }
         }
         if (tilt !== this.mapTilt) {
@@ -630,7 +691,7 @@ export class Sim {
         const h0 = h[i00] + (h[ix1 + iy * map.nx] - h[i00]) * fx;
         const h1 = h[ix + iy1 * map.nx] + (h[ix1 + iy1 * map.nx] - h[ix + iy1 * map.nx]) * fx;
         out.height = h0 + (h1 - h0) * fy;
-        if (this.scene === "erosion" && this.erosion) {
+        if (isErosionScene(this.scene) && this.erosion) {
             const ih = this.erosion.initialHeights;
             const d0 = ih[i00] + (ih[ix1 + iy * map.nx] - ih[i00]) * fx;
             const d1 = ih[ix + iy1 * map.nx] + (ih[ix1 + iy1 * map.nx] - ih[ix + iy1 * map.nx]) * fx;
@@ -653,7 +714,7 @@ export class Sim {
         const parts = this.particles;
         const last = parts.length - 1;
         const dead = parts[index];
-        if (this.scene === "erosion" && this.erosion && dead.sediment > 0)
+        if (isErosionScene(this.scene) && this.erosion && dead.sediment > 0)
             this.erosion.exported += dead.sediment;
         dead.sediment = 0;
         if (index !== last)
@@ -717,7 +778,7 @@ export class Sim {
         p.bankX = 0;
         p.bankY = 0;
         p.bankW = 0;
-        if (this.scene === "erosion" && this.erosion) {
+        if (isErosionScene(this.scene) && this.erosion) {
             const sed = Math.max(0, P.sourceSediment) * Math.max(0, P.sedimentCapacity) * 0.56;
             p.sediment = sed;
             this.erosion.input += sed;
@@ -741,7 +802,7 @@ export class Sim {
         if (this.spawnAccum > 2)
             this.spawnAccum = 2;
     }
-    advanceRiverParticles(dt, checkFace, isErosion = false, frameEl = 0) {
+    advanceRiverParticles(dt, checkFace, isErosion = false, frameEl = 0, isBanks = false) {
         const parts = this.particles;
         const n = parts.length;
         if (n === 0)
@@ -759,7 +820,7 @@ export class Sim {
         const t = this.terrainScratch;
         // soft pairwise spacing gives the stream finite width that grows with discharge
         if (spread > 0 && n > 1) {
-            const range = RIVER_SPREAD_RANGE;
+            const range = isBanks ? BANKS_SPREAD_RANGE : RIVER_SPREAD_RANGE;
             const range2 = range * range;
             const kdt = spread * dt;
             for (let i = 0; i < n; i++) {
@@ -831,21 +892,28 @@ export class Sim {
                     }
                 }
             }
-            this.resolveParticleContact(p, p.previousX, p.previousY, 1 + bounce, isErosion, invMaxSpeed);
+            this.resolveParticleContact(p, p.previousX, p.previousY, 1 + bounce, isErosion, invMaxSpeed, isBanks);
             if (er) {
                 const curSpeed = Math.hypot(p.vx, p.vy);
-                if (prevSpeed > 6 && curSpeed > 6) {
-                    const turn = (prevVx * p.vy - prevVy * p.vx) / (prevSpeed * curSpeed);
-                    const nextBend = p.bend * bendDecay + turn * 2.2;
-                    p.bend = nextBend < -1 ? -1 : nextBend > 1 ? 1 : nextBend;
-                }
-                else {
-                    p.bend *= bendDecay;
+                if (!isBanks) {
+                    if (prevSpeed > 6 && curSpeed > 6) {
+                        const turn = (prevVx * p.vy - prevVy * p.vx) / (prevSpeed * curSpeed);
+                        const nextBend = p.bend * bendDecay + turn * 2.2;
+                        p.bend = nextBend < -1 ? -1 : nextBend > 1 ? 1 : nextBend;
+                    }
+                    else {
+                        p.bend *= bendDecay;
+                    }
                 }
                 if (checkFace && frameEl > 0) {
-                    const scale = dt / frameEl;
-                    p.bankW *= scale;
-                    exchangeParticle(er, this, p, prevSpeed > curSpeed ? prevSpeed : curSpeed, frameEl);
+                    if (isBanks) {
+                        exchangeBedParticle(er, this, p, curSpeed, frameEl);
+                    }
+                    else {
+                        const scale = dt / frameEl;
+                        p.bankW *= scale;
+                        exchangeParticle(er, this, p, prevSpeed > curSpeed ? prevSpeed : curSpeed, frameEl);
+                    }
                     p.bankX = 0;
                     p.bankY = 0;
                     p.bankW = 0;
@@ -891,7 +959,7 @@ export class Sim {
                 if (face >= 0 && this.friver[face]) {
                     p.face = face;
                     // let tiny disconnected oxbow puddles evaporate smoothly instead of holding immortal blisters open
-                    if (er && this.riverFace >= 0 && face !== this.riverFace && this.farea[face] < 2600 && ((p.born + ((this.time * 60) | 0)) & 15) === 0) {
+                    if (er && this.riverFace >= 0 && face !== this.riverFace && this.farea[face] < 2600 && ((p.born + ((this.time * 60) | 0)) & (isBanks ? 3 : 15)) === 0) {
                         this.recycleParticle(i);
                     }
                 }
@@ -902,14 +970,18 @@ export class Sim {
             }
         }
     }
-    applyRiverShrink(vx, vy) {
+    applyRiverShrink(vx, vy, isBanks = false) {
         const shrink = this.params.shrinkSpeed;
         if (!(shrink > 0))
             return;
-        const { nx, ny, nalive, nwall, npinned, ea, eb, eL, eR, ealive, ewall, friver, snx, sny } = this;
+        const { nx, ny, nalive, nwall, npinned, ea, eb, eL, eR, ealive, ewall, friver, snx, sny, snw, snf } = this;
         const nN = nx.length;
         snx.fill(0, 0, nN);
         sny.fill(0, 0, nN);
+        if (isBanks) {
+            snw.fill(0, 0, nN);
+            snf.fill(0, 0, nN);
+        }
         const nE = ea.length;
         for (let e = 0; e < nE; e++) {
             if (!ealive[e] || ewall[e])
@@ -932,6 +1004,14 @@ export class Sim {
             sny[a] += iy;
             snx[b] += ix;
             sny[b] += iy;
+            if (isBanks) {
+                const len = Math.hypot(dx, dy);
+                const sf = edgeShrinkFactor(this, e, rL ? L : R);
+                snw[a] += len;
+                snf[a] += len * sf;
+                snw[b] += len;
+                snf[b] += len * sf;
+            }
         }
         const sx = this.riverSpawnX;
         const sy = this.riverCrownY + 6;
@@ -949,23 +1029,26 @@ export class Sim {
             const dy = ny[i] - sy;
             const d2 = dx * dx + dy * dy;
             const taper = d2 < protectR2 ? Math.sqrt(d2) / protectR : 1;
-            const k = (shrink * taper) / m;
+            const gate = isBanks && snw[i] > 1e-6 ? snf[i] / snw[i] : 1;
+            const k = (shrink * taper * gate) / m;
             vx[i] += ix * k;
             vy[i] += iy * k;
         }
     }
-    applyRiverParticleForces(ux, uy, isErosion = false) {
+    applyRiverParticleForces(ux, uy, isErosion = false, isBanks = false) {
         const parts = this.particles;
         const nP = parts.length;
         if (nP === 0)
             return;
         const wallPush = this.params.wallPush;
+        const { nx, ny, nalive, nwall, npinned } = this;
+        const nN = nx.length;
+        if (isBanks)
+            flushHitPush(this.banks, ux, uy, nN);
         if (!(wallPush > 0))
             return;
         const resist = isErosion ? this.params.bankResistance : 0;
-        const { nx, ny, nalive, nwall, npinned } = this;
-        const nN = nx.length;
-        const band = RIVER_PUSH_BAND;
+        const band = isBanks ? BANKS_PUSH_BAND : RIVER_PUSH_BAND;
         const invBand = 1 / band;
         for (let q = 0; q < nP; q++) {
             const p = parts[q];
@@ -1003,14 +1086,22 @@ export class Sim {
                 const push = wallPush + (approach > 0 ? approach * RIVER_IMPACT_GAIN : 0);
                 let mob = 1;
                 if (isErosion) {
-                    mob = resist > 0 && w > 0.2 ? bankMobility(this, nx[i], ny[i], dirX, dirY, resist) : 1;
-                    // leaning into a hill-resisted bank focuses particle erosion outward into that hill
-                    const focus = w2 * (0.35 + 1.15 * (1 - mob));
-                    p.bankX += dirX * focus;
-                    p.bankY += dirY * focus;
-                    p.bankW += focus;
+                    const mobGate = isBanks ? 0.05 : 0.2;
+                    mob = resist > 0 && w > mobGate ? bankMobility(this, nx[i], ny[i], dirX, dirY, resist) : 1;
+                    if (isBanks) {
+                        if (w > mobGate)
+                            mob = Math.max(0.06, mob * nodeLoadMobility(this, i));
+                        addNodePressure(this.banks, this, i, w2 * (0.05 + (approach > 0 ? approach * 0.0018 : 0)));
+                    }
+                    else {
+                        // leaning into a hill-resisted bank focuses particle erosion outward into that hill
+                        const focus = w2 * (0.35 + 1.15 * (1 - mob));
+                        p.bankX += dirX * focus;
+                        p.bankY += dirY * focus;
+                        p.bankW += focus;
+                    }
                 }
-                const strength = push * w2 * mob;
+                const strength = (isBanks ? push * 0.62 : push) * w2 * mob;
                 ux[i] += dirX * strength;
                 uy[i] += dirY * strength;
             }
@@ -1073,7 +1164,7 @@ export class Sim {
         }
         return lists[i];
     }
-    resolveParticleContact(particle, fromX, fromY, bounceFactor = 1.86, recordBank = false, invMaxSpeed = 0) {
+    resolveParticleContact(particle, fromX, fromY, bounceFactor = 1.86, recordBank = false, invMaxSpeed = 0, isBanks = false) {
         const { nx, ny, ea, eb, eL, eR } = this;
         const radius = particle.radius + 0.2;
         const radius2 = radius * radius;
@@ -1081,6 +1172,7 @@ export class Sim {
             let bestEdge = -1;
             let bestX = 0;
             let bestY = 0;
+            let bestT = 0.5;
             let bestD2 = radius2;
             const scan = this.filmScan(particle.face);
             for (let k = 0; k < scan.length; k++) {
@@ -1104,6 +1196,7 @@ export class Sim {
                     bestEdge = e;
                     bestX = qx;
                     bestY = qy;
+                    bestT = t;
                 }
             }
             if (bestEdge < 0)
@@ -1140,7 +1233,12 @@ export class Sim {
             }
             const normalSpeed = particle.vx * normalX + particle.vy * normalY;
             if (normalSpeed < 0) {
-                if (recordBank) {
+                if (isBanks) {
+                    exchangeParticleHit(this.banks, this, particle, bestEdge, Math.hypot(particle.vx, particle.vy), normalSpeed);
+                    const pushMag = this.params.wallPush * 1.25 + (-normalSpeed) * 3.0;
+                    recordHitPush(this.banks, this, bestEdge, bestT, -normalX, -normalY, pushMag);
+                }
+                else if (recordBank) {
                     const imp = 0.5 + (-normalSpeed) * invMaxSpeed;
                     particle.bankX -= normalX * imp;
                     particle.bankY -= normalY * imp;
@@ -1171,7 +1269,7 @@ export class Sim {
         this.smoothAccum = 0;
         this.scanFaces.length = this.scanTops.length = this.scanLists.length = 0;
         this.ea.length = this.eb.length = this.eL.length = this.eR.length = 0;
-        this.erest.length = this.ewall.length = this.ealive.length = 0;
+        this.erest.length = this.ewall.length = this.ealive.length = this.esed.length = 0;
         this.freeEdges.length = 0;
         this.fgas.length = this.farea.length = this.fperim.length = this.fP.length = 0;
         this.falive.length = this.fhue.length = this.fbloom.length = this.friver.length = 0;
@@ -1258,6 +1356,8 @@ export class Sim {
             }
             for (let i = 0; i < 10; i++)
                 this.spawnRiverParticle(i * 3);
+            if (scene === "banks" && this.banks)
+                resetBanks(this.banks, this);
         }
         // every enclosed bubble swells a little at start (a lot for foam)
         if (!isRiverScene(scene)) {
@@ -1326,7 +1426,13 @@ export class Sim {
         this.adj[m].push(e);
         const rest = this.erest[e];
         this.erest[e] = rest * t;
-        this.addEdge(m, b, this.eL[e], this.eR[e], wall, rest * (1 - t));
+        const sed = this.esed[e];
+        const e2 = this.addEdge(m, b, this.eL[e], this.eR[e], wall, rest * (1 - t));
+        if (sed > 0) {
+            const first = sed * t;
+            this.esed[e] = first;
+            this.esed[e2] = sed - first;
+        }
         return m;
     }
     /** subdivide with a 4-point (cubic) midpoint so curves stay smooth */
@@ -1493,6 +1599,14 @@ export class Sim {
                     erest[e1] = erest[e];
                 if (ewall[e])
                     ewall[e1] = 1;
+                if (this.scene === "banks") {
+                    if (this.esed[e] > 0) {
+                        this.esed[e1] += this.esed[e];
+                        this.esed[e] = 0;
+                    }
+                    if (ewall[e1] && this.esed[e1] > 0)
+                        releaseEdgeSediment(this, e1, -1);
+                }
                 this.removeEdge(e);
                 this.dirty = true;
             }
@@ -1505,6 +1619,8 @@ export class Sim {
             }
         }
         this.removeNode(q);
+        if (this.scene === "banks" && this.banks)
+            invalidatePrevNode(this.banks, p);
         if (pinned) {
             npinned[p] = 1;
             pinX[p] = pinnedX;
@@ -2184,10 +2300,11 @@ export class Sim {
     }
     substep(dt, checkFace = true, frameEl = dt) {
         const isRiver = isRiverScene(this.scene);
-        const isErosion = this.scene === "erosion";
+        const isErosion = isErosionScene(this.scene);
+        const isBanks = this.scene === "banks";
         if (isRiver) {
             this.spawnRiverParticles(dt);
-            this.advanceRiverParticles(dt, checkFace, isErosion, frameEl);
+            this.advanceRiverParticles(dt, checkFace, isErosion, frameEl, isBanks);
         }
         else {
             this.advanceParticles(dt);
@@ -2266,7 +2383,7 @@ export class Sim {
             erest[e] = rest + (len - rest) * creep;
         }
         if (isRiver)
-            this.applyRiverShrink(vx, vy);
+            this.applyRiverShrink(vx, vy, isBanks);
         // ---- smoothness (4th order, leaves broad shapes alone) + even spacing
         for (let i = 0; i < nN; i++) {
             const ai = adj[i];
@@ -2458,7 +2575,7 @@ export class Sim {
             }
         }
         if (isRiver)
-            this.applyRiverParticleForces(ux, uy, isErosion);
+            this.applyRiverParticleForces(ux, uy, isErosion, isBanks);
         else
             this.applyParticleForces(ux, uy);
         // ---- integrate (over-damped): dry friction threshold, slow speed caps
@@ -2547,9 +2664,11 @@ export class Sim {
                     const d = Math.sqrt(d2);
                     const ux_ = d > 1e-6 ? dx / d : 0;
                     const uy_ = d > 1e-6 ? dy / d : -1;
-                    if (isErosion && P.bankResistance > 0) {
+                    if (isErosion && (P.bankResistance > 0 || isBanks)) {
                         const overlap = minDistance - d;
-                        const mob = bankMobility(this, x, y, ux_, uy_, P.bankResistance);
+                        let mob = P.bankResistance > 0 ? bankMobility(this, x, y, ux_, uy_, P.bankResistance) : 1;
+                        if (isBanks)
+                            mob = Math.max(0.06, mob * nodeLoadMobility(this, i));
                         x += ux_ * overlap * mob;
                         y += uy_ * overlap * mob;
                         particle.x -= ux_ * overlap * (1 - mob);
@@ -2718,7 +2837,8 @@ export class Sim {
     }
     frame(elapsed) {
         const isRiver = isRiverScene(this.scene);
-        const isErosion = this.scene === "erosion";
+        const isErosion = isErosionScene(this.scene);
+        const isBanks = this.scene === "banks";
         if (isRiver)
             this.syncTerrain();
         const br = this.brush;
@@ -2753,9 +2873,14 @@ export class Sim {
         if (this.dirty)
             this.rebuildFaces();
         if (isErosion && this.erosion) {
+            if (isBanks && this.banks)
+                stepBanks(this.banks, this.erosion, this, el);
             this.smoothAccum += el;
             if (this.smoothAccum >= 0.05) {
-                smoothRiverBed(this.erosion, this, this.smoothAccum);
+                if (isBanks)
+                    smoothBanksBed(this.erosion, this, this.smoothAccum);
+                else
+                    smoothRiverBed(this.erosion, this, this.smoothAccum);
                 this.smoothAccum = 0;
             }
             if (this.erosion.dirty) {

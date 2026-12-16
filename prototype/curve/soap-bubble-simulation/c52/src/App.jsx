@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MAP_NX, MAP_NY, Sim, defaultParams, erosionDefaults, isRiverScene, riverFlowDefaults } from "./sim/Sim";
+import { MAP_NX, MAP_NY, Sim, banksDefaults, defaultParams, erosionDefaults, isErosionScene, isRiverScene, riverFlowDefaults } from "./sim/Sim";
 import { render } from "./sim/render";
 import { copyText, formatParameters, formatTopology } from "./sim/report";
 import Panel from "./components/Panel";
@@ -37,13 +37,19 @@ const RIVER_DEFAULT_KEYS = [
     "bedSmooth",
     "bankSlump",
     "bedFloor",
+    "segCapacity",
+    "shoreExchange",
+    "bedExchange",
+    "barHeight",
+    "bankDrift",
+    "bankUndercut",
 ];
 /** touch screens have no hover and no right button: a tap should only push by default */
 const COARSE = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 const START_TOOL = COARSE ? "none" : "add";
-const START_SCENE = "erosion";
+const START_SCENE = "banks";
 const START_MAP_VIEW = "height";
-const initialParams = () => ({ ...defaultParams(), ...erosionDefaults() });
+const initialParams = () => ({ ...defaultParams(), ...banksDefaults() });
 export default function App() {
     const wrapRef = useRef(null);
     const canvasRef = useRef(null);
@@ -84,6 +90,7 @@ export default function App() {
         inRiver: false,
         eroded: 0,
         deposited: 0,
+        bank: 0,
     });
     const onParam = useCallback((k, v) => {
         simParams.current[k] = v;
@@ -93,7 +100,9 @@ export default function App() {
     }, []);
     const onResetRiverDefaults = useCallback(() => {
         const fresh = defaultParams();
-        if (sceneRef.current === "erosion")
+        if (sceneRef.current === "banks")
+            Object.assign(fresh, banksDefaults());
+        else if (sceneRef.current === "erosion")
             Object.assign(fresh, erosionDefaults());
         for (const k of RIVER_DEFAULT_KEYS)
             simParams.current[k] = fresh[k];
@@ -104,7 +113,7 @@ export default function App() {
             return next;
         });
         if (isRiverScene(simRef.current?.scene))
-            simRef.current.syncTerrain(sceneRef.current === "erosion");
+            simRef.current.syncTerrain(isErosionScene(sceneRef.current));
     }, []);
     const flashCopy = useCallback((kind, text) => {
         copyText(text);
@@ -179,7 +188,7 @@ export default function App() {
     const onScene = useCallback((s) => {
         const prev = sceneRef.current;
         if (s !== prev && isRiverScene(s)) {
-            const preset = s === "erosion" ? erosionDefaults() : riverFlowDefaults();
+            const preset = s === "banks" ? banksDefaults() : s === "erosion" ? erosionDefaults() : riverFlowDefaults();
             Object.assign(simParams.current, preset);
             setParams((p) => ({ ...p, ...preset }));
             if (s === "river" && viewOpts.current.mapView === "delta") {
@@ -187,7 +196,7 @@ export default function App() {
                 setMapView("total");
             }
             else if (!mapViewManual.current) {
-                const nextView = s === "erosion" ? "height" : "total";
+                const nextView = isErosionScene(s) ? "height" : "total";
                 viewOpts.current.mapView = nextView;
                 setMapView(nextView);
             }
@@ -261,7 +270,8 @@ export default function App() {
                     const f = sim.hoverFace;
                     const pr = probeScratch.current;
                     const inRiverScene = isRiverScene(sim.scene);
-                    const inErosion = sim.scene === "erosion" && !!sim.erosion;
+                    const inErosion = isErosionScene(sim.scene) && !!sim.erosion;
+                    const inBanks = sim.scene === "banks" && !!sim.banks;
                     if (inRiverScene && f >= 0)
                         sim.sampleTerrain(c.x, c.y, pr);
                     setHud({
@@ -280,6 +290,7 @@ export default function App() {
                         inRiver: inRiverScene && f >= 0 && sim.friver[f] === 1,
                         eroded: inErosion ? sim.erosion.eroded : 0,
                         deposited: inErosion ? sim.erosion.deposited : 0,
+                        bank: inBanks ? sim.banks.bankStored : 0,
                     });
                 }
             }
@@ -435,7 +446,8 @@ export default function App() {
         leave();
     };
     const isRiver = isRiverScene(scene);
-    const isErosion = scene === "erosion";
+    const isErosion = isErosionScene(scene);
+    const isBanks = scene === "banks";
     return (<div className="flex h-dvh w-screen select-none flex-col overflow-hidden bg-[#05070b] font-mono text-[#dfe8f2] md:flex-row">
       <Panel open={open} onToggle={() => setOpen((o) => !o)} params={params} onParam={onParam} scene={scene} onScene={onScene} onReset={() => build(sceneRef.current)} onResetRiverDefaults={onResetRiverDefaults} primary={primary} onPrimary={onPrimary} mapView={mapView} onMapView={(v) => {
             mapViewManual.current = true;
@@ -460,7 +472,9 @@ export default function App() {
 
           <div aria-hidden={touched} className={"pointer-events-none absolute inset-x-0 bottom-8 flex justify-center px-4 transition-opacity duration-700 " +
             (touched ? "opacity-0" : "opacity-100")}>
-            {isErosion ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+            {isBanks ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+                banks shift <span className="text-[#dcf2ff]">white</span> → <span className="text-[#fcc45c]">gold</span> → <span className="text-[#f27634]">amber</span> as they load · shrinking shores deposit raised bars
+              </p>) : isErosion ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
                 <span className="text-[#86e4ff]">cyan</span> cuts outer hills · <span className="text-[#ffb65c]">gold</span> deposits inner bars · move pointer to nudge banks
               </p>) : isRiver ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
                 particles roll downhill and shape shrinking banks&nbsp;·&nbsp;move pointer to push walls
@@ -484,6 +498,9 @@ export default function App() {
             {isErosion && (<span className="hidden md:inline">
                 cut <span className="text-[#86e4ff]">{hud.eroded.toFixed(1)}</span>
                 &nbsp;fill <span className="text-[#ffb65c]">{hud.deposited.toFixed(1)}</span>
+                {isBanks && (<>
+                    &nbsp;bank <span className="text-[#f27634]">{hud.bank.toFixed(1)}</span>
+                  </>)}
               </span>)}
             <span>
               cells <span className="text-white/80">{hud.cells}</span>

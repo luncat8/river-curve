@@ -1,5 +1,6 @@
-import { isRiverScene } from "../sim/Sim";
+import { isErosionScene, isRiverScene } from "../sim/Sim";
 const SCENES = [
+    { id: "banks", label: "Banks" },
     { id: "erosion", label: "Erosion" },
     { id: "river", label: "River" },
     { id: "particles", label: "Particles" },
@@ -9,6 +10,7 @@ const SCENES = [
     { id: "void", label: "Void" },
 ];
 const SCENE_NOTES = {
+    banks: "Bank segments store eroded sediment, exchange it with passing water, drift downhill, and deposit raised point bars as shores shrink.",
     erosion: "River flow erodes hills behind outer banks (cyan), deposits golden point bars inside bends, and gradually smooths the wet riverbed.",
     river: "Particles spawn below the pinned crown, roll downhill along total height gradient, and shape shrinking walls into river banks.",
     particles: "A circular film pinned at its crown. Flying particles push the film and bounce from it.",
@@ -56,13 +58,14 @@ function Section({ title, action, children }) {
     </section>);
 }
 function Seg(props) {
-    const { value, options, onChange, label, cols, fullFirst } = props;
+    const { value, options, onChange, label, cols, fullFirst, topPair } = props;
     const count = cols || options.length;
     return (<div role="group" aria-label={label} className="grid gap-px overflow-hidden rounded-[3px] border border-white/15 bg-white/15" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
       {options.map((o, idx) => {
             const on = value === o.id;
+            const span = topPair ? (idx < 2 ? "col-span-3 " : "col-span-2 ") : (fullFirst && idx === 0 ? "col-span-full " : "");
             return (<button key={o.id} type="button" aria-pressed={on} onClick={() => onChange(o.id)} className={"px-1 py-[7px] text-[11px] leading-none transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#ffb86b] " +
-                    (fullFirst && idx === 0 ? "col-span-full " : "") +
+                    span +
                     (on ? "bg-[#ffb86b] text-[#0a0d13]" : "bg-[#0a0e15] text-white/60 hover:bg-[#111724] hover:text-white")}>
             {o.label}
           </button>);
@@ -101,7 +104,8 @@ export default function Panel(props) {
     const { open, onToggle, params, onParam, scene, onScene, onReset, onResetRiverDefaults, primary, onPrimary, mapView, onMapView, onCopyParams, onCopyTopology, copied } = props;
     const m = params.magnet;
     const isRiver = isRiverScene(scene);
-    const isErosion = scene === "erosion";
+    const isErosion = isErosionScene(scene);
+    const isBanks = scene === "banks";
     const bumpSeed = (delta) => onParam("terrainSeed", Math.max(0, Math.round(params.terrainSeed) + delta));
     const randSeed = () => onParam("terrainSeed", Math.floor(Math.random() * 9999) + 1);
     return (<aside className="z-10 flex shrink-0 flex-col border-b border-white/10 bg-[#080b11] md:h-full md:w-[312px] md:border-b-0 md:border-r">
@@ -123,7 +127,7 @@ export default function Panel(props) {
 
       <div className={(open ? "block" : "hidden") + " panel-scroll max-h-[46dvh] overflow-y-auto md:block md:max-h-none md:flex-1"}>
         <Section title="Scene">
-          <Seg label="Scene" value={scene} options={SCENES} cols={3} fullFirst onChange={onScene}/>
+          <Seg label="Scene" value={scene} options={SCENES} cols={6} topPair onChange={onScene}/>
           <p className="mt-2.5 min-h-[2.6em] text-[11px] leading-snug text-white/40">{SCENE_NOTES[scene]}</p>
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button type="button" onClick={onReset} className="rounded-[3px] border border-white/15 px-2 py-[7px] text-[11px] leading-none text-white/70 transition-colors hover:border-white/40 hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#ffb86b]">
@@ -167,19 +171,32 @@ export default function Panel(props) {
               </div>
             </Section>
 
+            {isBanks && (<Section title="Bank Sediment" action={<button type="button" onClick={onResetRiverDefaults} className="text-[10px] uppercase tracking-[0.14em] text-white/40 transition-colors hover:text-[#ffb86b]">
+                    defaults
+                  </button>}>
+                <div className="space-y-3.5">
+                  <Slider label="Segment capacity" note="sediment per bank segment · over-cap slows cut and speeds fill" value={params.segCapacity} min={0.01} max={0.25} step={0.005} format={(v) => v.toFixed(3)} onChange={(v) => onParam("segCapacity", v)}/>
+                  <Slider label="Bar height" note="target terrace height deposited above local river bed on shrink" value={params.barHeight} min={0} max={0.06} step={0.002} format={(v) => `+${v.toFixed(3)}`} onChange={(v) => onParam("barHeight", v)}/>
+                  <Slider label="Shore exchange" note="particle ↔ bank transfer on wall hits and nearby gliding" value={params.shoreExchange} min={0} max={8} step={0.1} format={(v) => v.toFixed(1)} onChange={(v) => onParam("shoreExchange", v)}/>
+                  <Slider label="Riverbed exchange" note="gentler particle ↔ riverbed transfer (keep below shore exchange)" value={params.bedExchange} min={0} max={2} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bedExchange", v)}/>
+                  <Slider label="Alongshore drift" note="segment-to-segment sediment transport down the height gradient" value={params.bankDrift} min={0} max={4} step={0.05} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bankDrift", v)}/>
+                  <Slider label="Bank undercut" note="slight extra shave depth below local bed on pressed outer bends" value={params.bankUndercut} min={0} max={0.04} step={0.002} format={(v) => v.toFixed(3)} onChange={(v) => onParam("bankUndercut", v)}/>
+                </div>
+              </Section>)}
+
             {isErosion && (<Section title="Erosion & Sediment" action={<button type="button" onClick={onResetRiverDefaults} className="text-[10px] uppercase tracking-[0.14em] text-white/40 transition-colors hover:text-[#ffb86b]">
                     defaults
                   </button>}>
                 <div className="space-y-3.5">
-                  <Slider label="Erosion rate" note="how quickly undersaturated flow cuts terrain and banks" value={params.erodeRate} min={0} max={2.5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("erodeRate", v)}/>
-                  <Slider label="Deposition rate" note="how quickly loaded flow drops sediment (point bars)" value={params.depositRate} min={0} max={2.5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("depositRate", v)}/>
+                  <Slider label="Erosion rate" note={isBanks ? "how fast pressed outer segments shave ground into bank storage" : "how quickly undersaturated flow cuts terrain and banks"} value={params.erodeRate} min={0} max={3} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("erodeRate", v)}/>
+                  <Slider label="Deposition rate" note={isBanks ? "how fast shrinking or overloaded segments deposit raised bars" : "how quickly loaded flow drops sediment (point bars)"} value={params.depositRate} min={0} max={2.5} step={0.01} format={(v) => v.toFixed(2)} onChange={(v) => onParam("depositRate", v)}/>
                   <Slider label="Sediment capacity" note="scales total load carried per particle (cyan → gold)" value={params.sedimentCapacity} min={0} max={0.08} step={0.001} format={(v) => v.toFixed(3)} onChange={(v) => onParam("sedimentCapacity", v)}/>
                   <Slider label="Source sediment" note="initial load at spawn · lower cuts harder near crown" value={params.sourceSediment} min={0} max={1} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("sourceSediment", v)}/>
-                  <Slider label="Outer-bank cut" note="extra erosion focus where flow presses or curves into hills" value={params.bankErode} min={0} max={8} step={0.1} format={(v) => `×${v.toFixed(1)}`} onChange={(v) => onParam("bankErode", v)}/>
+                  {!isBanks && <Slider label="Outer-bank cut" note="extra erosion focus where flow presses or curves into hills" value={params.bankErode} min={0} max={8} step={0.1} format={(v) => `×${v.toFixed(1)}`} onChange={(v) => onParam("bankErode", v)}/>}
                   <Slider label="Hill resistance" note="how strongly higher hills hold back pushing walls until eaten" value={params.bankResistance} min={0} max={120} step={2} format={(v) => v.toFixed(0)} onChange={(v) => onParam("bankResistance", v)}/>
-                  <Slider label="Helical bar shift" note="shifts deposited silt toward the inside of each bend" value={params.helicalShift} min={0} max={10} step={0.2} format={(v) => `${v.toFixed(1)} c`} onChange={(v) => onParam("helicalShift", v)}/>
-                  <Slider label="Bed smoothing" note="gradually levels stored heights inside the wet riverbed" value={params.bedSmooth} min={0} max={5} step={0.1} format={(v) => v.toFixed(1)} onChange={(v) => onParam("bedSmooth", v)}/>
-                  <Slider label="Bank slumping" note="relaxes steep dry bank edges into the wet channel" value={params.bankSlump} min={0} max={2.5} step={0.05} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bankSlump", v)}/>
+                  {!isBanks && <Slider label="Helical bar shift" note="shifts deposited silt toward the inside of each bend" value={params.helicalShift} min={0} max={10} step={0.2} format={(v) => `${v.toFixed(1)} c`} onChange={(v) => onParam("helicalShift", v)}/>}
+                  <Slider label="Bed smoothing" note="gradually levels stored heights inside the wet riverbed" value={params.bedSmooth} min={0} max={5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bedSmooth", v)}/>
+                  <Slider label="Bank slumping" note="relaxes steep dry bank edges into the wet channel" value={params.bankSlump} min={0} max={2.5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bankSlump", v)}/>
                   <Slider label="Bed floor" note="minimum carved stored height (below live tilt)" value={params.bedFloor} min={-0.06} max={0.02} step={0.002} format={(v) => v.toFixed(3)} onChange={(v) => onParam("bedFloor", v)}/>
                 </div>
               </Section>)}
@@ -189,7 +206,7 @@ export default function Panel(props) {
                 </button>}>
               <div className="space-y-3.5">
                 <Slider label="Spawn rate" note="particles released per second near the pinned crown" value={params.spawnRate} min={0} max={60} step={1} format={(v) => `${v.toFixed(0)} /s`} onChange={(v) => onParam("spawnRate", v)}/>
-                <Slider label="Wall shrink speed" note="how fast banks pull inward around the stream" value={params.shrinkSpeed} min={0} max={80} step={1} format={(v) => `${v.toFixed(0)} px/s`} onChange={(v) => onParam("shrinkSpeed", v)}/>
+                <Slider label="Wall shrink speed" note={isBanks ? "stocked shores retreat briskly to build bars · empty shores shrink slowly" : "how fast banks pull inward around the stream"} value={params.shrinkSpeed} min={0} max={80} step={1} format={(v) => `${v.toFixed(0)} px/s`} onChange={(v) => onParam("shrinkSpeed", v)}/>
                 <Slider label="Gravity" note="downhill pull along the total height gradient" value={params.riverGravity} min={0} max={350} step={5} format={(v) => v.toFixed(0)} onChange={(v) => onParam("riverGravity", v)}/>
                 <Slider label="Inertia" note="low tracks steepest slope · high carries momentum into bends" value={params.inertia} min={0.02} max={2} step={0.02} format={(v) => `${v.toFixed(2)} s`} onChange={(v) => onParam("inertia", v)}/>
                 <Slider label="Wall bounce" note="0 slides along banks · 1 reflects elastically" value={params.bounce} min={0} max={1} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bounce", v)}/>
