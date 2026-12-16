@@ -104,9 +104,12 @@ const MAP = {
 		map.reserve.fill(map.depth);
 	},
 
-	// tilt is a live read-time potential: heights stay untilted so regeneration and the mass invariant never see it
+	// live tilt ramp in height units (same scale as noise amplitude): +map.tilt on the top row,
+	// -map.tilt on the bottom row, mean zero; heights stay untilted so regeneration and the mass invariant never see it
 	tiltAt(map, i) {
-		return map.tilt * (1 - ((i / map.nx) | 0) / (map.ny - 1));
+		const last = map.ny - 1;
+		if (!(last > 0) || !map.tilt) return 0;
+		return map.tilt * (1 - 2 * ((i / map.nx) | 0) / last);
 	},
 
 	ground(map, i) {

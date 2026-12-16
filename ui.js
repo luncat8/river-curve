@@ -59,7 +59,18 @@ const UI = {
 		row.append(head, input);
 		this.addRow(spec.id, row);
 		this.rows.set(`${spec.id}-input`, input);
+		this.rows.set(`${spec.id}-value`, value);
+		this.rows.set(`${spec.id}-format`, format);
 		return input;
+	},
+
+	// write a slider from code: input position and formatted label follow
+	setSliderValue(id, value) {
+		const input = this.rows.get(`${id}-input`);
+		if (input) input.value = value;
+		const label = this.rows.get(`${id}-value`);
+		const format = this.rows.get(`${id}-format`);
+		if (label) label.textContent = format ? format(value) : String(value);
 	},
 
 	// a row of push buttons (playback, one-shot actions); each button appends to buttons[] stored under id

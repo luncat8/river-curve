@@ -9,7 +9,7 @@ Seed a fixed-bed river whose water surface has positive head from source to the 
 - Start at the source cell (top-centre default). At the current cell, step to the lowest 8-neighbour whose live ground potential (heights + tilt) is strictly below the current level; repeat while a lower neighbour exists.
 - At a pit (no strictly lower neighbour), find the nearest cell whose ground is strictly below the current level, searching rows at or below the current row (never upstream) by Euclidean distance with row-major order as the tie-break, and skip a candidate whose connecting line passes through an already visited path cell. If none is found, the target is the bottom-row cell of the current column.
 - Connect pit and target with an 8-connected straight line (`steps = max(|dx|, |dy|)`), never revisiting a cell, then resume the downhill walk. Stop at the bottom row (open sink).
-- Deterministic for a fixed seed, noise and tilt. The walk reads live tilt, so tilt changes the path only when the world (terrain and reach) is regenerated.
+- Deterministic for a fixed seed, noise and tilt. The walk reads live tilt, so tilt changes the path only when the world (terrain and reach) is regenerated. With the mean-zero tilt ramp (`±A`, bottom row at `−A`) the bottom-row ground is negative; stored raw heights stay hover at or above 0 after the dig, and no step clamps ground to zero.
 
 ## Monotone bed
 

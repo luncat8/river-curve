@@ -31,4 +31,14 @@ assert.equal(law.widthAfterReferenceChange(1, 2, 0, 0.04), 0);
 assert.equal(law.referenceWidth(0, 2, 0.04, 0.03), 0);
 assert.equal(law.referenceWidth(12, 2, 0, 0.03), 0);
 assert.equal(law.referenceWidth(12, 0, 0.04, 0.03), 0);
+// bend curvature response: linear to the optimum, squared taper to zero at the tight limit
+const kopt = law.CURV_OPT;
+const klim = law.CURV_LIMIT;
+close(law.bendCurvature(0), 0);
+close(law.bendCurvature(kopt * 0.5), kopt * 0.5);
+close(law.bendCurvature(kopt), kopt);
+assert.ok(law.bendCurvature(klim * 0.5) > 0 && law.bendCurvature(klim * 0.5) < kopt, 'beyond optimum tapers');
+assert.equal(law.bendCurvature(klim), 0, 'tight limit is zero');
+assert.equal(law.bendCurvature(klim * 2), 0, 'past the limit stays zero');
+assert.ok(law.bendCurvature(NaN) === 0 || Number.isNaN(law.bendCurvature(NaN)), 'NaN input is safe');
 console.log('hydraulic_fixtures=pass');

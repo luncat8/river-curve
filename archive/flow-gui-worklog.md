@@ -128,3 +128,21 @@
 - decision: bend drive scale in `erodeReach` (not `erosionDrive`) keeps the fixture contract and leaves the straight exchange unscaled
 - decision: bed envelope grade is the `MIN_GRADE` floor because `ground` already includes tilt; subtracting tilt again pinned raw heights to zero
 - next: browser-check visible meandering and the two-column tooltip; watch `wMean` drift over long runs
+
+## tilt units, total view, curvature sliders, copy reports
+
+- plan: plan-flow-gui terrain/GUI, plan-erosion bend response; follow-up of the user's GUI batch
+- changed: `map.js` — `tiltAt` is now an antisymmetric ramp in height units (`A·(1 − 2·row/(ny−1))`, default `A = 0.2`, mean zero: +0.2 top, −0.2 bottom)
+- changed: `law.js` — `CURV_OPT = 0.02`, `CURV_LIMIT = 0.1`, `bendCurvature(kappa)` (linear to optimum, squared taper to zero at the limit)
+- changed: `water.js` — `erodeReach` feeds curvature through `LAW.bendCurvature`; `erosionDrive` contract untouched
+- changed: `render.js` — `MAP_VIEWS = ['height', 'total', 'gradient']`, `total` view maps height + tilt over `[−A, 0.15+A]`; `samplePoint` uses `map.groundAt`; tilt tooltip row reads `±0.20  0.045°`
+- changed: `ui.js` — `setSliderValue(id, value)` so the panel label follows clamped writes
+- added: `report.js` — plain-text settings and river reports (summary + per-section series + ledger), clipboard write with textarea fallback
+- changed: `main.js` — tilt default 0.2 / step 0.01 label `Global tilt (±)`; curvature sliders (opt 0.005–0.06 step .001, limit 0.02–0.3 step .005, mutually clamped); `Report` buttons `Settings` / `River data` with a copied flash
+- changed: `experiments/dom_smoke.js`, `render_test.js`, `section_step_test.js`, `hydraulics_test.js` — new source, 10 inputs / 12 buttons, tilt ramp and mean-zero asserts, total-view and curvature-law asserts, report text asserts
+- validation: all 11 `*_test.js` + `dom_smoke` + `render_test` pass; 300-config boot matrix unchanged (1 worst dry, seed 11 noise .01 tilt 0); tilt 0.2 12k run: dry 0 flat 0, wMean 8.69 (boot 3.65), drift ~1e-16, 0 NaN, minGround −0.161
+- decision: tilt = height units like noise (user: "same units as noise amplitude", mean 0, 0.2 top / bottom); total view ranges over the tilted span rather than clamping ground at 0
+- decision: curvature response is a separate `bendCurvature` helper so `erosionDrive` keeps its fixture contract; optimum/limit are live sliders clamped against each other
+- decision: copy format is plain text (`key=value` lines and space-separated series), no JSON, as requested
+- next: browser-check the three map views, the tilt slider at 0.2 and the copy buttons; watch wMean over long runs at tilt 0.2
+- measured: effective curvature (|kappaLag|·gain) during a 12k run peaks ~0.024 (p50 0.004–0.005 equivalent), so defaults CURV_OPT 0.02 / CURV_LIMIT 0.1 sit in the live range; tightening to 0.005/0.02 cuts latMean 1.69→1.24, eroded 40.5→31.0

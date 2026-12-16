@@ -9,7 +9,7 @@ const APP = {
 	seed: 7,
 	depth: 0.05,
 	noise: 0.1,
-	tilt: 0.05,
+	tilt: 0.2,
 	// inlet row as a fraction of the map height: keeps the source off the top border
 	SOURCE_DROP: 0.2,
 	scene: { map: null, river: null },
@@ -73,6 +73,52 @@ function startLoop() {
 	if (typeof requestAnimationFrame !== 'function' || APP.frameId) return;
 	APP.lastTime = 0;
 	APP.frameId = requestAnimationFrame(loop);
+}
+
+// copy a report and flash the button label for a second so the click is visible
+function flashCopied(button, text) {
+	REPORT.copy(text);
+	if (!button || !button.dataset) return;
+	const label = button.textContent;
+	button.textContent = 'Copied';
+	button.dataset.copied = '1';
+	setTimeout(() => {
+		button.textContent = label;
+		delete button.dataset.copied;
+	}, 900);
+}
+
+// push a law constant back into its slider row so the panel always shows the clamped pair
+function setLawSlider(id, key, value) {
+	LAW[key] = value;
+	UI.setSliderValue(id, value);
+}
+
+// live panel values as one plain object for REPORT.settings
+function captureSettings() {
+	const reach = APP.scene.river && APP.scene.river.reaches[0];
+	return {
+		speed: APP.speed,
+		paused: APP.paused,
+		steps: APP.steps,
+		dt: APP.dt,
+		seed: APP.seed,
+		noise: APP.noise,
+		tilt: APP.tilt,
+		depth: APP.depth,
+		sourceDrop: APP.SOURCE_DROP,
+		q: reach ? reach.discharge : RIVER.DISCHARGE,
+		roughness: reach ? reach.roughness : RIVER.ROUGHNESS,
+		erodeRate: LAW.ERODE_RATE,
+		bendScale: LAW.BEND_DRIVE_SCALE,
+		curvOpt: LAW.CURV_OPT,
+		curvLimit: LAW.CURV_LIMIT,
+		sourceSediment: LAW.SOURCE_SEDIMENT,
+		capacity: LAW.SEDIMENT_CAPACITY,
+		depositRate: LAW.DEPOSIT_RATE,
+		mapView: RENDER.mapView,
+		riverView: RENDER.riverView,
+	};
 }
 
 function wire() {
@@ -161,6 +207,32 @@ function wire() {
 		},
 	});
 	UI.slider({
+		id: 'curv-opt',
+		label: 'Curvature optimum',
+		min: 0.005,
+		max: 0.06,
+		step: 0.001,
+		value: LAW.CURV_OPT,
+		format: value => value.toFixed(3),
+		onInput: value => {
+			LAW.CURV_OPT = value;
+			if (LAW.CURV_LIMIT <= value) setLawSlider('curv-limit', 'CURV_LIMIT', value + 0.005);
+		},
+	});
+	UI.slider({
+		id: 'curv-limit',
+		label: 'Curvature limit',
+		min: 0.02,
+		max: 0.3,
+		step: 0.005,
+		value: LAW.CURV_LIMIT,
+		format: value => value.toFixed(3),
+		onInput: value => {
+			LAW.CURV_LIMIT = value;
+			if (LAW.CURV_OPT >= value) setLawSlider('curv-opt', 'CURV_OPT', Math.max(0.005, value - 0.001));
+		},
+	});
+	UI.slider({
 		id: 'source-sediment',
 		label: 'Source sediment',
 		min: 0,
@@ -200,11 +272,12 @@ function wire() {
 	});
 	UI.slider({
 		id: 'tilt',
-		label: 'Global tilt',
+		label: 'Global tilt (±)',
 		min: 0,
 		max: 0.2,
-		step: 0.005,
+		step: 0.01,
 		value: APP.tilt,
+		format: value => `±${value.toFixed(2)}`,
 		onInput: value => {
 			APP.tilt = value;
 			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, value);
@@ -217,7 +290,8 @@ function wire() {
 		label: 'Map',
 		options: [
 			{ id: 'height', label: 'Height' },
-			{ id: 'gradient', label: 'Total height gradient' },
+			{ id: 'total', label: 'Total' },
+			{ id: 'gradient', label: 'Total gradient' },
 		],
 		value: RENDER.mapView,
 		onInput: value => {
@@ -239,6 +313,23 @@ function wire() {
 			RENDER.setRiverView(value);
 			draw();
 		},
+	});
+	UI.section('Report');
+	UI.buttons({
+		id: 'report',
+		label: 'Copy for chat',
+		options: [
+			{
+				id: 'settings',
+				label: 'Settings',
+				onClick: button => flashCopied(button, REPORT.settings(captureSettings())),
+			},
+			{
+				id: 'river',
+				label: 'River data',
+				onClick: button => flashCopied(button, REPORT.river(APP.map, APP.scene.river)),
+			},
+		],
 	});
 	window.addEventListener('resize', () => {
 		RENDER.resize();

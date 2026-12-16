@@ -71,6 +71,26 @@ const LAW = {
 		return m > 0 ? m : 0;
 	},
 
+	// curvature where the bend erosion response peaks, and the tight limit it tapers to zero at;
+	// live effective curvature (|kappaLag| x bend gain) mostly sits below the optimum; tighter bends taper
+	CURV_OPT: 0.02,
+	CURV_LIMIT: 0.1,
+	// effective curvature: linear up to the optimum, then a squared taper to zero at the limit so a
+	// too-tight bend stalls instead of eating the bank away
+	bendCurvature(kappa) {
+		const k = Math.abs(kappa);
+		const opt = LAW.CURV_OPT;
+		const lim = LAW.CURV_LIMIT;
+		if (!(k > 0)) return 0;
+		if (!(opt > 0)) return k;
+		if (k <= opt) return k;
+		if (!(lim > opt)) return 0;
+		const u = (k - opt) / (lim - opt);
+		if (!(u < 1)) return 0;
+		const taper = 1 - u;
+		return opt * taper * taper;
+	},
+
 	// smooth saturation: exact budget below the knee, dnMax above; zero cost yields the cap, never infinity
 	displacement(dnMax, material, cost) {
 		if (!(material > 0) || !(dnMax > 0) || !(cost >= 0)) return 0;

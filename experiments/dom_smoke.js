@@ -77,7 +77,7 @@ const document = {
 const window = { devicePixelRatio: 1, addEventListener() {} };
 
 const root = path.join(__dirname, '..');
-const sources = ['map.js', 'law.js', 'bed.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'main.js'];
+const sources = ['map.js', 'law.js', 'bed.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'report.js', 'main.js'];
 const scope = vm.createContext({ document, window, Math, Float32Array, Int32Array, Uint8ClampedArray, console });
 for (const source of sources) {
 	vm.runInContext(fs.readFileSync(path.join(root, source), 'utf8'), scope, { filename: source });
@@ -85,7 +85,7 @@ for (const source of sources) {
 
 const app = vm.runInContext('APP', scope);
 assert.ok(app.map && app.map.heights.length === 128 * 256, 'boot creates a terrain map');
-assert.equal(app.map.tilt, 0.05, 'boot seeds the live tilt');
+assert.equal(app.map.tilt, 0.2, 'boot seeds the live tilt in height units');
 assert.equal(app.scene.map, app.map, 'scene points at the live map');
 assert.equal(app.scene.river.reaches.length, 1, 'boot creates one centerline reach');
 assert.ok(app.scene.river.reaches[0].samples.length > 2, 'reach has sampled geometry');
@@ -105,14 +105,16 @@ walk(document.body, element => {
 	if (element.tagName === 'INPUT') inputs.push(element);
 	if (element.tagName === 'BUTTON') buttons.push(element);
 });
-assert.equal(inputs.length, 8, 'panel has speed, Q, roughness, sediment, noise and tilt sliders');
-assert.equal(buttons.length, 9, 'panel has playback and view buttons');
+assert.equal(inputs.length, 10, 'panel has speed, Q, roughness, erosion/curvature, sediment, noise and tilt sliders');
+assert.equal(buttons.length, 12, 'panel has playback, view and copy buttons');
 const findButton = label => buttons.find(button => button.textContent === label);
 findButton('Width').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'width', 'width button selects width-as-color view');
 const attr = (input, name) => String(input[name]);
-const noiseInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01');
-const tiltInput = inputs.find(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.005');
+const terrainInputs = inputs.filter(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01' && attr(input, 'min') === '0');
+assert.equal(terrainInputs.length, 2, 'noise and tilt share the same height-unit range');
+const noiseInput = terrainInputs[0];
+const tiltInput = terrainInputs[1];
 const speedInput = inputs.find(input => attr(input, 'max') === '32');
 const dischargeInput = inputs.find(input => attr(input, 'max') === '0.08');
 const roughnessInput = inputs.find(input => attr(input, 'max') === '0.1');
@@ -122,6 +124,20 @@ const capacityInput = inputs.find(input => attr(input, 'max') === '1' && attr(in
 erosionInput.value = '0.02';
 erosionInput.dispatch('input');
 assert.equal(vm.runInContext('LAW.ERODE_RATE', scope), 0.02, 'erosion slider updates the rate');
+const curvOptInput = inputs.find(input => attr(input, 'max') === '0.06');
+const curvLimitInput = inputs.find(input => attr(input, 'max') === '0.3');
+assert.ok(curvOptInput && curvLimitInput, 'panel has curvature optimum and limit sliders');
+curvOptInput.value = '0.04';
+curvOptInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.CURV_OPT', scope), 0.04, 'optimum curvature slider updates the law');
+curvLimitInput.value = '0.025';
+curvLimitInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.CURV_LIMIT', scope), 0.025, 'limit curvature slider updates the law');
+assert.ok(vm.runInContext('LAW.CURV_OPT < LAW.CURV_LIMIT + 0.002', scope), 'optimum is pushed below the limit');
+curvLimitInput.value = '0.1';
+curvLimitInput.dispatch('input');
+curvOptInput.value = '0.02';
+curvOptInput.dispatch('input');
 sourceSedimentInput.value = '1';
 sourceSedimentInput.dispatch('input');
 assert.equal(vm.runInContext('LAW.SOURCE_SEDIMENT', scope), 1, 'source sediment slider reaches full saturation');
@@ -133,7 +149,7 @@ assert.equal(vm.runInContext('LAW.SEDIMENT_CAPACITY', scope), 0.25, 'capacity sl
 noiseInput.value = '0.2';
 noiseInput.dispatch('input');
 assert.ok(Math.max(...app.map.heights) > 0.15, 'noise slider regenerates terrain');
-assert.equal(app.map.tilt, 0.05, 'noise change leaves tilt alone');
+assert.equal(app.map.tilt, 0.2, 'noise change leaves tilt alone');
 tiltInput.value = '0.1';
 tiltInput.dispatch('input');
 assert.equal(app.map.tilt, 0.1, 'tilt slider updates the live potential');
@@ -186,7 +202,9 @@ reach.samples.forEach((sample, i) => {
 });
 
 // view buttons switch renderer-owned state
-findButton('Total height gradient').dispatch('click');
+findButton('Total').dispatch('click');
+assert.equal(vm.runInContext('RENDER.mapView', scope), 'total', 'total height view switches');
+findButton('Total gradient').dispatch('click');
 assert.equal(vm.runInContext('RENDER.mapView', scope), 'gradient', 'map view switches');
 findButton('Curvature').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'curvature', 'river view switches');
@@ -214,4 +232,15 @@ canvas.dispatch('pointermove', { clientX: fit.x + 4 * fit.scale, clientY: fit.y 
 assert.equal(vm.runInContext('RENDER.probe.near', scope), false, 'far corner inside the map is away from the reach');
 canvas.dispatch('pointerleave');
 assert.equal(vm.runInContext('RENDER.pointer.active', scope), false, 'pointerleave hides the tooltip');
+
+// report buttons copy compact plain-text snapshots (clipboard is optional in the stub)
+findButton('Settings').dispatch('click');
+findButton('River data').dispatch('click');
+const reportText = vm.runInContext('REPORT.river(APP.map, APP.scene.river)', scope);
+assert.ok(reportText.startsWith('river samples='), 'river report starts with the summary line');
+assert.ok(reportText.includes('series w=') && reportText.includes('series kappa='), 'river report carries the per-section series');
+assert.ok(!reportText.includes('{'), 'river report is plain text, not JSON');
+const settingsText = vm.runInContext('REPORT.settings(captureSettings())', scope);
+assert.ok(settingsText.includes('tilt=0.10') && settingsText.includes('bendX=100'), 'settings report captures the live controls');
+assert.ok(!settingsText.includes('{'), 'settings report is plain text, not JSON');
 console.log('dom_smoke=pass');

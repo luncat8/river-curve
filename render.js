@@ -1,7 +1,7 @@
 // owns: canvas sizing, aspect-preserving world draw, map and river view modes
 // edit for: draw layers, palettes, debug views
 
-const MAP_VIEWS = ['height', 'gradient'];
+const MAP_VIEWS = ['height', 'total', 'gradient'];
 const RIVER_VIEWS = ['speed', 'sediments', 'width', 'curvature'];
 const HEIGHT_VIEW_RANGE = 0.15;
 const GRADIENT_VIEW_RANGE = 0.004;
@@ -118,7 +118,7 @@ const RENDER = {
 		this.pointer.active = false;
 	},
 
-	// bilinear sample at a cell-space point; ground adds the read-time tilt of each corner
+	// bilinear sample at a cell-space point; ground uses the map's live potential, height the raw field
 	samplePoint(map, x, y, ground) {
 		const nx = map.nx;
 		const ny = map.ny;
@@ -131,13 +131,14 @@ const RENDER = {
 		const fx = cx - x0;
 		const fy = cy - y0;
 		const h = map.heights;
-		const tilt = ground ? map.tilt || 0 : 0;
-		const t0 = tilt * (1 - y0 / (ny - 1));
-		const t1 = tilt * (1 - y1 / (ny - 1));
-		const a = h[x0 + y0 * nx] + t0;
-		const b = h[x1 + y0 * nx] + t0;
-		const c = h[x0 + y1 * nx] + t1;
-		const d = h[x1 + y1 * nx] + t1;
+		const i00 = x0 + y0 * nx;
+		const i10 = x1 + y0 * nx;
+		const i01 = x0 + y1 * nx;
+		const i11 = x1 + y1 * nx;
+		const a = ground ? map.groundAt(i00) : h[i00];
+		const b = ground ? map.groundAt(i10) : h[i10];
+		const c = ground ? map.groundAt(i01) : h[i01];
+		const d = ground ? map.groundAt(i11) : h[i11];
 		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 	},
 
@@ -200,7 +201,7 @@ const RENDER = {
 		this.tooltipRow('cell', wx.toFixed(1) + ', ' + wy.toFixed(1));
 		this.tooltipRow('height', p.height.toFixed(4));
 		this.tooltipRow('ground', p.ground.toFixed(4));
-		this.tooltipRow('tilt', (map.tilt || 0).toFixed(3) + '  ' + (Math.atan((map.tilt || 0) / Math.max(1, map.ny - 1)) * 180 / Math.PI).toFixed(3) + '°');
+		this.tooltipRow('tilt', '±' + (map.tilt || 0).toFixed(2) + '  ' + (Math.atan(2 * (map.tilt || 0) / Math.max(1, map.ny - 1)) * 180 / Math.PI).toFixed(3) + '°');
 		this.tooltipRow('grad', p.gx.toFixed(4) + ', ' + p.gy.toFixed(4));
 		this.tooltipRow('|grad|', p.mag.toFixed(5) + '  ' + angle.toFixed(3) + '°');
 		const s = p.sample;
@@ -279,11 +280,16 @@ const RENDER = {
 		}
 		const data = this.image.data;
 		const view = this.mapView;
+		const tilt = map.tilt > 0 ? map.tilt : 0;
+		const totalRange = HEIGHT_VIEW_RANGE + 2 * tilt;
+		const totalBase = -tilt;
 		for (let y = 0; y < ny; y++) {
 			for (let x = 0; x < nx; x++) {
 				const i = x + y * nx;
 				if (view === 'height') {
 					RENDER.rampColor(TERRAIN_RAMP, map.heights[i] / HEIGHT_VIEW_RANGE, RENDER.rgb);
+				} else if (view === 'total') {
+					RENDER.rampColor(TERRAIN_RAMP, (map.groundAt(i) - totalBase) / totalRange, RENDER.rgb);
 				} else {
 					const left = x > 0 ? i - 1 : i;
 					const right = x < nx - 1 ? i + 1 : i;

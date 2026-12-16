@@ -66,7 +66,7 @@ function makeMap(tilt = 0) {
 		ny,
 		heights,
 		tilt,
-		groundAt: i => heights[i] + tilt * (1 - ((i / nx) | 0) / (ny - 1)),
+		groundAt: i => heights[i] + tilt * (1 - 2 * ((i / nx) | 0) / (ny - 1)),
 	};
 }
 
@@ -95,6 +95,22 @@ assert.equal(calls.draws.length, 1, 'height draws one world image');
 const heightImage = calls.images[calls.images.length - 1];
 assert.ok(packedColors(heightImage).size > 20, 'height view has varied colors');
 close(calls.draws[0][3] / calls.draws[0][4], 128 / 256, 'world aspect is preserved');
+
+// total view: height plus live tilt, ranges over both so the tilted plateau stays visible
+assert.ok(RENDER.setMapView('total'));
+resetCalls();
+RENDER.draw({ map: makeMap(0) });
+const flatTotal = Uint8ClampedArray.from(calls.images[calls.images.length - 1].data);
+resetCalls();
+RENDER.draw({ map: makeMap(0.2) });
+const tiltedTotal = calls.images[calls.images.length - 1].data;
+assert.notDeepEqual(Uint8ClampedArray.from(tiltedTotal), flatTotal, 'total view includes live tilt');
+assert.ok(tiltedTotal[(2 * 128) * 4] > tiltedTotal[(253 * 128) * 4], 'top row reads higher than the bottom row');
+assert.ok(RENDER.setMapView('height'));
+resetCalls();
+RENDER.draw({ map: makeMap(0) });
+const flatHeightForTotal = calls.images[calls.images.length - 1].data;
+assert.deepEqual(flatTotal, Uint8ClampedArray.from(flatHeightForTotal), 'zero tilt total equals height');
 
 // gradient view: slope palette plus direction arrows, and it reads live tilt
 assert.ok(RENDER.setMapView('gradient'));
@@ -146,7 +162,7 @@ RENDER.setRiverView('speed');
 const probeScene = { map: probeMap, river: { reaches: [{ samples }] } };
 const mid = RENDER.probePoint(probeScene, 10.5, 10.5);
 close(mid.height, RENDER.samplePoint(probeMap, 10.5, 10.5, false), 'probe height reads stored terrain');
-close(mid.ground - mid.height, 0.1 * (1 - 10.5 / 255), 'probe ground includes live tilt', 1e-6);
+close(mid.ground - mid.height, 0.1 * (1 - 2 * 10.5 / 255), 'probe ground includes live tilt', 1e-6);
 assert.ok(mid.mag > 0, 'probe computes a gradient magnitude');
 assert.ok(mid.near && mid.index === 0 && mid.distance < 0.71, 'probe snaps to the nearest section');
 assert.equal(mid.sample, samples[0], 'probe exposes the section sample');
