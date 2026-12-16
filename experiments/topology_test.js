@@ -1,0 +1,121 @@
+// owns: topology resolution fixtures — neck weld, crossing junction, cross-reach dock, run invariants
+// edit for: cut/dock/absorb behaviour changes
+
+const assert = require('node:assert/strict');
+const MAP = require('../map.js');
+const LAW = require('../law.js');
+const CURVE = require('../curve.js');
+global.MAP = MAP;
+global.LAW = LAW;
+global.CURVE = CURVE;
+const RIVER = require('../river.js');
+global.RIVER = RIVER;
+const WATER = require('../water.js');
+const BED = require('../bed.js');
+
+const map = MAP.create(0.05);
+map.tilt = 0.2;
+
+const mkReach = pts => {
+	const samples = pts.map(([x, y]) => {
+		const s = RIVER.section(x, y);
+		s.d = 0.05;
+		s.w = 6;
+		s.wRef = 6;
+		s.q = 0.02;
+		return s;
+	});
+	const reach = { samples, path: null, roughness: RIVER.ROUGHNESS, discharge: 0.02 };
+	RIVER.refresh(map, reach);
+	LAW.updateReach(reach);
+	return reach;
+};
+
+const mass = reaches => reaches.reduce((sum, r) => sum + RIVER.massOf(r.samples), 0);
+
+// the fixpoint every resolve pass must reach: nothing left to weld, junction or dock
+const assertSettled = (river, label) => {
+	assert.equal(RIVER.findTopoWeld(river), null, `${label}: weldable pair remains`);
+	assert.equal(RIVER.findTopoCross(river, false), null, `${label}: within-reach crossing remains`);
+	assert.equal(RIVER.findTopoCross(river, true), null, `${label}: cross-reach crossing remains`);
+};
+
+// 1) a hairpin neck: the legs run parallel inside WELD, the loop detaches as a leftover
+{
+	const pts = [];
+	for (let i = 0; i <= 10; i++) pts.push([60, 40 + i * 4]);          // outbound, x=60
+	for (let i = 9; i >= 5; i--) pts.push([60.5, 40 + i * 4]);          // return, 0.5 away
+	for (let i = 4; i >= 0; i--) pts.push([60.5 + (5 - i) * 1.2, 40 + i * 4]); // diverging tail
+	const river = { reaches: [mkReach(pts)] };
+	const before = mass(river.reaches);
+	RIVER.resolveTopology(map, river);
+	const after = mass(river.reaches);
+	assert.ok(Math.abs(after - before) < 1e-9, `neck: mass ${before} -> ${after}`);
+	assert.ok(river.reaches.length >= 2, `neck: loop detached (${river.reaches.length} reaches)`);
+	const ring = river.reaches.find(r => r.closed);
+	assert.ok(ring, 'neck: a closed leftover exists');
+	assert.equal(ring.discharge, 0, 'neck: leftover carries no discharge');
+	assert.ok(river.reaches[0].samples.length >= 3, 'neck: main keeps its polyline');
+	assertSettled(river, 'neck');
+}
+
+// 2) an interior mid-segment crossing: the legs straddle, both visits land on the
+// intersection and the arms between them cut loose as a leftover (not a mouth pair —
+// the source/mouth exclusion belongs to the real channel's ends)
+{
+	const river = { reaches: [mkReach([[30, 20], [30, 30], [60, 60], [30, 60], [60, 30], [60, 40]])] };
+	const before = mass(river.reaches);
+	RIVER.resolveTopology(map, river);
+	const after = mass(river.reaches);
+	assert.ok(Math.abs(after - before) < 1e-9, `cross: mass ${before} -> ${after}`);
+	assert.equal(river.reaches.length, 2, `cross: through path + cut loop (${river.reaches.length})`);
+	assert.ok(river.reaches[1].closed, 'cross: the arms between the visits form a closed leftover');
+	assertSettled(river, 'cross');
+	// the through path passes through the intersection: a station sits on both original lines
+	const xs = river.reaches[0].samples;
+	const onDiag = xs.some(s => Math.abs(s.x - s.y) < 1e-6 && s.x > 30 && s.x < 60);
+	const onAnti = xs.some(s => Math.abs(s.x + s.y - 90) < 1e-6 && s.x > 30 && s.x < 60);
+	assert.ok(onDiag && onAnti, 'cross: a station lies on both legs');
+}
+
+// 3) two reaches crossing: the split side docks onto the through line as two leftovers
+{
+	const a = [];
+	for (let i = 0; i <= 15; i++) a.push([30 + i * 4, 60]);
+	const b = [];
+	for (let i = 0; i <= 15; i++) b.push([60, 30 + i * 4]);
+	const river = { reaches: [mkReach(a), mkReach(b)] };
+	const before = mass(river.reaches);
+	RIVER.resolveTopology(map, river);
+	const after = mass(river.reaches);
+	assert.ok(Math.abs(after - before) < 1e-9, `dock: mass ${before} -> ${after}`);
+	assert.equal(river.reaches.length, 3, `dock: split into three (${river.reaches.length})`);
+	assert.ok(river.reaches[1].closed && river.reaches[2].closed, 'dock: both parts closed');
+	assertSettled(river, 'dock');
+}
+
+// 4) a long run keeps the invariants: no crossings anywhere, mass ledger closed, spacing sane
+{
+	const big = MAP.create(0.05);
+	big.tilt = 0.2;
+	MAP.generate(big, 7, 0.1);
+	const river = RIVER.create(big, BED.generate(big, big.nx >> 1, Math.round((big.ny - 1) * 0.2), RIVER.BAND));
+	WATER.seedSediment(river);
+	WATER.ledgerStart(big, river);
+	const start = WATER.ledger.eroded - WATER.ledger.deposited;
+	for (let i = 0; i < 2500; i++) WATER.stepRiver(big, river, 0.25, WATER.DN_MAX);
+	const rec = WATER.ledgerReconcile(big, river);
+	assert.ok(Math.abs(rec.drift) < 1e-9, `run: ledger drift ${rec.drift}`);
+	for (const r of river.reaches) {
+		assert.ok(r.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y)), 'run: finite geometry');
+		const n = r.samples.length;
+		for (let i = 0; i + 1 < n; i++) {
+			const d = Math.hypot(r.samples[i + 1].x - r.samples[i].x, r.samples[i + 1].y - r.samples[i].y);
+			assert.ok(d <= RIVER.SAMPLE_SPACING * 1.5 + 1e-6, `run: station gap ${d}`);
+		}
+	}
+	assertSettled({ reaches: river.reaches }, 'run');
+	void start;
+}
+
+console.log('topology_fixtures=pass');

@@ -1,5 +1,5 @@
-// owns: central-line reach seeding, live section metrics and bank footprints
-// edit for: reach seeds, sample spacing, section footprints, width seeding
+// owns: central-line reach seeding, live section metrics, bank footprints and topology cuts
+// edit for: reach seeds, sample spacing, section footprints, width seeding, crossing resolution
 
 const RIVER = {
 	SAMPLE_SPACING: 4,
@@ -180,10 +180,19 @@ const RIVER = {
 	// Resampling a polyline cuts its corners. Do it only when station spacing actually needs repair.
 	needsRemap(samples) {
 		for (let i = 1; i < samples.length; i++) {
+			// a span bounded by anchored junction stations sets its own local spacing
+			if (samples[i].joint || samples[i - 1].joint) continue;
 			const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
 			if (ds < RIVER.SAMPLE_SPACING * 0.5 || ds > RIVER.SAMPLE_SPACING * 1.5) return true;
 		}
 		return false;
+	},
+
+	// persistent index scratch for remap's anchor list (no per-call allocation)
+	_idx: null,
+	indexScratch(n) {
+		if (!RIVER._idx || RIVER._idx.length < n) RIVER._idx = new Int32Array(Math.max(64, n * 2));
+		return RIVER._idx;
 	},
 
 	// arc-length resample of a moved reach, in place: geometry and section state interpolate along the old
@@ -192,12 +201,31 @@ const RIVER = {
 	remap(samples) {
 		const n = samples.length;
 		if (n < 2) return samples;
+		// pass A: total length and the anchor list (joint stations plus both ends). Each span
+		// between anchors resamples independently, so a topology junction keeps its exact
+		// position instead of sliding along the uniform grid (c52's nodes anchor their mesh).
+		// With no joints this collapses to the plain uniform resample.
 		let length = 0;
-		for (let i = 1; i < n; i++) length += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		const idx = RIVER.indexScratch(n);
+		let nA = 0;
+		idx[nA++] = 0;
+		let spanArc = 0;
+		let m = 2;
+		for (let i = 1; i < n; i++) {
+			const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			length += ds;
+			if (i < n - 1 && samples[i].joint) {
+				const cnt = Math.max(2, Math.round((length - spanArc) / RIVER.SAMPLE_SPACING) + 1);
+				m += cnt - 1; // the anchor itself plus this span's interior stations
+				spanArc = length;
+				idx[nA++] = i;
+			}
+		}
 		if (!(length > 0)) return samples;
+		m += Math.max(2, Math.round((length - spanArc) / RIVER.SAMPLE_SPACING) + 1) - 2;
+		idx[nA++] = n - 1;
 		// a stretched reach remaps to m > n: scratch must cover the new station count, or the mass
 		// and boundary writes run past the typed arrays and drop load as undefined
-		const m = Math.max(2, Math.round(length / RIVER.SAMPLE_SPACING) + 1);
 		const scratch = RIVER.scratchFor(Math.max(n, m));
 		const arc = scratch.arc;
 		arc[0] = 0;
@@ -216,29 +244,70 @@ const RIVER = {
 			scratch.load[i] = a.load;
 		}
 		const total = RIVER.massOf(samples);
+		const headJoint = !!samples[0].joint;
+		const tailJoint = !!samples[n - 1].joint;
 		RIVER.resizeSamples(samples, m);
-		const spacing = length / (m - 1);
 		const boundary = scratch.boundary;
 		boundary[0] = 0;
-		for (let s = 1; s < m; s++) boundary[s] = spacing * (s - 0.5);
-		boundary[m] = length;
+		let s = 1;
+		let prevArc = 0;
 		let j = 0;
-		for (let s = 0; s < m; s++) {
-			const target = spacing * s;
-			while (j < n - 2 && arc[j + 1] < target) j++;
-			const span = arc[j + 1] - arc[j];
-			const t = span > 0 ? (target - arc[j]) / span : 0;
-			const out = samples[s];
-			out.x = scratch.x[j] + (scratch.x[j + 1] - scratch.x[j]) * t;
-			out.y = scratch.y[j] + (scratch.y[j + 1] - scratch.y[j]) * t;
-			out.w = scratch.w[j] + (scratch.w[j + 1] - scratch.w[j]) * t;
-			out.d = scratch.d[j] + (scratch.d[j + 1] - scratch.d[j]) * t;
-			out.wl = scratch.wl[j] + (scratch.wl[j + 1] - scratch.wl[j]) * t;
-			out.wRef = scratch.wRef[j] + (scratch.wRef[j + 1] - scratch.wRef[j]) * t;
+		// the head stays put
+		{
+			const out = samples[0];
+			out.x = scratch.x[0];
+			out.y = scratch.y[0];
+			out.w = scratch.w[0];
+			out.d = scratch.d[0];
+			out.wl = scratch.wl[0];
+			out.wRef = scratch.wRef[0];
+			out.slope = scratch.slope[0];
 			out.wExcess = out.w - out.wRef;
-			out.slope = scratch.slope[j] + (scratch.slope[j + 1] - scratch.slope[j]) * t;
 			out.load = 0;
+			out.joint = headJoint;
 		}
+		for (let k = 0; k + 1 < nA; k++) {
+			const a = idx[k];
+			const b = idx[k + 1];
+			const span = arc[b] - arc[a];
+			const cnt = Math.max(2, Math.round(span / RIVER.SAMPLE_SPACING) + 1);
+			for (let t = 1; t <= cnt - 2; t++) {
+				const target = arc[a] + span * t / (cnt - 1);
+				while (j < n - 2 && arc[j + 1] < target) j++;
+				const seg = arc[j + 1] - arc[j];
+				const u = seg > 0 ? (target - arc[j]) / seg : 0;
+				const out = samples[s];
+				out.x = scratch.x[j] + (scratch.x[j + 1] - scratch.x[j]) * u;
+				out.y = scratch.y[j] + (scratch.y[j + 1] - scratch.y[j]) * u;
+				out.w = scratch.w[j] + (scratch.w[j + 1] - scratch.w[j]) * u;
+				out.d = scratch.d[j] + (scratch.d[j + 1] - scratch.d[j]) * u;
+				out.wl = scratch.wl[j] + (scratch.wl[j + 1] - scratch.wl[j]) * u;
+				out.wRef = scratch.wRef[j] + (scratch.wRef[j + 1] - scratch.wRef[j]) * u;
+				out.wExcess = out.w - out.wRef;
+				out.slope = scratch.slope[j] + (scratch.slope[j + 1] - scratch.slope[j]) * u;
+				out.load = 0;
+				out.joint = false;
+				boundary[s] = (prevArc + target) * 0.5;
+				prevArc = target;
+				s++;
+			}
+			// the end anchor keeps its exact old position and state
+			const out = samples[s];
+			out.x = scratch.x[b];
+			out.y = scratch.y[b];
+			out.w = scratch.w[b];
+			out.d = scratch.d[b];
+			out.wl = scratch.wl[b];
+			out.wRef = scratch.wRef[b];
+			out.slope = scratch.slope[b];
+			out.wExcess = out.w - out.wRef;
+			out.load = 0;
+			out.joint = b === n - 1 ? tailJoint : true;
+			boundary[s] = (prevArc + arc[b]) * 0.5;
+			prevArc = arc[b];
+			s++;
+		}
+		boundary[m] = length;
 		RIVER.distributeMass(scratch, arc, n, boundary, samples, m, length);
 		if (total > 1e-12) {
 			const now = RIVER.massOf(samples);
@@ -343,9 +412,10 @@ const RIVER = {
 		return reach;
 	},
 
-	// Q change: wet width moves by the Manning-reference delta; eroded excess is preserved
+	// Q change: wet width moves by the Manning-reference delta; eroded excess is preserved.
+	// Closed leftover reaches never take discharge — they are lakes, not channels.
 	setReachQ(map, reach, q) {
-		reach.discharge = q;
+		reach.discharge = reach.closed ? 0 : q;
 		RIVER.refresh(map, reach, true);
 		return reach;
 	},
@@ -530,6 +600,829 @@ const RIVER = {
 		}
 		for (let i = 0; i < out * 2; i++) poly[i] = edge[i];
 		return out;
+	},
+
+	// ---------------------------------------------------------------- topology
+	// c52's collide -> resolveCrossings -> remesh order adapted to the centreline array.
+	// A neck that closes is welded before the legs can cross (both legs split at their
+	// closest points, migration moves <= 1 cell/step so WELD always fires first); the loop
+	// between the visits detaches as a closed leftover reach and leftovers of at most
+	// CLEAN_MAX stations are absorbed into the through channel instead. Junction stations
+	// are inserted with zero load and their state lerped, so a cut only moves mass between
+	// reaches. A crossing that slipped past the weld still junctionizes (both visits share
+	// the intersection), and a crossing between reaches docks the split side onto points
+	// +-WELD along the through line, so no cut ever draws an X.
+	TOPO_CELL: 4,      // pair-query grid cell in cells; segments span <= 1.5 spacing
+	TOPO_EXPAND: 1,    // bucket expansion so pairs within WELD share a bucket
+	WELD: 1,           // neck gap in cells that triggers a cut
+	TOUCH: 0.75,       // a crossing this close to either endpoint lands on it, not across it
+	JOINT_EPS: 1e-6,   // a constructed touch: the joint sits on the other line to float precision
+	JOINT_R: 0.25,     // a cut candidate this close to an existing joint is already cut
+	CLEAN_MAX: 3,      // a leftover with at most this many stations is absorbed, not detached
+	CLEAN_R: 2,        // a crossing loop within this radius of the intersection is a fold artifact
+	ABSORB_MAX: 6,     // a leftover the channel cut down to this size folds into the channel
+	BOND_R: 1.5,       // bonded junction visits closer than this snap back together each step
+	BOND_ID: 0,        // counter for junction visit pairs that must move as one
+	TOPO_PASS_CAP: 64, // ops per step before giving up (pathological geometry guard)
+	REACH_CAP: 256,    // leftover-count ceiling: beyond this, stop cutting (explosion guard)
+	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, cap: 0, skip: 0 },
+	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
+	topo: null,        // persistent segment grid (no per-step allocation)
+	near: { s: 0, t: 0, d: 0 },
+	dockScratch: { x: 0, y: 0 }, // reused point for midpoint dock projection
+
+	// CSR-style grid over every reach's segments: bucketed with TOPO_EXPAND so any pair
+	// within WELD shares a cell, queried from the segments' own cells (each pair is then
+	// visited exactly once from the lower id).
+	buildTopoGrid(map, river) {
+		const G = RIVER.TOPO_CELL;
+		const cols = Math.ceil(map.nx / G);
+		const rows = Math.ceil(map.ny / G);
+		const nc = cols * rows;
+		let nseg = 0;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const n = river.reaches[r].samples.length;
+			if (n > 1) nseg += n - 1;
+		}
+		let t = RIVER.topo;
+		if (!t || t.nc !== nc || t.cap < nseg) {
+			const cap = Math.max(64, nseg);
+			t = RIVER.topo = {
+				nc, cols, rows, cap, nseg: 0,
+				start: new Int32Array(nc + 1),
+				cur: new Int32Array(nc + 1),
+				items: new Int32Array(cap * 32),
+				code: new Int32Array(cap),
+				box: new Float64Array(cap * 4),
+			};
+		}
+		t.cols = cols;
+		t.rows = rows;
+		t.nc = nc;
+		const code = t.code;
+		const box = t.box;
+		let id = 0;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const s = river.reaches[r].samples;
+			for (let i = 0; i + 1 < s.length && id < t.cap; i++) {
+				code[id] = (r << 16) | i;
+				box[id * 4] = s[i].x;
+				box[id * 4 + 1] = s[i].y;
+				box[id * 4 + 2] = s[i + 1].x;
+				box[id * 4 + 3] = s[i + 1].y;
+				id++;
+			}
+		}
+		t.nseg = id;
+		const start = t.start;
+		start.fill(0, 0, nc + 1);
+		const lim = RIVER.TOPO_EXPAND;
+		for (let k = 0; k < id; k++) {
+			const c0 = Math.max(0, Math.floor(Math.min(box[k * 4], box[k * 4 + 2]) / G) - lim);
+			const c1 = Math.min(cols - 1, Math.floor(Math.max(box[k * 4], box[k * 4 + 2]) / G) + lim);
+			const r0 = Math.max(0, Math.floor(Math.min(box[k * 4 + 1], box[k * 4 + 3]) / G) - lim);
+			const r1 = Math.min(rows - 1, Math.floor(Math.max(box[k * 4 + 1], box[k * 4 + 3]) / G) + lim);
+			for (let rr = r0; rr <= r1; rr++) {
+				for (let cc = c0; cc <= c1; cc++) start[rr * cols + cc + 1]++;
+			}
+		}
+		for (let c = 0; c < nc; c++) start[c + 1] += start[c];
+		t.cur.set(start.subarray(0, nc + 1));
+		const cur = t.cur;
+		const items = t.items;
+		const capItems = items.length;
+		for (let k = 0; k < id; k++) {
+			const c0 = Math.max(0, Math.floor(Math.min(box[k * 4], box[k * 4 + 2]) / G) - lim);
+			const c1 = Math.min(cols - 1, Math.floor(Math.max(box[k * 4], box[k * 4 + 2]) / G) + lim);
+			const r0 = Math.max(0, Math.floor(Math.min(box[k * 4 + 1], box[k * 4 + 3]) / G) - lim);
+			const r1 = Math.min(rows - 1, Math.floor(Math.max(box[k * 4 + 1], box[k * 4 + 3]) / G) + lim);
+			for (let rr = r0; rr <= r1; rr++) {
+				for (let cc = c0; cc <= c1; cc++) {
+					const at = cur[rr * cols + cc];
+					if (at < capItems) items[at] = k;
+					cur[rr * cols + cc]++;
+				}
+			}
+		}
+		return t;
+	},
+
+	// true when a joint station in [lo, hi] sits within r of (x, y) — bounded so a dense
+	// junction field cannot turn the candidate scan quadratic
+	jointNear(reach, x, y, r, lo, hi) {
+		const s = reach.samples;
+		const r2 = r * r;
+		const from = Math.max(0, lo - 1);
+		const to = Math.min(s.length - 1, hi + 2);
+		for (let i = from; i <= to; i++) {
+			if (!s[i].joint) continue;
+			const dx = s[i].x - x;
+			const dy = s[i].y - y;
+			if (dx * dx + dy * dy <= r2) return true;
+		}
+		return false;
+	},
+
+	// clamped closest points between two segments: near.s/near.t are the params, near.d the gap
+	segNear(ax, ay, bx, by, cx, cy, dx, dy) {
+		const near = RIVER.near;
+		const ux = bx - ax;
+		const uy = by - ay;
+		const vx = dx - cx;
+		const vy = dy - cy;
+		const wx = ax - cx;
+		const wy = ay - cy;
+		const a = ux * ux + uy * uy;
+		const b = ux * vx + uy * vy;
+		const c = vx * vx + vy * vy;
+		const d = ux * wx + uy * wy;
+		const e = vx * wx + vy * wy;
+		const eps = 1e-12;
+		let s = 0;
+		let t = 0;
+		if (a <= eps && c <= eps) {
+			s = 0;
+			t = 0;
+		} else if (a <= eps) {
+			t = c > 0 ? e / c : 0;
+			if (t < 0) t = 0;
+			else if (t > 1) t = 1;
+		} else if (c <= eps) {
+			s = -d / a;
+			if (s < 0) s = 0;
+			else if (s > 1) s = 1;
+		} else {
+			const denom = a * c - b * b;
+			s = denom > eps ? (b * e - c * d) / denom : 0;
+			if (s < 0) s = 0;
+			else if (s > 1) s = 1;
+			t = (b * s + e) / c;
+			if (t < 0) {
+				t = 0;
+				s = -d / a;
+				if (s < 0) s = 0;
+				else if (s > 1) s = 1;
+			} else if (t > 1) {
+				t = 1;
+				s = (b - d) / a;
+				if (s < 0) s = 0;
+				else if (s > 1) s = 1;
+			}
+		}
+		const p1x = ax + ux * s;
+		const p1y = ay + uy * s;
+		const p2x = cx + vx * t;
+		const p2y = cy + vy * t;
+		near.s = s;
+		near.t = t;
+		near.d = Math.hypot(p1x - p2x, p1y - p2y);
+		return near;
+	},
+
+	// first within-reach pair of non-adjacent segments closer than WELD (a crossing has
+	// distance 0 and is caught here too, at the intersection itself)
+	findTopoWeld(river) {
+		const t = RIVER.topo;
+		if (!t) return null;
+		const hit = RIVER.topoHit;
+		const G = RIVER.TOPO_CELL;
+		const cols = t.cols;
+		const rows = t.rows;
+		const start = t.start;
+		const items = t.items;
+		const code = t.code;
+		const box = t.box;
+		const W = RIVER.WELD;
+		for (let k = 0; k < t.nseg; k++) {
+			const ax = box[k * 4];
+			const ay = box[k * 4 + 1];
+			const bx = box[k * 4 + 2];
+			const by = box[k * 4 + 3];
+			const c0 = Math.max(0, Math.floor(Math.min(ax, bx) / G));
+			const c1 = Math.min(cols - 1, Math.floor(Math.max(ax, bx) / G));
+			const r0 = Math.max(0, Math.floor(Math.min(ay, by) / G));
+			const r1 = Math.min(rows - 1, Math.floor(Math.max(ay, by) / G));
+			for (let rr = r0; rr <= r1; rr++) {
+				for (let cc = c0; cc <= c1; cc++) {
+					const cell = rr * cols + cc;
+					for (let m = start[cell]; m < start[cell + 1]; m++) {
+						const l = items[m];
+						if (l <= k || l >= t.nseg) continue;
+						const ck = code[k];
+						const cl = code[l];
+						const rA = ck >>> 16;
+						if (rA !== (cl >>> 16)) continue;
+						const iA = ck & 0xffff;
+						const iB = cl & 0xffff;
+						if (iB < iA + 2) continue;
+						const reach = river.reaches[rA];
+						if (iB === iA + 2) {
+							// one segment between: skip only when both stations are anchored
+							// joints (a fresh breach connector) — a plain fold tip is a neck
+							const mid = reach.samples[iA + 1];
+							const mid2 = reach.samples[iA + 2];
+							if (mid.joint && mid2.joint) continue;
+						}
+						const cx = box[l * 4];
+						const cy = box[l * 4 + 1];
+						const dx = box[l * 4 + 2];
+						const dy = box[l * 4 + 3];
+						if (Math.min(ax, bx) - W > Math.max(cx, dx)) continue;
+						if (Math.min(cx, dx) - W > Math.max(ax, bx)) continue;
+						if (Math.min(ay, by) - W > Math.max(cy, dy)) continue;
+						if (Math.min(cy, dy) - W > Math.max(ay, by)) continue;
+						const near = RIVER.segNear(ax, ay, bx, by, cx, cy, dx, dy);
+						if (near.d > W) continue;
+						// legs that already straddle each other are a crossing, not a neck:
+						// both visits land on the intersection and the arms between them are
+						// cut loose as the loop (never absorbed — they are channel, not pinch)
+						const g1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+						const g2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+						const g3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+						const g4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+						const straddle = g1 * g2 < 0 && g3 * g4 < 0;
+						hit.kind = 1;
+						hit.straddle = straddle ? 1 : 0;
+						hit.rA = rA;
+						hit.iA = iA;
+						hit.rB = rA;
+						hit.iB = iB;
+						if (straddle) {
+							const tA = g3 / (g3 - g4);
+							hit.tA = tA;
+							hit.tB = tA;
+							hit.ax = ax + (bx - ax) * tA;
+							hit.ay = ay + (by - ay) * tA;
+							hit.bx = hit.ax;
+							hit.by = hit.ay;
+						} else {
+							// segments whose closest points coincide at a vertex are already
+							// touching (a ring mouth, a T) — cutting there would insert a
+							// duplicate visit at an existing point
+							if (near.d < 1e-6) continue;
+							hit.tA = near.s;
+							hit.tB = near.t;
+							hit.ax = ax + (bx - ax) * near.s;
+							hit.ay = ay + (by - ay) * near.s;
+							hit.bx = cx + (dx - cx) * near.t;
+							hit.by = cy + (dy - cy) * near.t;
+						}
+						// a candidate landing on a joint is a neck this code already cut —
+						// re-cutting a breach churns the same waist into fresh reaches
+						if (RIVER.jointNear(reach, hit.ax, hit.ay, RIVER.JOINT_R, iA, iB)) continue;
+						if (hit.bx !== hit.ax || hit.by !== hit.ay) {
+							if (RIVER.jointNear(reach, hit.bx, hit.by, RIVER.JOINT_R, iA, iB)) continue;
+						}
+						return hit;
+					}
+				}
+			}
+		}
+		return null;
+	},
+
+	// first proper segment crossing: crossReach=false stays inside one reach (weld safety
+	// net), crossReach=true pairs different reaches (through side rA, split side rB)
+	findTopoCross(river, crossReach) {
+		const t = RIVER.topo;
+		if (!t) return null;
+		const hit = RIVER.topoHit;
+		const G = RIVER.TOPO_CELL;
+		const cols = t.cols;
+		const rows = t.rows;
+		const start = t.start;
+		const items = t.items;
+		const code = t.code;
+		const box = t.box;
+		for (let k = 0; k < t.nseg; k++) {
+			const ax = box[k * 4];
+			const ay = box[k * 4 + 1];
+			const bx = box[k * 4 + 2];
+			const by = box[k * 4 + 3];
+			const c0 = Math.max(0, Math.floor(Math.min(ax, bx) / G));
+			const c1 = Math.min(cols - 1, Math.floor(Math.max(ax, bx) / G));
+			const r0 = Math.max(0, Math.floor(Math.min(ay, by) / G));
+			const r1 = Math.min(rows - 1, Math.floor(Math.max(ay, by) / G));
+			for (let rr = r0; rr <= r1; rr++) {
+				for (let cc = c0; cc <= c1; cc++) {
+					const cell = rr * cols + cc;
+					for (let m = start[cell]; m < start[cell + 1]; m++) {
+						const l = items[m];
+						if (l <= k || l >= t.nseg) continue;
+						const ck = code[k];
+						const cl = code[l];
+						const r1r = ck >>> 16;
+						const r2r = cl >>> 16;
+						if (crossReach ? r1r === r2r : r1r !== r2r) continue;
+						const i1 = ck & 0xffff;
+						const i2 = cl & 0xffff;
+						if (!crossReach && i2 < i1 + 2) continue;
+						const cx = box[l * 4];
+						const cy = box[l * 4 + 1];
+						const dx = box[l * 4 + 2];
+						const dy = box[l * 4 + 3];
+						if (Math.min(ax, bx) > Math.max(cx, dx)) continue;
+						if (Math.min(cx, dx) > Math.max(ax, bx)) continue;
+						if (Math.min(ay, by) > Math.max(cy, dy)) continue;
+						if (Math.min(cy, dy) > Math.max(ay, by)) continue;
+						const d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+						const d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+						if (d1 * d2 >= 0) continue;
+						const d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+						const d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+						if (d3 * d4 >= 0) continue;
+						// a docked tip lies on the other line to within float error; an endpoint
+						// touching a line is a T-junction, not a crossing
+						const eps = 1e-6;
+						if (Math.abs(d1) < eps || Math.abs(d2) < eps || Math.abs(d3) < eps || Math.abs(d4) < eps) continue;
+						const tA = d3 / (d3 - d4);
+						const tB = d1 / (d1 - d2);
+						// both straddles put the intersection strictly inside both segments;
+						// landing near an endpoint means the lines touch there (a docked mouth,
+						// a neck end) — a T-junction, not an X to cut
+						const lenA = Math.hypot(bx - ax, by - ay);
+						const lenB = Math.hypot(dx - cx, dy - cy);
+						const touch = RIVER.TOUCH;
+						const dA0 = tA * lenA;
+						const dA1 = (1 - tA) * lenA;
+						const dB0 = tB * lenB;
+						const dB1 = (1 - tB) * lenB;
+						if (dA0 < touch || dA1 < touch || dB0 < touch || dB1 < touch) {
+							// the crossing lands on an endpoint: a constructed touch needs
+							// that endpoint to be an anchored joint lying ON the other line
+							// (a docked tip sits on its through-line to float precision).
+							// A leftover mouth near its own arm-crossing is not on that
+							// arm's line, and a plain fold tip has no joint — both still cut.
+							const reachA = river.reaches[r1r];
+							const reachB = river.reaches[r2r];
+							const eps = RIVER.JOINT_EPS;
+							let jA = false;
+							if (dA0 < touch && reachA.samples[i1].joint) {
+								const perp = Math.abs((dx - cx) * (reachA.samples[i1].y - cy) - (dy - cy) * (reachA.samples[i1].x - cx)) / (lenB || 1);
+								if (perp < eps || reachA.samples[i1].bond) jA = true;
+							}
+							if (!jA && dA1 < touch && reachA.samples[i1 + 1].joint) {
+								const perp = Math.abs((dx - cx) * (reachA.samples[i1 + 1].y - cy) - (dy - cy) * (reachA.samples[i1 + 1].x - cx)) / (lenB || 1);
+								if (perp < eps || reachA.samples[i1 + 1].bond) jA = true;
+							}
+							let jB = false;
+							if (dB0 < touch && reachB.samples[i2].joint) {
+								const perp = Math.abs((bx - ax) * (reachB.samples[i2].y - ay) - (by - ay) * (reachB.samples[i2].x - ax)) / (lenA || 1);
+								if (perp < eps || reachB.samples[i2].bond) jB = true;
+							}
+							if (!jB && dB1 < touch && reachB.samples[i2 + 1].joint) {
+								const perp = Math.abs((bx - ax) * (reachB.samples[i2 + 1].y - ay) - (by - ay) * (reachB.samples[i2 + 1].x - ax)) / (lenA || 1);
+								if (perp < eps || reachB.samples[i2 + 1].bond) jB = true;
+							}
+							if (jA || jB) continue;
+						}
+						const px = ax + (bx - ax) * tA;
+						const py = ay + (by - ay) * tA;
+						if (crossReach) {
+							hit.rA = r1r < r2r ? r1r : r2r;
+							hit.iA = r1r < r2r ? i1 : i2;
+							hit.rB = r1r < r2r ? r2r : r1r;
+							hit.iB = r1r < r2r ? i2 : i1;
+							// params belong to their own segments: swap when the order flipped
+							hit.tA = r1r < r2r ? tA : tB;
+							hit.tB = r1r < r2r ? tB : tA;
+						} else {
+							hit.rA = r1r;
+							hit.iA = i1;
+							hit.rB = r1r;
+							hit.iB = i2;
+							hit.tA = tA;
+							hit.tB = tB;
+						}
+						hit.kind = crossReach ? 3 : 2;
+						hit.ax = px;
+						hit.ay = py;
+						hit.bx = px;
+						hit.by = py;
+						return hit;
+					}
+				}
+			}
+		}
+		return null;
+	},
+
+	// splice a load-free station between index-1 and index, lerping the section state.
+	// The visit is a joint: remap anchors it so the junction point never slides away.
+	// A shared bond id ties the two visits of one crossing so migration cannot pull them apart.
+	insertVisit(samples, index, t, x, y, bond) {
+		const a = samples[index - 1];
+		const b = samples[index];
+		const v = RIVER.section(x, y);
+		v.joint = true;
+		if (bond) v.bond = bond;
+		if (a && b) {
+			v.w = a.w + (b.w - a.w) * t;
+			v.d = a.d + (b.d - a.d) * t;
+			v.wl = a.wl + (b.wl - a.wl) * t;
+			v.wRef = a.wRef + (b.wRef - a.wRef) * t;
+			v.slope = a.slope + (b.slope - a.slope) * t;
+			v.wExcess = v.w - v.wRef;
+			v.q = a.q;
+		}
+		samples.splice(index, 0, v);
+		return v;
+	},
+
+	cloneStation(p) {
+		const v = RIVER.section(p.x, p.y);
+		v.w = p.w;
+		v.d = p.d;
+		v.wl = p.wl;
+		v.wRef = p.wRef;
+		v.slope = p.slope;
+		v.wExcess = p.wExcess;
+		v.q = p.q;
+		v.joint = p.joint;
+		return v;
+	},
+
+	// absorb a pinched leftover of CLEAN_MAX stations or fewer into the through channel;
+	// its load moves onto the kept visit, its carved channel stays in the terrain
+	cleanCut(reach, a, b) {
+		const samples = reach.samples;
+		let load = 0;
+		for (let k = a + 1; k <= b; k++) load += samples[k].load;
+		samples[a].load += load;
+		samples.splice(a + 1, b - a);
+		return true;
+	},
+
+	// cut the loop loose: both junction visits stay on the through channel (their connector
+	// is the breach), the stations between them become a closed leftover reach at Q = 0.
+	// The mouth docks to the reach it was cut from so a migrating channel never re-crosses it.
+	detachCut(map, river, reach, a, b) {
+		const samples = reach.samples;
+		const pa = samples[a];
+		const pb = samples[b];
+		const ringStations = [RIVER.cloneStation(pa)];
+		for (let k = a + 1; k < b; k++) ringStations.push(samples[k]);
+		ringStations.push(RIVER.cloneStation(pb));
+		// both breach ends share one mouth point, so the loop's arms meet in a T instead of
+		// crossing each other in the one-cell gap
+		const mx = (pa.x + pb.x) * 0.5;
+		const my = (pa.y + pb.y) * 0.5;
+		ringStations[0].x = mx;
+		ringStations[0].y = my;
+		ringStations[ringStations.length - 1].x = mx;
+		ringStations[ringStations.length - 1].y = my;
+		samples.splice(a + 1, b - a - 1);
+		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true };
+		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
+		RIVER.refresh(map, ring);
+		LAW.updateReach(ring);
+		if (RIVER.needsRemap(ring.samples)) RIVER.remap(ring.samples);
+		river.reaches.push(ring);
+		return true;
+	},
+
+	// kind 1 (weld): insert both closest-point visits, then detach the loop between them
+	// or absorb it when the loop is a pinched leftover
+	applyCut(map, river, hit) {
+		const reach = river.reaches[hit.rA];
+		// a leftover too small to cut: fold it into the reach it was cut from instead of
+		// fragmenting it into tinier pieces that then weld against each other
+		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1) {
+			const to = reach.dock && reach.dock.to >= 0 && reach.dock.to < river.reaches.length && river.reaches[reach.dock.to] !== reach
+				? reach.dock.to : 0;
+			if (to !== hit.rA) {
+				RIVER.absorbReach(river, hit.rA, to);
+				RIVER.topoStats.absorb++;
+				return true;
+			}
+		}
+		const samples = reach.samples;
+		const real = hit.iB - hit.iA;
+		// the loop between the visits, in original station indices [iA+1 .. iB]: a junction
+		// inside it must not be absorbed, and a crossing loop is channel unless every one of
+		// its stations hugs the intersection (a sub-cell fold artifact, not a detour)
+		let jointInSpan = false;
+		let smallLoop = true;
+		for (let i = hit.iA + 1; i <= hit.iB; i++) {
+			if (samples[i].joint) jointInSpan = true;
+			if (hit.straddle) {
+				const d = Math.hypot(samples[i].x - hit.ax, samples[i].y - hit.ay);
+				if (d > RIVER.CLEAN_R) smallLoop = false;
+			}
+		}
+		const willDetach = hit.straddle ? (!smallLoop || jointInSpan) : (real > RIVER.CLEAN_MAX || jointInSpan);
+		if (willDetach && river.reaches.length >= RIVER.REACH_CAP) {
+			RIVER.topoStats.skip++;
+			return false;
+		}
+		const pb = RIVER.insertVisit(samples, hit.iB + 1, hit.tB, hit.bx, hit.by);
+		const pa = RIVER.insertVisit(samples, hit.iA + 1, hit.tA, hit.ax, hit.ay);
+		const a = samples.indexOf(pa);
+		const b = samples.indexOf(pb);
+		if (!willDetach) {
+			RIVER.cleanCut(reach, a, b);
+			RIVER.topoStats.clean++;
+		} else {
+			RIVER.detachCut(map, river, reach, a, b);
+			RIVER.topoStats.detach++;
+			if (hit.straddle) {
+				// both visits sat on the same intersection: the through channel needs only
+				// one of them (detach already moved the loop out, pb now sits at a + 1)
+				samples.splice(a + 1, 1);
+			}
+		}
+		if (RIVER.needsRemap(samples)) RIVER.remap(samples);
+		return true;
+	},
+
+	// kind 2 (crossing safety net): both legs pass through one shared visit — the crossing
+	// becomes a junction node. Nothing is spliced: the arms between the visits are the
+	// channel itself, not a loop to cut away.
+	applyJunction(map, river, hit) {
+		const reach = river.reaches[hit.rA];
+		// same tiny-leftover rule as a cut: folding beats fragmenting
+		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1) {
+			const to = reach.dock && reach.dock.to >= 0 && reach.dock.to < river.reaches.length && river.reaches[reach.dock.to] !== reach
+				? reach.dock.to : 0;
+			if (to !== hit.rA) {
+				RIVER.absorbReach(river, hit.rA, to);
+				RIVER.topoStats.absorb++;
+				return true;
+			}
+		}
+		const samples = reach.samples;
+		const bond = ++RIVER.BOND_ID;
+		RIVER.insertVisit(samples, hit.iB + 1, hit.tB, hit.bx, hit.by, bond);
+		RIVER.insertVisit(samples, hit.iA + 1, hit.tA, hit.ax, hit.ay, bond);
+		if (RIVER.needsRemap(samples)) RIVER.remap(samples);
+		return true;
+	},
+
+	// kind 3: the through reach keeps its line; the split reach's two parts dock onto
+	// points +/-WELD along that line, so both arms end in T-junctions instead of crossing.
+	// A leftover the channel has already cut down to ABSORB_MAX stations is folded into
+	// the through channel instead — fragments die, real lakes survive their first cut.
+	applyCrossReachCut(map, river, hit) {
+		if (river.reaches.length >= RIVER.REACH_CAP) {
+			RIVER.topoStats.skip++;
+			return false;
+		}
+		const through = river.reaches[hit.rA];
+		const split = river.reaches[hit.rB];
+		if (split !== through && split.samples.length <= RIVER.ABSORB_MAX) {
+			RIVER.absorbReach(river, hit.rB, hit.rA);
+			RIVER.topoStats.absorb++;
+			return true;
+		}
+		const ts = through.samples[hit.iA];
+		const te = through.samples[hit.iA + 1];
+		if (!ts || !te) return false;
+		const dx = te.x - ts.x;
+		const dy = te.y - ts.y;
+		const len = Math.hypot(dx, dy);
+		if (!(len > 0)) return false;
+		let s1 = hit.tA - RIVER.WELD / len;
+		let s2 = hit.tA + RIVER.WELD / len;
+		if (s1 < 0) s1 = 0;
+		if (s2 > 1) s2 = 1;
+		const a1x = ts.x + dx * s1;
+		const a1y = ts.y + dy * s1;
+		const a2x = ts.x + dx * s2;
+		const a2y = ts.y + dy * s2;
+		const list = split.samples;
+		const v = RIVER.insertVisit(list, hit.iB + 1, hit.tB, hit.ax, hit.ay);
+		const idx = list.indexOf(v);
+		if (idx < 1 || idx > list.length - 2) return false;
+		const partA = list.slice(0, idx + 1);
+		const partB = list.slice(idx);
+		partB[0] = RIVER.cloneStation(v);
+		partA[idx].x = a1x;
+		partA[idx].y = a1y;
+		partB[0].x = a2x;
+		partB[0].y = a2y;
+		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, closed: true };
+		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, closed: true };
+		keep.dock = { to: hit.rA, first: false, last: true };
+		extra.dock = { to: hit.rA, first: true, last: false };
+		river.reaches[hit.rB] = keep;
+		river.reaches.push(extra);
+		const both = [keep, extra];
+		for (let i = 0; i < 2; i++) {
+			RIVER.refresh(map, both[i]);
+			LAW.updateReach(both[i]);
+			if (RIVER.needsRemap(both[i].samples)) RIVER.remap(both[i].samples);
+		}
+		return true;
+	},
+
+	// fold a cut-down leftover into the through channel: its load moves to the nearest
+	// through station, its carved channel stays in the terrain, every dock that pointed at
+	// it follows the splice (indices after fromIdx shift down)
+	absorbReach(river, fromIdx, toIdx) {
+		const piece = river.reaches[fromIdx];
+		const target = river.reaches[toIdx];
+		if (!piece || !target) return false;
+		let load = 0;
+		let cx = 0;
+		let cy = 0;
+		const ps = piece.samples;
+		for (let i = 0; i < ps.length; i++) {
+			load += ps[i].load;
+			cx += ps[i].x;
+			cy += ps[i].y;
+		}
+		cx /= ps.length;
+		cy /= ps.length;
+		const ts = target.samples;
+		let best = 0;
+		let bestD = Infinity;
+		for (let i = 0; i < ts.length; i++) {
+			const d = (ts[i].x - cx) * (ts[i].x - cx) + (ts[i].y - cy) * (ts[i].y - cy);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		}
+		ts[best].load += load;
+		river.reaches.splice(fromIdx, 1);
+		for (let r = 0; r < river.reaches.length; r++) {
+			const dock = river.reaches[r].dock;
+			if (!dock) continue;
+			if (dock.to === fromIdx) river.reaches[r].dock = null;
+			else if (dock.to > fromIdx) dock.to--;
+		}
+		return true;
+	},
+
+	// one op per pass with a fresh grid; weld first (crossings are distance-0 welds), then
+	// the within-reach crossing safety net, then crossings between reaches
+	// Degenerate cut fragments — closed, tiny, every station a joint left by a cut — can
+	// never be pair-cut again (two-station rings have no pairs at all; all-joint stations
+	// trip the already-cut guard), so they would pile up to the reach cap and, once there,
+	// block every other operation. Fold them into their dock target eagerly. Runs at both
+	// ends of resolveTopology: a fragment born in the pass loop must not survive to be
+	// read as a fresh crossing by the next report.
+	absorbDegenerate(river) {
+		for (let r = river.reaches.length - 1; r > 0; r--) {
+			const reach = river.reaches[r];
+			if (!reach.closed) continue;
+			const s = reach.samples;
+			if (s.length > RIVER.ABSORB_MAX) continue;
+			let joints = 0;
+			for (let i = 0; i < s.length; i++) if (s[i].joint) joints++;
+			if (joints < s.length - 1) continue;
+			const to = reach.dock && reach.dock.to !== r && reach.dock.to >= 0 ? reach.dock.to : 0;
+			RIVER.absorbReach(river, r, to === r ? 0 : to);
+		}
+	},
+
+	resolveTopology(map, river) {
+		if (!river || !river.reaches || !river.reaches.length) return river;
+		RIVER.absorbDegenerate(river);
+		RIVER.bondSnap(river);
+		RIVER.dockFollow(river);
+		const stats = RIVER.topoStats;
+		for (let pass = 0; pass < RIVER.TOPO_PASS_CAP; pass++) {
+			RIVER.buildTopoGrid(map, river);
+			const weld = RIVER.findTopoWeld(river);
+			if (weld) {
+				stats.weld++;
+				if (!RIVER.applyCut(map, river, weld)) break;
+				continue;
+			}
+			const cross = RIVER.findTopoCross(river, false);
+			if (cross) {
+				stats.cross++;
+				if (!RIVER.applyJunction(map, river, cross)) break;
+				continue;
+			}
+			const bridge = RIVER.findTopoCross(river, true);
+			if (bridge) {
+				stats.crossReach++;
+				if (!RIVER.applyCrossReachCut(map, river, bridge)) break;
+				continue;
+			}
+			RIVER.absorbDegenerate(river);
+			return river;
+		}
+		stats.cap++;
+		RIVER.absorbDegenerate(river);
+		return river;
+	},
+
+	// the two visits of one crossing share a bond id: migration displaces them by their own
+	// curvature, so without this the node drifts apart and the same crossing re-fires
+	// forever (each fire adds two stations — the junction count runs away). Snap bonded
+	// pairs back to their midpoint while they are still within BOND_R.
+	bondSnap(river) {
+		const r2 = RIVER.BOND_R * RIVER.BOND_R;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const s = river.reaches[r].samples;
+			for (let i = 0; i < s.length; i++) {
+				const a = s[i];
+				if (!a.bond) continue;
+				for (let j = i + 1; j < s.length; j++) {
+					const b = s[j];
+					if (b.bond !== a.bond) continue;
+					const dx = b.x - a.x;
+					const dy = b.y - a.y;
+					if (dx * dx + dy * dy > r2) break; // drifted for real: leave it to the
+					// crossing finder                                // crossing pass
+					a.x = b.x = (a.x + b.x) * 0.5;
+					a.y = b.y = (a.y + b.y) * 0.5;
+					break;
+				}
+			}
+		}
+	},
+
+	// docked leftover mouths track their through-line: the station is re-projected onto the
+	// target reach each step, so a migrating channel slides along a mouth instead of
+	// re-crossing it. Beyond DOCK_R the dock releases and the mouth stays put.
+	DOCK_R: 1.5,
+	dockFollow(river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			const dock = reach.dock;
+			if (!dock) continue;
+			const target = dock.to >= 0 && dock.to < river.reaches.length ? river.reaches[dock.to] : null;
+			if (!target || target === reach || !target.samples.length) {
+				reach.dock = null;
+				continue;
+			}
+			const list = reach.samples;
+			let moved = false;
+			if (dock.first && dock.last && list.length >= 2) {
+				// a ring's two mouth ends track as ONE point: project their midpoint and put
+				// both ends on it, so the arms can never re-cross in the gap
+				const f = list[0];
+				const l = list[list.length - 1];
+				const scratch = RIVER.dockScratch;
+				scratch.x = (f.x + l.x) * 0.5;
+				scratch.y = (f.y + l.y) * 0.5;
+				const res = RIVER.snapStation(scratch, target.samples);
+				if (res < 0) {
+					dock.first = false;
+					dock.last = false;
+				} else {
+					if (scratch.x !== f.x || scratch.y !== f.y || scratch.x !== l.x || scratch.y !== l.y) moved = true;
+					f.x = scratch.x;
+					f.y = scratch.y;
+					l.x = scratch.x;
+					l.y = scratch.y;
+				}
+			} else {
+				if (dock.first && list.length) {
+					const res = RIVER.snapStation(list[0], target.samples);
+					if (res < 0) dock.first = false;
+					else if (res > 0) moved = true;
+				}
+				if (dock.last && list.length) {
+					const res = RIVER.snapStation(list[list.length - 1], target.samples);
+					if (res < 0) dock.last = false;
+					else if (res > 0) moved = true;
+				}
+			}
+			if (!dock.first && !dock.last) {
+				reach.dock = null;
+				continue;
+			}
+			if (moved && RIVER.needsRemap(list)) RIVER.remap(list);
+		}
+	},
+
+	// move a station to its nearest point on the polyline; 1 moved, 0 already there,
+	// -1 released (no point of the target within DOCK_R)
+	snapStation(s, poly) {
+		let best = RIVER.DOCK_R * RIVER.DOCK_R;
+		let found = false;
+		let bx = s.x;
+		let by = s.y;
+		for (let i = 0; i + 1 < poly.length; i++) {
+			const a = poly[i];
+			const b = poly[i + 1];
+			const dx = b.x - a.x;
+			const dy = b.y - a.y;
+			const len2 = dx * dx + dy * dy;
+			if (!(len2 > 0)) continue;
+			let t = ((s.x - a.x) * dx + (s.y - a.y) * dy) / len2;
+			if (t < 0) t = 0;
+			else if (t > 1) t = 1;
+			const px = a.x + dx * t - s.x;
+			const py = a.y + dy * t - s.y;
+			const d2 = px * px + py * py;
+			if (d2 < best) {
+				best = d2;
+				found = true;
+				bx = s.x + px;
+				by = s.y + py;
+			}
+		}
+		if (!found) return -1;
+		const moved = Math.abs(bx - s.x) + Math.abs(by - s.y) > 1e-9;
+		s.x = bx;
+		s.y = by;
+		return moved ? 1 : 0;
 	},
 };
 

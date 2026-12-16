@@ -16,6 +16,10 @@ const WATER = {
 	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
 
 	MAX_CFL: 0.9,
+	// Transport floor for section length: bonded junction visits sit microscopically apart
+	// after migration, and speed/span would then demand ~1e13 CFL substeps in advectReach.
+	// A quarter-cell span bounds the substep count while moving a negligible extra mass.
+	MIN_SPAN: 0.25,
 
 	sectionLength(samples, i) {
 		if (samples.length < 2) return 0;
@@ -96,7 +100,10 @@ const WATER = {
 		for (let i = 0; i < n; i++) {
 			const a = samples[i];
 			const span = WATER.sectionLength(samples, i);
-			if (a.ds > 0 && span > 0) maxRate = Math.max(maxRate, a.speed / span);
+			if (a.ds > 0 && span > 0) {
+				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+				maxRate = Math.max(maxRate, a.speed / eff);
+			}
 		}
 		if (!maxRate) return 0;
 		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
@@ -108,7 +115,8 @@ const WATER = {
 				const a = samples[i];
 				const span = WATER.sectionLength(samples, i);
 				if (!a.load || !(a.ds > 0) || !(span > 0)) continue;
-				const mass = a.load * (a.speed * step / span);
+				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+				const mass = a.load * (a.speed * step / eff);
 				a.load -= mass;
 				if (i + 1 < n) samples[i + 1].load += mass;
 				else exported += mass;
@@ -462,7 +470,8 @@ const WATER = {
 		}
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
-		WATER.migrateReach(reach, opts.migrate);
+		// closed leftovers never migrate — a lake keeps the shape it was cut with
+		if (!reach.closed) WATER.migrateReach(reach, opts.migrate);
 		const L = WATER.ledger;
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
@@ -512,6 +521,9 @@ const WATER = {
 			out.rejected += step.rejected;
 			out.moved += step.moved;
 		}
+		// after every reach has migrated: weld pinched necks, cut loops into leftover reaches
+		// and dock crossings, so no rendered frame ever shows the centreline crossing itself
+		RIVER.resolveTopology(map, river);
 		return out;
 	},
 
