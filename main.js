@@ -351,7 +351,7 @@ function wire() {
 			{
 				id: 'river',
 				label: 'River data',
-				onClick: button => flashCopied(button, REPORT.river(APP.map, APP.scene.river)),
+				onClick: button => flashCopied(button, REPORT.settings(captureSettings()) + '\n' + REPORT.river(APP.map, APP.scene.river)),
 			},
 		],
 	});

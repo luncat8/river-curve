@@ -247,20 +247,31 @@ const WATER = {
 		return out;
 	},
 
-	// one deposit footprint: budget → smooth advance against the fill cost → fraction of headroom filled → measured rise
+	// Sample the adjacent bank before filling so one footprint cannot raise its own reference.
+	depositTargets: null,
 	depositFootprint(map, sample, fp, budget, dnMax, out) {
 		if (!fp || !(fp.n > 0) || !(budget > 0) || !(dnMax > 0)) return out;
-		const wl = sample.wl + LAW.BAR_HEIGHT;
+		let targets = WATER.depositTargets;
+		if (!targets || targets.length < fp.n) targets = WATER.depositTargets = new Float64Array(fp.n);
+		const side = fp === sample.fpInR ? -1 : 1;
+		const hasNormal = Number.isFinite(sample.nx) && Number.isFinite(sample.ny) && (sample.nx || sample.ny);
 		let cost = 0;
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
-			cost += MAP.fillCost(map, i, wl - MAP.tiltAt(map, i), fp.cov[k]);
+			const x = i % map.nx;
+			const y = Math.floor(i / map.nx);
+			const bank = hasNormal ? MAP.sampleGround(map, x + 3 * side * sample.nx, y + 3 * side * sample.ny) : sample.wl;
+			targets[k] = bank - MAP.tiltAt(map, i);
+			cost += MAP.fillCost(map, i, targets[k], fp.cov[k]);
 		}
-		const rise = LAW.fillAdvance(dnMax, budget, cost);
-		if (!(rise > 0)) return out;
+		const advance = LAW.fillAdvance(dnMax, budget, cost);
+		if (!(advance > 0)) return out;
+		const fraction = -Math.expm1(-advance);
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
-			const r = MAP.fillCapped(map, i, wl - MAP.tiltAt(map, i), fp.cov[k], rise);
+			const head = targets[k] - map.heights[i];
+			if (!(head > 0) || Math.fround(map.heights[i] + fraction * fp.cov[k] * head) > targets[k]) continue;
+			const r = MAP.fillCapped(map, i, targets[k], fp.cov[k], fraction);
 			if (!(r.visible > 0)) continue;
 			out.spent += r.visible;
 			out.cells++;

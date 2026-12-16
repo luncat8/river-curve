@@ -38,6 +38,12 @@ const REPORT = {
 		const load = [];
 		const kappa = [];
 		const slope = [];
+		const saturation = [];
+		const lag = [];
+		const migration = [];
+		let bankExcess = -Infinity;
+		let bothMaxAdvance = 0;
+		let bankCostSum = 0;
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
 			wSum += s.w;
@@ -52,6 +58,27 @@ const REPORT = {
 			load.push(s.load.toFixed(2));
 			kappa.push(s.kappa.toFixed(3));
 			slope.push(s.slope.toExponential(1));
+			const span = typeof WATER !== 'undefined' ? WATER.sectionLength(samples, i) : 0;
+			saturation.push((typeof LAW !== 'undefined' ? LAW.saturation(s.load, span) : 0).toFixed(2));
+			lag.push((s.kappaLag || 0).toFixed(3));
+			migration.push(((s.dnL - s.dnR) * 0.5 || 0).toExponential(1));
+			if (typeof WATER !== 'undefined' && s.dnL >= WATER.DN_MAX * 0.99 && s.dnR >= WATER.DN_MAX * 0.99) bothMaxAdvance++;
+			if (typeof MAP === 'undefined') continue;
+			for (const outer of [s.fpOutL, s.fpOutR]) {
+				if (!outer) continue;
+				for (let k = 0; k < outer.n; k++) bankCostSum += MAP.advanceCost(map, outer.cells[k], s.wl, outer.cov[k]);
+			}
+			for (const side of [-1, 1]) {
+				const fp = side > 0 ? s.fpInL : s.fpInR;
+				if (!fp) continue;
+				for (let k = 0; k < fp.n; k++) {
+					const cell = fp.cells[k];
+					const x = cell % map.nx;
+					const y = Math.floor(cell / map.nx);
+					const bank = MAP.sampleGround(map, x + 3 * side * s.nx, y + 3 * side * s.ny);
+					bankExcess = Math.max(bankExcess, MAP.ground(map, cell) - bank);
+				}
+			}
 		}
 		const count = Math.max(1, n);
 		lines.push(`river samples=${n} q0=${q0.toFixed(3)} wMean=${(wSum / count).toFixed(2)} wMax=${wMax.toFixed(1)} vMean=${(vSum / count).toFixed(3)} loadSum=${loadSum.toFixed(3)} kappaMax=${kMax.toFixed(3)} slopeMean=${(slopeSum / count).toExponential(1)}`);
@@ -64,6 +91,11 @@ const REPORT = {
 		lines.push(`series load=${load.join(' ')}`);
 		lines.push(`series kappa=${kappa.join(' ')}`);
 		lines.push(`series slope=${slope.join(' ')}`);
+		lines.push(`series saturation=${saturation.join(' ')}`);
+		lines.push(`series kappaLag=${lag.join(' ')}`);
+		lines.push(`series migration=${migration.join(' ')}`);
+		if (Number.isFinite(bankExcess)) lines.push(`terrain innerStripAboveNearbyBankMax=${bankExcess.toExponential(2)} bankOffsetCells=3`);
+		lines.push(`exchange bothBanksNearAdvanceCap=${bothMaxAdvance}/${n} meanBankCost=${(bankCostSum / (2 * count)).toExponential(2)} (last-step displacement; current footprints)`);
 		return lines.join('\n');
 	},
 
