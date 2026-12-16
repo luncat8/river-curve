@@ -78,6 +78,20 @@ for (let step = 0; step < 30; step++) {
 assert.ok(maxDeposit > 0, 'suspended sediment deposited somewhere downstream');
 assert.ok(straightChecked, 'live reach has near-straight sections that deposit on both banks');
 
+// disjoint bank strips: a section's eroded cells and deposit cells never overlap
+{
+	const dm = MAP.create(0.05);
+	MAP.generate(dm, 7, 0.1);
+	dm.tilt = 0.05;
+	const dr = RIVER.create(dm, BED.generate(dm, dm.nx >> 1, 0, RIVER.BAND));
+	const dsamples = dr.reaches[0].samples;
+	for (const s of dsamples) {
+		const outer = new Set();
+		for (const fp of [s.fpOutL, s.fpOutR]) for (let k = 0; k < fp.n; k++) outer.add(fp.cells[k]);
+		for (const fp of [s.fpInL, s.fpInR]) for (let k = 0; k < fp.n; k++) assert.ok(!outer.has(fp.cells[k]), 'deposit strip avoids outer cells');
+	}
+}
+
 // clearance: no deposition from clear water, and a clear source stays clear
 const cm = MAP.create(0.05);
 MAP.generate(cm, 7, 0.1);
@@ -117,6 +131,22 @@ for (let step = 0; step < 60; step++) {
 	assert.ok(Math.abs(led.residual) < 1e-9, `recycle mass closes at step ${step}: ${led.residual}`);
 }
 assert.ok(recycled > 0, 'recycle returned sink export to the active source');
+{
+	// recycle is a closed basin: the source gets no fresh sediment, only the sink export back
+	const frozen = LAW.SOURCE_SEDIMENT;
+	LAW.SOURCE_SEDIMENT = 0.5;
+	const lm = MAP.create(0.05);
+	MAP.generate(lm, 7, 0.1);
+	lm.tilt = 0.05;
+	const lr = RIVER.create(lm, BED.generate(lm, lm.nx >> 1, 0, RIVER.BAND));
+	const lreach = lr.reaches[0];
+	WATER.seedSediment(lr, 0);
+	WATER.ledgerStart(lm, lr);
+	const res = WATER.stepRiver(lm, lr, dt, WATER.DN_MAX, { recycle: true });
+	close(WATER.ledger.input, 0, 'loop mode adds no external source input');
+	close(res.recycled, res.exported, 'loop returns only this step sink export');
+	LAW.SOURCE_SEDIMENT = frozen;
+}
 assert.ok(rreach.samples[0].load > 0, 'source picked up the recycled export');
 assert.equal(WATER.ledger.pending, 0, 'active source leaves nothing pending');
 

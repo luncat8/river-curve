@@ -132,6 +132,8 @@ const RIVER = {
 			wExcess: 0,
 			dnL: 0,
 			dnR: 0,
+			dwL: 0,
+			dwR: 0,
 			tx: 0,
 			ty: 0,
 			nx: 0,
@@ -141,8 +143,10 @@ const RIVER = {
 			fpInL: null,
 			fpInR: null,
 		};
-		sample.fpOutL = sample.fpInL = RIVER.footprint();
-		sample.fpOutR = sample.fpInR = RIVER.footprint();
+		sample.fpOutL = RIVER.footprint();
+		sample.fpOutR = RIVER.footprint();
+		sample.fpInL = RIVER.footprint();
+		sample.fpInR = RIVER.footprint();
 		return sample;
 	},
 
@@ -371,26 +375,48 @@ const RIVER = {
 		return samples;
 	},
 
+	// outer strips sit on the centreline, inner strips one cell outward on the same bank and skip every
+	// cell an outer strip already owns: a section erodes and deposits on disjoint cells
+	mark: null,
+	stamp: 0,
 	buildFootprints(map, reach) {
 		const samples = reach.samples;
+		const size = map.nx * map.ny;
+		let mark = RIVER.mark;
+		if (!mark || mark.length !== size) mark = RIVER.mark = new Uint32Array(size);
+		RIVER.stamp++;
+		if (RIVER.stamp > 0xfffffffe) {
+			mark.fill(0);
+			RIVER.stamp = 1;
+		}
+		const stamp = RIVER.stamp;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			RIVER.buildStrip(map, s, 1, 1, s.fpOutL);
-			RIVER.buildStrip(map, s, -1, 1, s.fpOutR);
+			RIVER.buildStrip(map, s, 1, 0, s.fpOutL, false);
+			RIVER.buildStrip(map, s, -1, 0, s.fpOutR, false);
+		}
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
+			for (let k = 0; k < s.fpOutL.n; k++) mark[s.fpOutL.cells[k]] = stamp;
+			for (let k = 0; k < s.fpOutR.n; k++) mark[s.fpOutR.cells[k]] = stamp;
+		}
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
+			RIVER.buildStrip(map, s, 1, 1, s.fpInL, true);
+			RIVER.buildStrip(map, s, -1, 1, s.fpInR, true);
 		}
 	},
 
-	// strip along one bank: side +1/-1 picks +n/-n, out +1 outward, -1 into the channel
-	buildStrip(map, sample, side, out, fp) {
+	// strip along one bank: side +1/-1 picks +n/-n, start offsets the strip base outward from the centreline
+	buildStrip(map, sample, side, start, fp, skipMarked) {
 		fp.n = 0;
 		if (!(sample.ds > 0) || !(sample.w > 0) || (!sample.tx && !sample.ty)) return fp;
-		const half = 0;
-		const bx = sample.x + sample.nx * half;
-		const by = sample.y + sample.ny * half;
 		const tx = sample.tx;
 		const ty = sample.ty;
-		const ux = sample.nx * side * out;
-		const uy = sample.ny * side * out;
+		const ux = sample.nx * side;
+		const uy = sample.ny * side;
+		const bx = sample.x + ux * start;
+		const by = sample.y + uy * start;
 		const h = sample.ds * 0.5;
 		const depth = RIVER.STRIP_DEPTH;
 		let minX = Infinity;
@@ -411,6 +437,8 @@ const RIVER = {
 		const x1 = Math.min(map.nx - 1, Math.ceil(maxX + 0.5));
 		const y0 = Math.max(0, Math.floor(minY - 0.5));
 		const y1 = Math.min(map.ny - 1, Math.ceil(maxY + 0.5));
+		const mark = RIVER.mark;
+		const stamp = RIVER.stamp;
 		for (let y = y0; y <= y1; y++) {
 			for (let x = x0; x <= x1; x++) {
 				const px = x - bx;
@@ -420,8 +448,10 @@ const RIVER = {
 				if (l < -h - 0.75 || l > h + 0.75 || m < -0.75 || m > depth + 0.75) continue;
 				const area = RIVER.overlapArea(x, y, bx, by, tx, ty, ux, uy, h, depth);
 				if (!(area > 1e-5)) continue;
+				const cell = x + y * map.nx;
+				if (skipMarked && mark && mark[cell] === stamp) continue;
 				if (fp.n >= RIVER.FP_CAP) return fp;
-				fp.cells[fp.n] = x + y * map.nx;
+				fp.cells[fp.n] = cell;
 				fp.cov[fp.n] = area;
 				fp.n++;
 			}

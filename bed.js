@@ -99,6 +99,30 @@ const BED = {
 		return true;
 	},
 
+	// preset test scene: a sine meander from the source row to the bottom sink, one 4-connected cell run per row
+	curvePath(map, amplitude, wavelength, drop) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const sx = nx >> 1;
+		const sy = Math.round((ny - 1) * drop);
+		const cells = [];
+		let lastX = sx;
+		for (let y = sy; y < ny; y++) {
+			const x = Math.round(sx + amplitude * Math.sin(2 * Math.PI * (y - sy) / wavelength));
+			if (!cells.length) {
+				cells.push(x + y * nx);
+				lastX = x;
+				continue;
+			}
+			cells.push(lastX + y * nx);
+			while (lastX !== x) {
+				lastX += x > lastX ? 1 : -1;
+				cells.push(lastX + y * nx);
+			}
+		}
+		return Int32Array.from(cells);
+	},
+
 	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
 	dig(map, path, halfBand) {
 		const nx = map.nx;

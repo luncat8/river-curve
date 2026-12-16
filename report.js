@@ -12,8 +12,8 @@ const REPORT = {
 	settings(state) {
 		const lines = [];
 		lines.push(`sim speed=${state.speed} paused=${state.paused} steps=${state.steps} dt=${state.dt}`);
-		lines.push(`world seed=${state.seed} noise=${state.noise.toFixed(2)} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
-		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} curvOpt=${state.curvOpt.toFixed(3)} curvLimit=${state.curvLimit.toFixed(3)} source=${state.sourceSediment.toFixed(2)} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
+		lines.push(`world scene=${state.scene} seed=${state.seed} noise=${state.noise.toFixed(2)} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
+		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} curvOpt=${state.curvOpt.toFixed(3)} curvLimit=${state.curvLimit.toFixed(3)} source=${state.sourceSediment.toFixed(2)} loop=${state.recycle ? 1 : 0} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
 		lines.push(`views map=${state.mapView} river=${state.riverView}`);
 		return lines.join('\n');
 	},

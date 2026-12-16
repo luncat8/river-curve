@@ -64,6 +64,31 @@ const UI = {
 		return input;
 	},
 
+	checkbox(spec) {
+		const row = document.createElement('label');
+		row.className = 'row check';
+		const input = document.createElement('input');
+		input.type = 'checkbox';
+		input.checked = !!spec.value;
+		const name = document.createElement('span');
+		name.textContent = spec.label;
+		input.addEventListener('change', () => {
+			if (spec.onInput) spec.onInput(!!input.checked);
+		});
+		row.append(input, name);
+		this.addRow(spec.id, row);
+		this.rows.set(`${spec.id}-input`, input);
+		return input;
+	},
+
+	// dim and lock a slider row so a disabled control reads as inactive next to its active sibling
+	setDisabled(id, on) {
+		const input = this.rows.get(`${id}-input`);
+		if (input) input.disabled = !!on;
+		const row = this.rows.get(id);
+		if (row) row.className = on ? 'row disabled' : 'row';
+	},
+
 	// write a slider from code: input position and formatted label follow
 	setSliderValue(id, value) {
 		const input = this.rows.get(`${id}-input`);

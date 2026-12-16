@@ -146,3 +146,18 @@
 - decision: copy format is plain text (`key=value` lines and space-separated series), no JSON, as requested
 - next: browser-check the three map views, the tilt slider at 0.2 and the copy buttons; watch wMean over long runs at tilt 0.2
 - measured: effective curvature (|kappaLag|·gain) during a 12k run peaks ~0.024 (p50 0.004–0.005 equivalent), so defaults CURV_OPT 0.02 / CURV_LIMIT 0.1 sit in the live range; tightening to 0.005/0.02 cuts latMean 1.69→1.24, eroded 40.5→31.0
+
+## disjoint deposit strips, volume width, 30% clear default and curved preset
+
+- plan: plan-central-line footprints, plan-erosion sediment exchange, plan-flow-gui source controls; batch-2 user asks
+- changed: `river.js` — `section()` allocates four strips (`fpOutL/R`, `fpInL/R` no longer aliased); `buildFootprints` stamps outer strip cells and builds inner strips one cell outward skipping marked cells; `buildStrip(map, sample, side, start, fp, skipMarked)`; `section()` gains `dwL`/`dwR`
+- changed: `water.js` — `erodeReach` books `dwL/dwR = material/(d·ds)` alongside `dnL/dnR`; `depositReach` books shrink on both `dn` and `dw`; `applyWidth` uses `dwL + dwR`; `stepReach` zeroes `dw` each step; open source feeds `LAW.SOURCE_SEDIMENT`, loop mode (`recycle: true`) adds no source input; `seedSediment(river, fraction)`
+- changed: `law.js` — `SOURCE_SEDIMENT = 0.3`
+- changed: `bed.js` — `BED.curvePath(map, amplitude, wavelength, drop)` preset sine path
+- changed: `ui.js` — `checkbox(spec)` and `setDisabled(id, on)`; `main.js` — loop checkbox beside Source sediment (disables the slider when looped), `APP.recycle`, preset selection via `window.RIVER_PRESET`, `seedSediment(river, recycle ? 0 : LAW.SOURCE_SEDIMENT)`, report captures `scene` and `loop`; `index.html` — checkbox/disabled row styles; added `preset-curved.html`
+- changed: `experiments/preset_scene_test.js` — new fixture (curved path connectivity, preset boot, migration keeps moving, disjoint per-step carve/fill, loop closed basin, DOM boot); `initial_bed_test.js` — disjoint footprint asserts; `sediment_capacity_test.js` — separate strips and `dw` booking; `sediment_ledger_test.js` — loop closed basin and disjoint strips; `dom_smoke.js` — 11 inputs = 10 sliders + 1 checkbox, 30% default, loop toggle disables the slider, `loop=0` in report
+- validation: L0 `node --check` on all touched scripts; L2 all 12 `*_test.js` + `dom_smoke` + `preset_scene_test` pass; preset 30% clear 60k: mean travel 10.6 cells, wMean 6.6 (boot 6.0), drift 4e-15; loop 60k: travel 9.7, wMean 4.8, input 0, drift 1e-16; per-step carve∩fill cells 0/3000 (was 100%)
+- decision: deposit strips are one cell outward and skip outer cells rather than aliasing the outer pair; area loss (~0.6 of strip) is accepted, no renormalization
+- decision: width change is volume over depth·span on both banks, so one-sided bend exchange cannot inflate the hydraulic width; `dn` stays the centerline displacement
+- decision: loop is a closed basin (no fresh slider input), open default is 30% clear; this fixes the 50% neutral stall at ~1k steps
+- next: browser-check the preset page (`preset-curved.html`) shows the S-bend migrating with bounded width; watch `wMean` over very long runs

@@ -22,6 +22,11 @@ close(LAW.balanceFactor(0.5), 0, 'neutral water has no straight-flow erosion');
 close(LAW.depositionFactor(0.5), 0, 'neutral water has no straight-flow deposition');
 close(LAW.depositionFactor(1), 1, 'full water capacity deposits at full balance rate');
 assert.equal(RIVER.STRIP_DEPTH * 2, 1, 'two half-cell terrain strips form a one-cell centerline band');
+{
+	const s0 = RIVER.section(20, 20);
+	assert.notEqual(s0.fpInL, s0.fpOutL, 'inner and outer strips are separate footprints per side');
+	assert.notEqual(s0.fpInR, s0.fpOutR, 'inner and outer strips are separate on both banks');
+}
 const uniform = [];
 for (let i = 0; i < 6; i++) {
 	const sample = RIVER.section(20, i * 4);
@@ -79,18 +84,22 @@ const deposited = WATER.depositReach(map, reach, 0.05, 1, 1);
 assert.ok(deposited.deposited > 0, 'full-capacity water deposits material');
 assert.ok(map.heights[fillLeft] > 0, 'saturated straight water deposits on left bank');
 assert.ok(map.heights[fillRight] > 0, 'saturated straight water deposits on right bank');
-// a bent section deposits on the half-strip opposite its eroded outer bank and books that side's edge
+// a bent section deposits on the deposit strip opposite its eroded outer bank and books that side's edge
 const bendMap = MAP.create(0.05);
-const bent = { x: 20, y: 20, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, dnL: 0, dnR: 0 };
-bent.fpOutL = bent.fpInL = { cells: Int32Array.of(40), cov: Float32Array.of(1), n: 1 };
-bent.fpOutR = bent.fpInR = { cells: Int32Array.of(42), cov: Float32Array.of(1), n: 1 };
+const bent = { x: 20, y: 20, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, dnL: 0, dnR: 0, dwL: 0, dwR: 0 };
+bent.fpOutL = { cells: Int32Array.of(40), cov: Float32Array.of(1), n: 1 };
+bent.fpInL = { cells: Int32Array.of(41), cov: Float32Array.of(1), n: 1 };
+bent.fpOutR = { cells: Int32Array.of(42), cov: Float32Array.of(1), n: 1 };
+bent.fpInR = { cells: Int32Array.of(43), cov: Float32Array.of(1), n: 1 };
 const branch = [null, null];
-assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 40, 'positive bend deposits on the +n strip opposite the eroded -n strip');
+assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 41, 'positive bend deposits on the +n deposit strip opposite the eroded -n strip');
 assert.equal(branch[1], null, 'bent section deposits on one side');
 bent.kappa = -0.02;
-assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 42, 'negative bend deposits on the -n strip');
+assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 43, 'negative bend deposits on the -n deposit strip');
 bent.kappa = 0.02;
 WATER.depositReach(bendMap, { samples: [bent] }, 0.05, 1, 1);
 assert.ok(bent.dnL < 0, 'deposit on the +n side narrows the left edge');
 assert.equal(bent.dnR, 0, 'opposite edge is untouched');
+assert.ok(bent.dwL < 0, 'deposit also books the width volume on the left edge');
+assert.equal(bent.dwR, 0, 'opposite width edge is untouched');
 console.log('sediment_capacity_fixtures=pass');

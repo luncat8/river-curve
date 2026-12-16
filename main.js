@@ -12,6 +12,11 @@ const APP = {
 	tilt: 0.2,
 	// inlet row as a fraction of the map height: keeps the source off the top border
 	SOURCE_DROP: 0.2,
+	// loop returns the sink export to the source instead of feeding the source sediment slider
+	recycle: false,
+	stepOptions: { recycle: false },
+	// test scenes selectable by a preset page through window.RIVER_PRESET; the same terrain, curved channel
+	presets: { curved: { amplitude: 16, wavelength: 120 } },
 	scene: { map: null, river: null },
 	// simulation clock: sim-seconds per fixed step, steps per second at speed 1, speed multiplier
 	speed: 1,
@@ -32,7 +37,8 @@ function draw() {
 // advance the simulation by one fixed step
 function advance() {
 	if (!APP.scene.river) return;
-	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX);
+	APP.stepOptions.recycle = APP.recycle;
+	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX, APP.stepOptions);
 	APP.steps++;
 }
 
@@ -40,10 +46,17 @@ function buildWorld() {
 	APP.map = MAP.create(APP.depth);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, APP.noise);
-	APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
+	const preset = typeof window !== 'undefined' && window.RIVER_PRESET ? APP.presets[window.RIVER_PRESET] : null;
+	if (preset) {
+		APP.path = BED.curvePath(APP.map, preset.amplitude, preset.wavelength, APP.SOURCE_DROP);
+		BED.dig(APP.map, APP.path, RIVER.BAND);
+	} else {
+		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
+	}
 	APP.scene.map = APP.map;
 	APP.scene.river = RIVER.create(APP.map, APP.path);
-	WATER.seedSediment(APP.scene.river);
+	// a loop is a closed basin: its water starts clear and only recycled export carries sediment
+	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
@@ -103,6 +116,7 @@ function captureSettings() {
 		steps: APP.steps,
 		dt: APP.dt,
 		seed: APP.seed,
+		scene: typeof window !== 'undefined' && window.RIVER_PRESET ? window.RIVER_PRESET : 'default',
 		noise: APP.noise,
 		tilt: APP.tilt,
 		depth: APP.depth,
@@ -114,6 +128,7 @@ function captureSettings() {
 		curvOpt: LAW.CURV_OPT,
 		curvLimit: LAW.CURV_LIMIT,
 		sourceSediment: LAW.SOURCE_SEDIMENT,
+		recycle: APP.recycle,
 		capacity: LAW.SEDIMENT_CAPACITY,
 		depositRate: LAW.DEPOSIT_RATE,
 		mapView: RENDER.mapView,
@@ -242,6 +257,15 @@ function wire() {
 		format: value => `${Math.round(value * 100)}%`,
 		onInput: value => {
 			LAW.SOURCE_SEDIMENT = value;
+		},
+	});
+	UI.checkbox({
+		id: 'recycle',
+		label: 'Loop output to source',
+		value: APP.recycle,
+		onInput: value => {
+			APP.recycle = value;
+			UI.setDisabled('source-sediment', value);
 		},
 	});
 	UI.slider({

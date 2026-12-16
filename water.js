@@ -25,13 +25,14 @@ const WATER = {
 	},
 
 	// Initial water already has the selected source concentration along the whole boot reach.
-	seedSediment(river) {
+	seedSediment(river, fraction) {
+		const f = fraction === undefined ? LAW.SOURCE_SEDIMENT : fraction;
 		for (let r = 0; r < river.reaches.length; r++) {
 			const samples = river.reaches[r].samples;
 			for (let i = 0; i < samples.length; i++) {
 				const sample = samples[i];
 				const span = WATER.sectionLength(samples, i);
-				sample.load = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * span;
+				sample.load = f * LAW.SEDIMENT_CAPACITY * span;
 			}
 		}
 		return river;
@@ -199,8 +200,15 @@ const WATER = {
 				out.rejected += result.rejected;
 				if (!(result.dn > 0)) continue;
 				sample.load += result.material;
-				if (side === 0) sample.dnL += result.dn;
-				else sample.dnR += result.dn;
+				// width moves by the carved volume over the water column; geometric dn keeps the bank-move displacement
+				const volume = sample.d > 0 && sample.ds > 0 ? result.material / (sample.d * sample.ds) : 0;
+				if (side === 0) {
+					sample.dnL += result.dn;
+					sample.dwL = (sample.dwL || 0) + volume;
+				} else {
+					sample.dnR += result.dn;
+					sample.dwR = (sample.dwR || 0) + volume;
+				}
 				out.eroded += result.material;
 				moved = true;
 			}
@@ -289,23 +297,31 @@ const WATER = {
 				WATER.depositFootprint(map, sample, fp, total / split, dnMax, res);
 				if (!(res.spent > 0)) continue;
 				sample.load -= res.spent;
-				// bar volume fills the water column: narrowing = spent / (depth * section length)
+				// bar volume fills the water column: narrowing = spent / (depth * section length); the
+				// geometric bank move is tracked on dn as well so the centerline sees the inner bank
 				const shrink = sample.ds > 0 && sample.d > 0 ? res.spent / (sample.d * sample.ds) : 0;
 				const part = split > 1 ? shrink * 0.5 : shrink;
-				if (split > 1 || fp === sample.fpInL) sample.dnL -= part;
-				if (split > 1 || fp === sample.fpInR) sample.dnR -= part;
+				if (split > 1 || fp === sample.fpInL) {
+					sample.dnL -= part;
+					sample.dwL = (sample.dwL || 0) - part;
+				}
+				if (split > 1 || fp === sample.fpInR) {
+					sample.dnR -= part;
+					sample.dwR = (sample.dwR || 0) - part;
+				}
 				out.deposited += res.spent;
 			}
 		}
 		return out;
 	},
 
-	// bank displacements move the wet edges only: Δw = dnL + dnR, excess rides the Manning reference
+	// bank volume changes move the wet edges: Δw = dwL + dwR (carved or filled volume over depth × span),
+	// excess rides the Manning reference; the geometric dn pair stays the centerline/migration input
 	applyWidth(reach) {
 		const samples = reach.samples;
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			const delta = sample.dnL + sample.dnR;
+			const delta = (sample.dwL || 0) + (sample.dwR || 0);
 			if (!delta) continue;
 			sample.wExcess += delta;
 			const w = sample.wRef + sample.wExcess;
@@ -383,6 +399,8 @@ const WATER = {
 		for (let i = 0; i < samples.length; i++) {
 			samples[i].dnL = 0;
 			samples[i].dnR = 0;
+			samples[i].dwL = 0;
+			samples[i].dwR = 0;
 		}
 		const cap = dnMax > 0 ? dnMax : WATER.DN_MAX;
 		const erode = WATER.erodeReach(map, reach, cap, dt, opts.validate);
@@ -395,9 +413,11 @@ const WATER = {
 		LAW.updateReach(reach);
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
+		// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
+		// open mode feeds the slider's clear-water concentration instead
 		const source = samples[0];
 		const sourceCapacity = LAW.SEDIMENT_CAPACITY * WATER.sectionLength(samples, 0);
-		const sourceWant = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * source.speed * dt;
+		const sourceWant = opts.recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * source.speed * dt;
 		const sourceRoom = sourceCapacity - source.load;
 		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
 		if (input > 0) {

@@ -137,25 +137,40 @@ for (let i = 0; i < samples.length; i++) {
 	assert.ok(samples[i].ds > 2.5 && samples[i].ds < 7, `arc spacing near the 4-cell target at ${i}`);
 }
 
-// center-line mode edits a one-cell terrain band, split into half-cell strips on either side of the curve
-// samples near a map edge legitimately clip their strip, so only interior ones are checked
+// center-line mode edits a one-cell terrain band on the outer strips; the deposit strips sit one cell
+// outward on the same bank and skip every cell the outer strips own, so a section never erodes and fills
+// the same cell. Samples near a map edge legitimately clip their strip, so only interior ones are checked.
 let checked = 0;
 for (let i = 2; i < samples.length - 2; i += 5) {
 	const sample = samples[i];
-	const out = RIVER.STRIP_DEPTH + 0.5;
+	const out = RIVER.STRIP_DEPTH + 1.5;
 	if (sample.x < out || sample.x > nx - 1 - out || sample.y < out || sample.y > ny - 1 - out) continue;
-	const check = (fp, label) => {
+	const areas = {};
+	for (const [fp, label, full] of [
+		[sample.fpOutL, 'outer left', true],
+		[sample.fpOutR, 'outer right', true],
+		[sample.fpInL, 'inner left', false],
+		[sample.fpInR, 'inner right', false],
+	]) {
 		let area = 0;
 		for (let k = 0; k < fp.n; k++) {
 			assert.ok(fp.cov[k] > 0 && fp.cov[k] <= 1 + 1e-6, `${label} coverage in (0,1]`);
 			area += fp.cov[k];
 		}
-		close(area, sample.ds * RIVER.STRIP_DEPTH, `${label} strip area equals depth times spacing`, 1e-3);
-	};
-	check(sample.fpOutL, 'outer left');
-	check(sample.fpOutR, 'outer right');
-	check(sample.fpInL, 'inner left');
-	check(sample.fpInR, 'inner right');
+		areas[label] = area;
+		if (full) close(area, sample.ds * RIVER.STRIP_DEPTH, `${label} strip area equals depth times spacing`, 1e-3);
+		else assert.ok(area > 0 && area <= sample.ds * RIVER.STRIP_DEPTH + 1e-3, `${label} skips outer cells but keeps a partial strip`);
+	}
+	const outer = new Set();
+	for (const fp of [sample.fpOutL, sample.fpOutR]) for (let k = 0; k < fp.n; k++) outer.add(fp.cells[k]);
+	for (const fp of [sample.fpInL, sample.fpInR]) {
+		for (let k = 0; k < fp.n; k++) assert.ok(!outer.has(fp.cells[k]), 'deposit strip never shares a cell with its outer strips');
+	}
+	let shared = 0;
+	const other = new Set();
+	for (const fp of [sample.fpInL, sample.fpInR]) for (let k = 0; k < fp.n; k++) other.add(fp.cells[k]);
+	for (const cell of outer) if (other.has(cell)) shared++;
+	assert.equal(shared, 0, 'outer and inner strips are cell-disjoint');
 	checked++;
 }
 assert.ok(checked > 3, 'interior footprint strips were checked');

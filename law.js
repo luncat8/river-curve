@@ -47,8 +47,9 @@ const LAW = {
 	BEND_DRIVE_SCALE: 100,
 	// local transport capacity as sediment mass per arc-length cell
 	SEDIMENT_CAPACITY: 0.1,
-	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source
-	SOURCE_SEDIMENT: 0.5,
+	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source;
+	// the default source is 30% clear water so erosion outruns the deposits it feeds
+	SOURCE_SEDIMENT: 0.3,
 
 	saturation(load, ds) {
 		const capacity = LAW.SEDIMENT_CAPACITY * ds;
