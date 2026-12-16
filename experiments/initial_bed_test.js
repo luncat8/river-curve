@@ -77,6 +77,13 @@ for (let k = 1; k < pathA.length; k++) {
 close(a.reserve[pathA[10]], 0.05, 'band dig keeps the reserve');
 assert.ok(a.heights[pathA[10]] < 0.05, 'band dig carved the visible surface');
 
+// the envelope subtracts only the MIN_GRADE floor from live ground that already carries tilt:
+// subtracting the full tilt drop as well would pin raw heights to their running minimum near zero
+assert.ok(BED.grade(a) <= 1e-4 + 1e-12, 'bed grade is the per-cell floor, not tilt again');
+let pinnedLow = 0;
+for (const cell of pathA) if (a.heights[cell] < 1e-4) pinnedLow++;
+assert.ok(pinnedLow < pathA.length / 10, `tilt already sits in ground; path is not dug to zero (${pinnedLow} low cells)`);
+
 // flat world digs a straight column at the grade floor to the bottom sink
 const flat = MAP.create(0.05);
 MAP.generate(flat, 7, 0);

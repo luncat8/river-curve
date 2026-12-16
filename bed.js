@@ -10,10 +10,10 @@ const BED = {
 	dist: null,
 	target: { x: 0, y: 0 },
 
-	// global tilt drop per cell, floored so a flat world still drains
-	grade(map) {
-		const g = map.tilt / (map.ny - 1);
-		return g > BED.MIN_GRADE ? g : BED.MIN_GRADE;
+	// live ground already carries tilt, so the bed envelope only needs the floor drop per cell;
+	// subtracting tilt again from a tilted potential forces raw heights down and digs to zero
+	grade() {
+		return BED.MIN_GRADE;
 	},
 
 	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row

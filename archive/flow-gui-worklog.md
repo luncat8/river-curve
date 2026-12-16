@@ -115,3 +115,16 @@
 - decision: keep the tooltip as the diagnostic; do not change the law until the user picks a migration direction — variants are a bend-only drive scale (visible travel, width widens), the same plus a deposit width-booking fix, or leaving the rate as is
 - pitfall: erosion widens a side by dn, deposit narrows by spent/(d·ds) = 0.5·dn for the half-depth strip, so bends net-widen whenever the bend drive is raised without fixing the denominator (findings)
 - next: apply the chosen migration variant + a width-booking fixture, then browser-check movement
+
+## bend drive, bed tilt and tooltip columns
+
+- plan: plan-central-line flow and migration; follow-up of "still no visible meandering"
+- changed: `law.js` — `BEND_DRIVE_SCALE = 100` law constant
+- changed: `water.js` — `erodeReach` scales the bend-only drive, leaving the straight exchange and `erosionDrive` contract intact
+- changed: `bed.js` — `BED.grade()` returns `MIN_GRADE` only; live ground already carries tilt
+- changed: `render.js` — two-column key/value tooltip rows (reused array), live tilt row and total gradient slope angle
+- changed: `experiments/initial_bed_test.js`, `experiments/dom_smoke.js` — bed grade/pinned-height fixture, tooltip row assertions
+- validation: `node --check` ×4; all 11 experiment fixtures pass; 12k noise .1 run latMean 1.62 / latMax 4.69, wMean 10.4 (boot 8.6), ledger drift 4e-17, 0.25 ms/step
+- decision: bend drive scale in `erodeReach` (not `erosionDrive`) keeps the fixture contract and leaves the straight exchange unscaled
+- decision: bed envelope grade is the `MIN_GRADE` floor because `ground` already includes tilt; subtracting tilt again pinned raw heights to zero
+- next: browser-check visible meandering and the two-column tooltip; watch `wMean` drift over long runs

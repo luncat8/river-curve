@@ -66,7 +66,8 @@ const RENDER = {
 	riverViews: RIVER_VIEWS,
 	pointer: { active: false, x: 0, y: 0 },
 	probe: { wx: 0, wy: 0, height: 0, ground: 0, gx: 0, gy: 0, mag: 0, near: false, index: -1, distance: 0, span: 0, sample: null },
-	lines: [],
+	rows: [],
+	rowCount: 0,
 
 	init(canvas) {
 		this.canvas = canvas;
@@ -183,7 +184,7 @@ const RENDER = {
 		return out;
 	},
 
-	// tooltip next to the cursor; counts and river parameters are diagnostics, never simulation inputs
+	// tooltip next to the cursor as key/value rows; counts and river parameters are diagnostics, never sim inputs
 	drawTooltip(ctx, scene, fit) {
 		const px = this.pointer.x;
 		const py = this.pointer.y;
@@ -192,31 +193,48 @@ const RENDER = {
 		const wy = (py - fit.y) / fit.scale;
 		if (!(wx >= 0 && wy >= 0 && wx <= map.nx - 1 && wy <= map.ny - 1)) return;
 		const p = this.probePoint(scene, wx, wy);
-		const lines = this.lines;
-		lines.length = 0;
-		lines.push(`cell ${wx.toFixed(1)}, ${wy.toFixed(1)}`);
-		lines.push(`height ${p.height.toFixed(4)}  ground ${p.ground.toFixed(4)}`);
-		lines.push(`grad ${p.gx.toFixed(4)}, ${p.gy.toFixed(4)}  |g| ${p.mag.toFixed(4)}`);
+		const rows = this.rows;
+		this.rowCount = 0;
+		// slope angle of the live ground gradient, so global tilt shows up as an angle on flat terrain
+		const angle = Math.atan(p.mag) * 180 / Math.PI;
+		this.tooltipRow('cell', wx.toFixed(1) + ', ' + wy.toFixed(1));
+		this.tooltipRow('height', p.height.toFixed(4));
+		this.tooltipRow('ground', p.ground.toFixed(4));
+		this.tooltipRow('tilt', (map.tilt || 0).toFixed(3) + '  ' + (Math.atan((map.tilt || 0) / Math.max(1, map.ny - 1)) * 180 / Math.PI).toFixed(3) + '°');
+		this.tooltipRow('grad', p.gx.toFixed(4) + ', ' + p.gy.toFixed(4));
+		this.tooltipRow('|grad|', p.mag.toFixed(5) + '  ' + angle.toFixed(3) + '°');
 		const s = p.sample;
 		if (s) {
 			const cap = LAW.SEDIMENT_CAPACITY * p.span;
 			const sat = cap > 0 && s.load > 0 ? Math.min(1, s.load / cap) : 0;
-			lines.push(`river #${p.index}  ${p.distance.toFixed(1)} cells`);
-			lines.push(`q ${(s.q || 0).toFixed(3)}  w ${(s.w || 0).toFixed(2)}  v ${(s.speed || 0).toFixed(3)}`);
-			lines.push(`load ${(s.load || 0).toFixed(3)}  cap ${cap.toFixed(3)}  sat ${sat.toFixed(2)}`);
-			lines.push(`slope ${(s.slope || 0).toExponential(1)}  wl ${(s.wl || 0).toFixed(4)}  gap ${(p.ground - (s.wl || 0)).toFixed(4)}`);
-			lines.push(`kappa ${(s.kappa || 0).toFixed(3)}  lag ${(s.kappaLag || 0).toFixed(3)}`);
+			this.tooltipRow('river', '#' + p.index + '  ' + p.distance.toFixed(1) + ' cells');
+			this.tooltipRow('q', (s.q || 0).toFixed(3));
+			this.tooltipRow('w', (s.w || 0).toFixed(2));
+			this.tooltipRow('v', (s.speed || 0).toFixed(3));
+			this.tooltipRow('load', (s.load || 0).toFixed(3));
+			this.tooltipRow('cap', cap.toFixed(3));
+			this.tooltipRow('sat', sat.toFixed(2));
+			this.tooltipRow('slope', (s.slope || 0).toExponential(1) + '  ' + (Math.atan(s.slope || 0) * 180 / Math.PI).toFixed(3) + '°');
+			this.tooltipRow('wl', (s.wl || 0).toFixed(4));
+			this.tooltipRow('gap', (p.ground - (s.wl || 0)).toFixed(4));
+			this.tooltipRow('kappa', (s.kappa || 0).toFixed(3));
+			this.tooltipRow('lag', (s.kappaLag || 0).toFixed(3));
 		}
+		const count = this.rowCount;
 		ctx.save();
 		ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 		ctx.textBaseline = 'top';
-		let width = 0;
-		for (let k = 0; k < lines.length; k++) {
-			const w = ctx.measureText(lines[k]).width;
-			if (w > width) width = w;
+		let keyWidth = 0;
+		let valueWidth = 0;
+		for (let k = 0; k < count; k++) {
+			const row = rows[k];
+			const kw = ctx.measureText(row.key).width;
+			const vw = ctx.measureText(row.value).width;
+			if (kw > keyWidth) keyWidth = kw;
+			if (vw > valueWidth) valueWidth = vw;
 		}
-		const bw = width + TOOLTIP_PAD * 2;
-		const bh = lines.length * TOOLTIP_LINE + TOOLTIP_PAD * 2 - 2;
+		const bw = TOOLTIP_PAD * 3 + keyWidth + valueWidth;
+		const bh = count * TOOLTIP_LINE + TOOLTIP_PAD * 2 - 2;
 		let bx = px + 16;
 		let by = py + 16;
 		if (bx + bw > this.width - 4) bx = px - bw - 16;
@@ -228,9 +246,25 @@ const RENDER = {
 		ctx.strokeStyle = 'rgba(120, 170, 220, 0.45)';
 		ctx.lineWidth = 1;
 		ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
-		ctx.fillStyle = '#dbe7f3';
-		for (let k = 0; k < lines.length; k++) ctx.fillText(lines[k], bx + TOOLTIP_PAD, by + TOOLTIP_PAD + k * TOOLTIP_LINE);
+		const keyX = bx + TOOLTIP_PAD;
+		const valueX = bx + TOOLTIP_PAD * 2 + keyWidth;
+		for (let k = 0; k < count; k++) {
+			const row = rows[k];
+			const y = by + TOOLTIP_PAD + k * TOOLTIP_LINE;
+			ctx.fillStyle = '#8fa6bd';
+			ctx.fillText(row.key, keyX, y);
+			ctx.fillStyle = '#dbe7f3';
+			ctx.fillText(row.value, valueX, y);
+		}
 		ctx.restore();
+	},
+
+	tooltipRow(key, value) {
+		let row = this.rows[this.rowCount];
+		if (!row) row = this.rows[this.rowCount] = { key: '', value: '' };
+		row.key = key;
+		row.value = value;
+		this.rowCount++;
 	},
 
 	drawMap(ctx, map, fit) {

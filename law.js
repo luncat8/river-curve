@@ -42,6 +42,9 @@ const LAW = {
 
 	// material budget per unit speed·step for clean-water exchange; live UI may override this
 	ERODE_RATE: 0.01,
+	// bend-only drive multiplier: |kappa|·v is ~1e-2 while the footprint cost is ~0.1, so the raw bend
+	// budget is ~100x below visible migration; the straight exchange is not scaled
+	BEND_DRIVE_SCALE: 100,
 	// local transport capacity as sediment mass per arc-length cell
 	SEDIMENT_CAPACITY: 0.1,
 	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source
