@@ -76,6 +76,7 @@ for (let k = 1; k < pathA.length; k++) {
 // the dig books nothing and keeps the reserve: only visible height dropped
 close(a.reserve[pathA[10]], 0.05, 'band dig keeps the reserve');
 assert.ok(a.heights[pathA[10]] < 0.05, 'band dig carved the visible surface');
+close(a.bankReference[pathA[10]], field[pathA[10]], 'bank reference preserves the pre-channel terrain');
 
 // the envelope subtracts only the MIN_GRADE floor from live ground that already carries tilt:
 // subtracting the full tilt drop as well would pin raw heights to their running minimum near zero
@@ -137,13 +138,12 @@ for (let i = 0; i < samples.length; i++) {
 	assert.ok(samples[i].ds > 2.5 && samples[i].ds < 7, `arc spacing near the 4-cell target at ${i}`);
 }
 
-// center-line mode edits a one-cell terrain band on the outer strips; the deposit strips sit one cell
-// outward on the same bank and skip every cell the outer strips own, so a section never erodes and fills
-// the same cell. Samples near a map edge legitimately clip their strip, so only interior ones are checked.
+// Virtual-bank cuts and inboard deposits use separate half-cell strips, and a cell shared by their
+// rasterized areas belongs only to the outer strip. Edge samples clip normally, so check only interiors.
 let checked = 0;
 for (let i = 2; i < samples.length - 2; i += 5) {
 	const sample = samples[i];
-	const out = RIVER.STRIP_DEPTH + 1.5;
+	const out = sample.w * 0.5 + RIVER.BANK_REFERENCE_OFFSET + 0.5;
 	if (sample.x < out || sample.x > nx - 1 - out || sample.y < out || sample.y > ny - 1 - out) continue;
 	const areas = {};
 	for (const [fp, label, full] of [

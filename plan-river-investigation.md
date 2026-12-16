@@ -1,24 +1,26 @@
 # River evolution investigation
 
-## Observations
+## Baseline findings
 
-- The reported clear-water scene (seed 7, noise 0.2, tilt 0.2, erosion 0.05, capacity 0.76) reproduces after 41,390 steps: all 61 sections have both bank advances near their maximum, while mean asymmetric advance is about 0.0000012 cells per step. The terrain ledger closes, but the advance solver treats nearly depleted footprints as almost free to cross on both sides.
-- The reported sediment-rich scene has a deposit strip up to 0.072 height units above terrain sampled three cells outward. The current fill target is the pooled waterline plus a constant, not the bank surface.
-- Repeated arc-length remapping linearly interpolates positions, which can alter curvature and produces corners when sample counts change. The magnitude and impact require a controlled geometry fixture before changing interpolation.
+- The reported clear-water scene (seed 7, noise 0.2, tilt 0.2, erosion 0.05, capacity 0.76) reproduced after 41,390 steps: both banks in all 61 sections were advancing near the per-step limit, but mean asymmetric advance was only about `0.0000012` cells/step. The ledger closed. The low swept-footprint cost let both virtual banks keep widening while their nearly equal motion cancelled from the centerline.
+- A sediment-rich reproduction placed deposits up to `0.072` above terrain sampled three cells outward. That comparison was not against a stable pre-channel bank reference, so it did not establish the correct ceiling.
+- In the source-sediment path, saturation-driven deposition also acted on exactly straight samples. Symmetric deposition can still form raised bars, while unequal available fill headroom can create a small spurious centerline shift.
 
-## Stages
+## Implemented diagnosis and changes
 
-1. Replace the fixed-height deposit target with the adjacent bank surface, using a positive height difference and partial exchange toward it; test unequal heights, tilted terrain, repeated steps, overlapping footprints, sediment availability and ledger closure. Compare the reported sediment-rich setup, including straight sections and changes to the bank itself. A nearby current bank is an approximation, not an immutable original-bank record.
-2. Trace geometric bank locations, virtual reserve and actual visible excavation independently. Build a clear-water fixture that measures per-side material and bank motion after depletion. Redesign the exchange and geometry together so movement cannot be fabricated by zero material cost, but can reach fresh shore material instead of simply freezing. Preserve mass and demonstrate sustained asymmetric bend migration on the reported settings and other seeds.
-3. Measure curvature and position error during no-motion resampling and sample insertion/removal; compare candidate interpolation methods on straight, sinusoidal and tight bends, including endpoints and sediment conservation. Implement only a method that does not introduce loops or repeated smoothing shrinkage.
-4. Run long comparisons for both reports, flat and noisy terrain, different sediment and discharge settings; inspect images and verify no hill above the adjacent bank, continued bend evolution, smooth geometry and ledger closure. Update diagnostics and documentation as needed.
+1. `MAP.generate` snapshots an immutable `bankReference` before channel excavation. Each deposit cell targets the original ground sampled outward from its local virtual bank (`RIVER.BANK_REFERENCE_OFFSET`), including live tilt. Fill approaches the positive remaining headroom and books only the stored float delta. Float32 writes round downward; partial strip coverage is applied even when a fill fraction reaches one, so a cell cannot overshoot either its bank target or the covered fill budget.
+2. The erosion displacement solve includes the swept terrain/reserve cost plus the section's flow-column resistance (`d · ds`). Thus a nearly depleted footprint no longer turns into free, maximum-width motion. Symmetric clean-water exchange changes width but does not steer the centerline; only the curvature-driven share migrates it. Bend resistance and curvature response taper smoothly and retain a nonzero response rather than entering a hard zero zone.
+3. Deposition is bend-local. A smooth response `r = turn / (turn + BEND_DEPOSITION_SCALE)` gives zero depositional activity at zero curvature and approaches one in a tight bend; the activity scales as `r²`, and inner-bank allocation transitions smoothly with `r`. Over-capacity load can remain suspended through a straight reach rather than creating straight-reach bars. Once a bend deposits, its fill still approaches the immutable bank height asymptotically and never exceeds it.
 
-## Progress
+## Validation results
 
-- Stage 1 started: deposit exchange samples the current terrain three cells outward per footprint cell and approaches that local height. This is not proof against deposits raising one another's reference, and does not restore the historic bank. Targeted static-bank and ledger fixtures pass.
-- Preliminary 15,000-step sediment-rich run closes the ledger but leaves 389.5 mass suspended (capacity parameter 0.76, source 0.55). This indicates the reduced fill sink needs further investigation before the deposition stage is considered complete; no long-run visual claim is made.
-- Stages 2–4 remain open; the bank-advance stall and resampling roughness are not yet fixed.
+- `experiments/stall_diagnostic.js`, rerun for 41,390 clear-water steps with erosion `0.05`, capacity `0.76`, seed 7/noise `0.2`/tilt `0.2`: last-step `meanMigration=0.0001949094706`, `zeroCostSides=13`, `bothTinyCost=0`, `bothMaxAdvance=0`, `meanReserve=0.02783`; ledger residual and drift were zero. The baseline last-step mean migration was about `0.0000012` cells/step.
+- The default curved preset, source fraction `0.3`, seed 7/noise `0.1`/tilt `0.2`, was measured through 7,000 steps. Mean distance from its initial centerline rose from `0.411` at 1,000 to `1.332` cells at 7,000. Width mean rose from `5.71` to `6.53`; ledger residual was `9.6e-14` (eroded `18.26`, deposited `1.43`, input `5.65`, exported `9.29`).
+- `experiments/source_deposition_test.js` verifies a sediment-rich exactly straight reach does not deposit or drift, while a default-source curved reach deposits and migrates more per sample in the curved bins than in near-straight bins. At a diagnostic turn split of `0.02`, measured smoothed movement was `0.0001599` (near-straight) vs `0.0003696` (curved) cells per section-step, and fill was `2.10e-6` vs `4.47e-6` per section-step. It also checks every stored fill against its target and closes the sediment ledger.
+- `experiments/bank_deposition_test.js`, `sediment_ledger_test.js`, `section_step_test.js`, and `sediment_capacity_test.js` cover local unequal/tilted bank heights, float32/partial-cell behavior, decreasing erosion with increasing bank head, smooth bend response, and load accounting.
+- All experiment test scripts, the DOM smoke test, JavaScript syntax checks, and `git diff --check` pass.
 
-## Validation
+## Remaining
 
-Run syntax checks and targeted fixtures at each stage; at completion run the full experiment suite. Manual visual review is still required. Time-step, grid coverage, float precision, boundaries and overlapping sections must be included in the tests; do not infer correctness from a single maximum comparison or from ledger closure alone.
+- The arc-length remapper itself was not changed: the existing moving-sine, remap-conservation, and long-run preset fixtures show continued movement, so resampling was not the measured stall cause. A separate no-motion geometry-error comparison remains useful before changing interpolation.
+- The tests establish numerical behavior and bank-height constraints; visual review across several seeds, source fractions, and map-edge cases remains a follow-up. Do not infer a visual-quality claim from ledger closure alone.

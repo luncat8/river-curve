@@ -9,8 +9,9 @@ const RIVER = {
 	DEFAULT_WIDTH: 8,
 	SMOOTH_PASSES: 3,
 	BAND: 6,
-	// each side covers half a cell; together the virtual bank edit band is one cell wide at the centerline
+	// each virtual bank uses a half-cell edit strip; its deposit strip sits just inside the wet edge
 	STRIP_DEPTH: 0.5,
+	BANK_REFERENCE_OFFSET: 1.5,
 	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
 	SEED_AMPLITUDE: 2,
 	SEED_WAVELENGTH: 96,
@@ -21,6 +22,7 @@ const RIVER = {
 	edge: new Float64Array(16),
 
 	create(map, path) {
+		if (!map.bankReferenceReady) MAP.captureBankReference(map);
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
 		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
@@ -126,6 +128,7 @@ const RIVER = {
 			load: 0,
 			speed: 0,
 			kappa: 0,
+			kappaEff: 0,
 			wl: 0,
 			slope: 0,
 			wRef: 0,
@@ -375,8 +378,8 @@ const RIVER = {
 		return samples;
 	},
 
-	// outer strips sit on the centreline, inner strips one cell outward on the same bank and skip every
-	// cell an outer strip already owns: a section erodes and deposits on disjoint cells
+	// Outer strips follow the virtual wet edge; deposit strips sit immediately inboard and skip every
+	// cell an outer strip already owns so one terrain cell is never cut and filled in the same step.
 	mark: null,
 	stamp: 0,
 	buildFootprints(map, reach) {
@@ -392,8 +395,9 @@ const RIVER = {
 		const stamp = RIVER.stamp;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			RIVER.buildStrip(map, s, 1, 0, s.fpOutL, false);
-			RIVER.buildStrip(map, s, -1, 0, s.fpOutR, false);
+			const bank = Math.max(0, s.w * 0.5);
+			RIVER.buildStrip(map, s, 1, bank, s.fpOutL, false);
+			RIVER.buildStrip(map, s, -1, bank, s.fpOutR, false);
 		}
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
@@ -402,8 +406,9 @@ const RIVER = {
 		}
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			RIVER.buildStrip(map, s, 1, 1, s.fpInL, true);
-			RIVER.buildStrip(map, s, -1, 1, s.fpInR, true);
+			const inner = Math.max(0, s.w * 0.5 - RIVER.STRIP_DEPTH * 2);
+			RIVER.buildStrip(map, s, 1, inner, s.fpInL, true);
+			RIVER.buildStrip(map, s, -1, inner, s.fpInR, true);
 		}
 	},
 

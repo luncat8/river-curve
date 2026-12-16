@@ -1,5 +1,5 @@
-// owns: central-line saturation balance and local terrain-footprint fixtures
-// edit for: neutral sediment concentration and symmetric bank exchange
+// owns: central-line saturation balance and bend-local deposition fixtures
+// edit for: neutral sediment concentration, bank weights and straight-reach exclusion
 
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
@@ -10,6 +10,7 @@ global.LAW = LAW;
 global.CURVE = CURVE;
 const WATER = require('../water.js');
 const RIVER = require('../river.js');
+global.RIVER = RIVER;
 
 const close = (actual, expected, label) =>
 	assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: ${actual} != ${expected}`);
@@ -55,7 +56,7 @@ for (let i = 0; i < 3; i++) {
 	map.heights[right] = 0.3;
 	samples.push({
 		x: 20, y: 10 + i, q: 1, w: 2, d: 0.5, ds: 1, load: 0,
-		wl: 0.1, slope: 0.01, speed: 0, kappa: 0,
+		nx: 1, ny: 0, wl: 0.1, slope: 0.01, speed: 0, kappa: 0, kappaEff: 0,
 		fpOutL: makeFootprint(left), fpOutR: makeFootprint(right),
 	});
 }
@@ -80,26 +81,34 @@ for (const sample of samples) {
 }
 const fillLeft = samples[1].fpInL.cells[0];
 const fillRight = samples[1].fpInR.cells[0];
+map.bankReference.fill(0.2);
+map.bankReferenceReady = true;
+const straightLoad = samples.reduce((sum, sample) => sum + sample.load, 0);
 const deposited = WATER.depositReach(map, reach, 0.05, 1, 1);
-assert.ok(deposited.deposited > 0, 'full-capacity water deposits material');
-assert.ok(map.heights[fillLeft] > 0, 'saturated straight water deposits on left bank');
-assert.ok(map.heights[fillRight] > 0, 'saturated straight water deposits on right bank');
+assert.equal(deposited.deposited, 0, 'straight reaches carry source sediment instead of building bars');
+assert.equal(map.heights[fillLeft], 0, 'saturated straight flow leaves the left bank unchanged');
+assert.equal(map.heights[fillRight], 0, 'saturated straight flow leaves the right bank unchanged');
+close(samples.reduce((sum, sample) => sum + sample.load, 0), straightLoad, 'straight sediment stays suspended');
 // a bent section deposits on the deposit strip opposite its eroded outer bank and books that side's edge
 const bendMap = MAP.create(0.05);
-const bent = { x: 20, y: 20, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, dnL: 0, dnR: 0, dwL: 0, dwR: 0 };
+bendMap.bankReference.fill(0.2);
+bendMap.bankReferenceReady = true;
+const bent = { x: 20, y: 20, nx: 1, ny: 0, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, kappaEff: 0.02, dnL: 0, dnR: 0, dwL: 0, dwR: 0 };
 bent.fpOutL = { cells: Int32Array.of(40), cov: Float32Array.of(1), n: 1 };
 bent.fpInL = { cells: Int32Array.of(41), cov: Float32Array.of(1), n: 1 };
 bent.fpOutR = { cells: Int32Array.of(42), cov: Float32Array.of(1), n: 1 };
 bent.fpInR = { cells: Int32Array.of(43), cov: Float32Array.of(1), n: 1 };
 const branch = [null, null];
-assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 41, 'positive bend deposits on the +n deposit strip opposite the eroded -n strip');
-assert.equal(branch[1], null, 'bent section deposits on one side');
+const weights = WATER.branchWeights;
+assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 41, 'positive bend biases deposition to the +n strip opposite the eroded -n bank');
+assert.ok(weights[0] > weights[1] && Math.abs(weights[0] + weights[1] - 1) < 1e-12, 'positive curvature shares a smooth majority with the inner bank');
 bent.kappa = -0.02;
-assert.equal(WATER.innerFootprints(bent, branch)[0].cells[0], 43, 'negative bend deposits on the -n deposit strip');
+bent.kappaEff = -0.02;
+WATER.innerFootprints(bent, branch);
+assert.ok(weights[1] > weights[0], 'negative curvature reverses the inner-bank bias');
 bent.kappa = 0.02;
+bent.kappaEff = 0.02;
 WATER.depositReach(bendMap, { samples: [bent] }, 0.05, 1, 1);
-assert.ok(bent.dnL < 0, 'deposit on the +n side narrows the left edge');
-assert.equal(bent.dnR, 0, 'opposite edge is untouched');
-assert.ok(bent.dwL < 0, 'deposit also books the width volume on the left edge');
-assert.equal(bent.dwR, 0, 'opposite width edge is untouched');
+assert.ok(bent.dnL < bent.dnR, 'inner-bank deposition nudges the centerline away from the bar');
+assert.ok(bent.dwL < 0 && bent.dwR < 0, 'both fills book their actual width volumes');
 console.log('sediment_capacity_fixtures=pass');

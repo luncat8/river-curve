@@ -1,5 +1,5 @@
-// owns: local adjacent-bank deposition fixtures
-// edit for: height-driven fill and sediment accounting
+// owns: bank-full deposition fixtures
+// edit for: local reference height, asymptotic fill and sediment accounting
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
 const LAW = require('../law.js');
@@ -7,6 +7,8 @@ const CURVE = require('../curve.js');
 global.MAP = MAP;
 global.LAW = LAW;
 global.CURVE = CURVE;
+const RIVER = require('../river.js');
+global.RIVER = RIVER;
 const WATER = require('../water.js');
 
 const map = MAP.create(0.05);
@@ -14,28 +16,60 @@ map.tilt = 0.2;
 const x = 50;
 const y = 100;
 const cell = x + y * map.nx;
-const bank = cell + 3;
+map.heights[cell + 1] = 0.02;
+map.heights[cell + 2] = 0.02;
 const fp = { cells: Int32Array.of(cell), cov: Float32Array.of(1), n: 1 };
 const sample = { nx: 1, ny: 0, wl: 1, fpInL: fp };
-map.heights[cell] = 0;
-map.heights[bank] = 0.02;
+const bankGround = MAP.sampleBankGround(map, x + RIVER.BANK_REFERENCE_OFFSET, y);
+const target = bankGround - MAP.tiltAt(map, cell);
 const out = { spent: 0, cells: 0 };
 let previousRise = Infinity;
 for (let step = 0; step < 1000; step++) {
 	out.spent = 0;
 	out.cells = 0;
 	WATER.depositFootprint(map, sample, fp, 1, 0.05, out);
-	assert.ok(map.heights[cell] <= map.heights[bank], 'deposit stays below adjacent bank');
-	assert.ok(out.spent <= previousRise + 1e-7, 'rise tends to zero with the height difference');
+	assert.ok(MAP.ground(map, cell) <= bankGround + 1e-8, 'bar approaches but never exceeds the untouched bank');
+	assert.ok(out.spent <= previousRise + 1e-7, 'fill rate falls with the remaining height difference');
 	previousRise = out.spent;
 }
-assert.ok(map.heights[cell] > 0.019, 'fill approaches the bank');
+assert.ok(map.heights[cell] > target - 1e-4, 'fill asymptotically approaches its local bank target');
+
+// Later bars cannot lift the reference: the original bank surface, not a raised neighbor, sets the target.
+map.heights[cell + 1] = 0.8;
+map.heights[cell + 2] = 0.8;
+out.spent = 0;
+WATER.depositFootprint(map, sample, fp, 1, 0.05, out);
+assert.ok(MAP.ground(map, cell) <= bankGround + 1e-8, 'raised current terrain cannot raise the bank reference');
 map.heights[cell] = 0.04;
 out.spent = 0;
 WATER.depositFootprint(map, sample, fp, 1, 0.05, out);
-assert.equal(out.spent, 0, 'no deposition above the bank, even under a high waterline');
+assert.equal(out.spent, 0, 'no deposition above the bank reference');
 map.heights[cell] = 0;
 out.spent = 0;
 WATER.depositFootprint(map, sample, fp, 0.00001, 0.05, out);
-assert.ok(out.spent <= 0.00001, 'fill does not overspend the available sediment');
+assert.ok(out.spent <= 0.00001, 'fill does not overspend available sediment');
+
+// Unequal bank heights remain local and include live tilt in ground coordinates.
+const uneven = MAP.create(0.05);
+uneven.tilt = -0.12;
+const low = 20 + 90 * uneven.nx;
+const high = 30 + 90 * uneven.nx;
+uneven.heights[low] = 0;
+uneven.heights[high] = 0;
+uneven.heights[low + 1] = uneven.heights[low + 2] = 0.01;
+uneven.heights[high + 1] = uneven.heights[high + 2] = 0.04;
+MAP.captureBankReference(uneven);
+const two = { cells: Int32Array.of(low, high), cov: Float32Array.of(1, 1), n: 2 };
+const twoSample = { nx: 1, ny: 0, wl: 0, fpInL: two };
+let prior = Infinity;
+for (let step = 0; step < 1000; step++) {
+	out.spent = 0;
+	out.cells = 0;
+	WATER.depositFootprint(uneven, twoSample, two, 1, 0.05, out);
+	assert.ok(MAP.ground(uneven, low) <= MAP.sampleBankGround(uneven, 21.5, 90) + 1e-8, 'low bar stays below its local tilted bank');
+	assert.ok(MAP.ground(uneven, high) <= MAP.sampleBankGround(uneven, 31.5, 90) + 1e-8, 'high bar stays below its local tilted bank');
+	assert.ok(out.spent <= prior + 1e-7, 'unequal targets still approach asymptotically');
+	prior = out.spent;
+}
+assert.ok(uneven.heights[high] > uneven.heights[low], 'different bank elevations produce different bar targets');
 console.log('bank_deposition_fixtures=pass');

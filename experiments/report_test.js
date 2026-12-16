@@ -21,7 +21,7 @@ WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
 const text = REPORT.river(map, river);
-for (const field of ['series saturation=', 'series kappaLag=', 'series migration=', 'terrain innerStripAboveNearbyBankMax=']) {
+for (const field of ['series saturation=', 'series kappaLag=', 'series migration=', 'terrain depositedInnerStripAboveBankReferenceMax=']) {
 	assert.ok(text.includes(field), `missing ${field}`);
 }
 assert.ok(!text.includes('NaN'), 'report contains finite measurements');

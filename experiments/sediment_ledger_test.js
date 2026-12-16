@@ -34,7 +34,7 @@ fm.heights[1] = 0.2;
 close(MAP.fillCost(fm, 0, 0.05, 1), 0.05, 'fill cost');
 close(MAP.fillCost(fm, 1, 0.05, 1), 0, 'cell above target costs nothing');
 let r = MAP.fillCapped(fm, 0, 0.05, 1, 1);
-assert.ok(fm.heights[0] >= 0.05, 'target stored at or above');
+assert.ok(fm.heights[0] <= 0.05, 'float rounding never stores above the target');
 close(fm.reserve[0], 0.05, 'fill never consumes reserve');
 close(r.visible, fm.heights[0], 'fill books the stored delta');
 const beforeH = fm.heights[1];
@@ -43,6 +43,9 @@ assert.equal(fm.heights[1], beforeH, 'fill cannot lower a cell');
 assert.equal(r.visible, 0, 'no fill above target');
 const halfRise = MAP.fillCapped(fm, 2, 0.06, 1, 0.5).visible;
 assert.ok(halfRise > 0 && fm.heights[2] <= 0.06, 'fractional rise stays below target');
+const partialRise = MAP.fillCapped(fm, 3, 0.05, 0.25, 1).visible;
+assert.ok(partialRise > 0 && partialRise <= 0.25 * 0.05, 'full partial-strip fill spends only its covered share');
+close(MAP.fillCost(fm, 3, 0.05, 0.25), 0.25 * (0.05 - fm.heights[3]), 'partial fill matches covered headroom cost');
 
 // live reach step: closed ledger, erosion feeds load, deposition spends only that load
 const map = MAP.create(0.05);
@@ -66,8 +69,14 @@ for (let step = 0; step < 30; step++) {
 	for (const a of reach.samples) assert.ok(a.load >= -1e-12, 'section load stays non-negative');
 	if (!straightChecked) {
 		for (const sample of reach.samples) {
-			const bend = Math.abs(sample.kappa) * sample.w;
-			if (bend < LAW.STRAIGHT_BEND) straightChecked = true;
+			const bend = Math.abs(sample.kappaEff) * sample.w;
+			if (bend >= LAW.BEND_DEPOSITION_SCALE * 0.25 || !sample.fpInL || !sample.fpInR) continue;
+			const branches = WATER.innerFootprints(sample, WATER.branch);
+			assert.ok(branches[0] && branches[1], 'near-straight sections retain both deposit strips');
+			assert.ok(WATER.branchWeights[0] > 0 && WATER.branchWeights[1] > 0, 'near-straight deposition shares smoothly across both banks');
+			assert.ok(Math.abs(WATER.branchWeights[0] - 0.5) <= 0.1 + 1e-12, 'near-straight bank weights stay close to equal');
+			straightChecked = true;
+			break;
 		}
 	}
 	const led = WATER.ledgerReconcile(map, river);

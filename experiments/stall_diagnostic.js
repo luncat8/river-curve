@@ -8,7 +8,7 @@ const BED = require('../bed.js');
 const RIVER = require('../river.js'); global.RIVER = RIVER;
 const WATER = require('../water.js');
 LAW.ERODE_RATE = 0.05;
-LAW.CURV_LIMIT = 0.3;
+LAW.BEND_CURVATURE_SCALE = 0.3;
 LAW.SOURCE_SEDIMENT = 0;
 LAW.SEDIMENT_CAPACITY = 0.76;
 const map = MAP.create(0.05);

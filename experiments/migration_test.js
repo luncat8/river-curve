@@ -29,7 +29,7 @@ assert.ok(lagPeak > peak, `lag peak ${lagPeak} sits downstream of raw ${peak}`);
 assert.ok(bend.every(s => Number.isFinite(s.kappaLag)), 'lagged curvature finite');
 assert.equal(bend[0].kappaLag, bend[0].kappa, 'a zero-length first interval passes raw curvature through');
 
-// elastic gain: 1 on a straight run, squared taper toward the turn limit, exactly 0 at and past it
+// Elastic gain is 1 on straight runs and decreases smoothly with accumulated turn without reaching zero.
 const straight = [];
 for (let i = 0; i < 10; i++) straight.push({ kappa: 0, ds: 4 });
 const gStraight = CURVE.bendGains(straight, new Float32Array(10));
@@ -43,9 +43,9 @@ const mk = kappa => {
 const gLoose = CURVE.bendGains(mk(0.001), gains).slice();
 assert.ok(gLoose[5] > 0.9 && gLoose[5] <= 1, 'loose bend keeps nearly full gain');
 const gTight = CURVE.bendGains(mk(0.1), gains).slice();
-assert.ok(gTight[5] < 0.01, 'tight coil stalls to ~zero');
+assert.ok(gTight[5] > 0 && gTight[5] < gLoose[5], 'tight bends are resisted but still move');
 const gPast = CURVE.bendGains(mk(0.5), gains).slice();
-assert.equal(gPast[5], 0, 'gain is exactly zero past the limit and never recovers');
+assert.ok(gPast[5] > 0 && gPast[5] < gTight[5], 'very tight bends retain a small nonzero response');
 // taper never recovers: gain decreases monotonically as the run turn grows past the reference
 let prev = 1;
 for (const kappa of [0.002, 0.01, 0.04, 0.08, 0.2]) {

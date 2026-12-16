@@ -125,8 +125,9 @@ function captureSettings() {
 		roughness: reach ? reach.roughness : RIVER.ROUGHNESS,
 		erodeRate: LAW.ERODE_RATE,
 		bendScale: LAW.BEND_DRIVE_SCALE,
-		curvOpt: LAW.CURV_OPT,
-		curvLimit: LAW.CURV_LIMIT,
+		depositTurn: LAW.BEND_DEPOSITION_SCALE,
+		curvKnee: LAW.BEND_CURVATURE_KNEE,
+		curvScale: LAW.BEND_CURVATURE_SCALE,
 		sourceSediment: LAW.SOURCE_SEDIMENT,
 		recycle: APP.recycle,
 		capacity: LAW.SEDIMENT_CAPACITY,
@@ -222,29 +223,33 @@ function wire() {
 		},
 	});
 	UI.slider({
-		id: 'curv-opt',
-		label: 'Curvature optimum',
+		id: 'curv-knee',
+		label: 'Curvature knee',
 		min: 0.005,
 		max: 0.06,
 		step: 0.001,
-		value: LAW.CURV_OPT,
+		value: LAW.BEND_CURVATURE_KNEE,
 		format: value => value.toFixed(3),
 		onInput: value => {
-			LAW.CURV_OPT = value;
-			if (LAW.CURV_LIMIT <= value) setLawSlider('curv-limit', 'CURV_LIMIT', value + 0.005);
+			LAW.BEND_CURVATURE_KNEE = value;
+			if (LAW.BEND_CURVATURE_SCALE <= value) {
+				setLawSlider('curv-scale', 'BEND_CURVATURE_SCALE', value + 0.005);
+			}
 		},
 	});
 	UI.slider({
-		id: 'curv-limit',
-		label: 'Curvature limit',
+		id: 'curv-scale',
+		label: 'Bend response scale',
 		min: 0.02,
 		max: 0.3,
 		step: 0.005,
-		value: LAW.CURV_LIMIT,
+		value: LAW.BEND_CURVATURE_SCALE,
 		format: value => value.toFixed(3),
 		onInput: value => {
-			LAW.CURV_LIMIT = value;
-			if (LAW.CURV_OPT >= value) setLawSlider('curv-opt', 'CURV_OPT', Math.max(0.005, value - 0.001));
+			LAW.BEND_CURVATURE_SCALE = value;
+			if (LAW.BEND_CURVATURE_KNEE >= value) {
+				setLawSlider('curv-knee', 'BEND_CURVATURE_KNEE', Math.max(0.005, value - 0.001));
+			}
 		},
 	});
 	UI.slider({

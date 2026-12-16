@@ -117,9 +117,8 @@ const WATER = {
 		return exported;
 	},
 
-	// one section: drive M → footprint cost → displacement → halve-and-retry → carve commit
-	// curvature sign picks the bank upstream; lag and elastic resistance apply before the call
-	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride) {
+	// One section: budget meets local material plus one flow-column resistance, then the accepted sweep is carved.
+	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
 		const out = WATER.result;
 		out.dn = 0;
 		out.factor = 0;
@@ -129,7 +128,8 @@ const WATER = {
 		if (!(drive > 0) || !(dnMax > 0) || !(fp.n > 0)) return out;
 		let cost = 0;
 		for (let k = 0; k < fp.n; k++) cost += MAP.advanceCost(map, fp.cells[k], wl, fp.cov[k]);
-		let dn = LAW.displacement(dnMax, drive, cost);
+		const resistance = cost + (referenceCost > 0 ? referenceCost : 0);
+		let dn = LAW.displacement(dnMax, drive, resistance);
 		let accepted = !validate || validate(dn, context);
 		let tries = 0;
 		while (!accepted && tries < WATER.RETRIES) {
@@ -154,7 +154,7 @@ const WATER = {
 		return out;
 	},
 
-	// The same measured curve/hydraulic values used for river views drive each section's carve.
+	// The same measured curve/hydraulic values drive the cut; only its bend component steers the centerline.
 	// Curvature picks the outer bank: kappa < 0 bulges toward +n (left bank), kappa > 0 toward -n.
 	erodeReach(map, reach, dnMax, step, validate) {
 		const out = WATER.reachResult;
@@ -171,42 +171,46 @@ const WATER = {
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
 			const kappa = sample.kappaLag * gains[i];
+			const interior = i > 0 && i < samples.length - 1;
+			sample.kappaEff = interior ? kappa : 0;
 			const span = WATER.sectionLength(samples, i);
 			const saturation = LAW.saturation(sample.load, span);
 			const clean = LAW.balanceFactor(saturation);
-			const bend = i > 0 && i < samples.length - 1 ? LAW.bendCurvature(kappa) : 0;
-			const bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
-			const straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
+			const bend = interior ? LAW.bendCurvature(kappa) : 0;
+			let bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
+			let straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
 			let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
 			let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
 			const capacity = LAW.SEDIMENT_CAPACITY * span;
 			const remaining = capacity - sample.load;
 			const offered = driveL + driveR;
-			if (!(remaining > 0)) {
-				driveL = 0;
-				driveR = 0;
-			} else if (offered > remaining) {
-				const scale = remaining / offered;
-				driveL *= scale;
-				driveR *= scale;
-			}
+			let scale = 1;
+			if (!(remaining > 0)) scale = 0;
+			else if (offered > remaining) scale = remaining / offered;
+			straightDrive *= scale;
+			bendDrive *= scale;
+			driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
+			driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
+			const referenceCost = sample.d > 0 && sample.ds > 0 ? sample.d * sample.ds : 0;
 			let moved = false;
 			for (let side = 0; side < 2; side++) {
 				const drive = side === 0 ? driveL : driveR;
 				if (!(drive > 0)) continue;
+				const bendSide = (side === 0 ? kappa < 0 : kappa > 0) ? bendDrive : 0;
+				const migrationShare = bendSide / drive;
 				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
-				const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample, drive);
+				const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
 				out.material += result.material;
 				out.rejected += result.rejected;
 				if (!(result.dn > 0)) continue;
 				sample.load += result.material;
-				// width moves by the carved volume over the water column; geometric dn keeps the bank-move displacement
-				const volume = sample.d > 0 && sample.ds > 0 ? result.material / (sample.d * sample.ds) : 0;
+				const migration = result.dn * migrationShare;
+				const volume = referenceCost > 0 ? result.material / referenceCost : 0;
 				if (side === 0) {
-					sample.dnL += result.dn;
+					sample.dnL += migration;
 					sample.dwL = (sample.dwL || 0) + volume;
 				} else {
-					sample.dnR += result.dn;
+					sample.dnR += migration;
 					sample.dwR = (sample.dwR || 0) + volume;
 				}
 				out.eroded += result.material;
@@ -225,29 +229,32 @@ const WATER = {
 		return sample.fp;
 	},
 
-	// inner-bank footprint: opposite the eroded outer bank; near-straight reaches deposit on both banks
+	// When a bend deposits, its load splits smoothly between banks and favors the inner bank; zero curvature is symmetric.
+	branch: [null, null],
+	branchWeights: new Float64Array(2),
 	innerFootprints(sample, out) {
-		const kappa = sample.kappa;
-		const bend = Math.abs(kappa) * sample.w;
-		if (bend >= LAW.STRAIGHT_BEND) {
-			const fp = kappa > 0 ? sample.fpInL : sample.fpInR;
-			if (fp) {
-				out[0] = fp;
-				out[1] = null;
-				return out;
-			}
+		const left = sample.fpInL || null;
+		const right = sample.fpInR || null;
+		const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
+		const turn = Math.abs(kappa) * sample.w;
+		const bias = LAW.bendResponse(turn);
+		const innerWeight = 0.5 + 0.5 * bias;
+		out[0] = left;
+		out[1] = right;
+		WATER.branchWeights[0] = kappa > 0 ? innerWeight : kappa < 0 ? 1 - innerWeight : 0.5;
+		WATER.branchWeights[1] = 1 - WATER.branchWeights[0];
+		if (!left) {
+			WATER.branchWeights[0] = 0;
+			WATER.branchWeights[1] = right ? 1 : 0;
 		}
-		if (sample.fpInL && sample.fpInR) {
-			out[0] = sample.fpInL;
-			out[1] = sample.fpInR;
-			return out;
+		if (!right) {
+			WATER.branchWeights[1] = 0;
+			WATER.branchWeights[0] = left ? 1 : 0;
 		}
-		out[0] = sample.fp || null;
-		out[1] = null;
 		return out;
 	},
 
-	// Sample the adjacent bank before filling so one footprint cannot raise its own reference.
+	// Deposits approach the untouched bank-full surface; later fills cannot raise their own reference.
 	depositTargets: null,
 	depositFootprint(map, sample, fp, budget, dnMax, out) {
 		if (!fp || !(fp.n > 0) || !(budget > 0) || !(dnMax > 0)) return out;
@@ -260,7 +267,9 @@ const WATER = {
 			const i = fp.cells[k];
 			const x = i % map.nx;
 			const y = Math.floor(i / map.nx);
-			const bank = hasNormal ? MAP.sampleGround(map, x + 3 * side * sample.nx, y + 3 * side * sample.ny) : sample.wl;
+			const bank = hasNormal
+				? MAP.sampleBankGround(map, x + RIVER.BANK_REFERENCE_OFFSET * side * sample.nx, y + RIVER.BANK_REFERENCE_OFFSET * side * sample.ny)
+				: MAP.sampleBankGround(map, x, y);
 			targets[k] = bank - MAP.tiltAt(map, i);
 			cost += MAP.fillCost(map, i, targets[k], fp.cov[k]);
 		}
@@ -270,7 +279,7 @@ const WATER = {
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
 			const head = targets[k] - map.heights[i];
-			if (!(head > 0) || Math.fround(map.heights[i] + fraction * fp.cov[k] * head) > targets[k]) continue;
+			if (!(head > 0)) continue;
 			const r = MAP.fillCapped(map, i, targets[k], fp.cov[k], fraction);
 			if (!(r.visible > 0)) continue;
 			out.spent += r.visible;
@@ -279,8 +288,7 @@ const WATER = {
 		return out;
 	},
 
-	// branch[0]/branch[1] reused per call: a bent reach has one inner bank, a straight reach splits evenly
-	branch: [null, null],
+	// Deposition is bend-local: smooth curvature response sends bars to bends instead of building straight-reach hills.
 	depositReach(map, reach, dnMax, step, rate) {
 		const out = WATER.reachResult;
 		out.deposited = 0;
@@ -289,39 +297,44 @@ const WATER = {
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
 			const pick = WATER.innerFootprints(sample, WATER.branch);
-			const split = pick[1] ? 2 : 1;
+			const weights = WATER.branchWeights;
 			const span = WATER.sectionLength(samples, i);
 			const saturation = LAW.saturation(sample.load, span);
-			const bend = Math.min(1, Math.abs(sample.kappa) * sample.w * 2);
-			const factor = Math.max(LAW.depositionFactor(saturation), bend);
+			const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
+			const bendResponse = LAW.bendResponse(Math.abs(kappa) * sample.w);
+			const bendActivity = bendResponse * bendResponse;
+			const factor = bendActivity * Math.max(LAW.depositionFactor(saturation), bendResponse);
 			const potential = LAW.depositionBudget(sample.load, sample.speed, step, depositRate * factor, LAW.MIN_SPEED);
 			const excess = sample.load - LAW.SEDIMENT_CAPACITY * span;
-			const total = excess > potential ? excess : potential;
+			const curvedExcess = excess * bendActivity;
+			const total = curvedExcess > potential ? curvedExcess : potential;
 			if (!(total > 0)) continue;
+			let shrinkL = 0;
+			let shrinkR = 0;
 			for (let b = 0; b < 2; b++) {
 				const fp = pick[b];
-				if (!fp) continue;
+				const budget = total * weights[b];
+				if (!fp || !(budget > 0)) continue;
 				const res = WATER.depositResult;
 				res.spent = 0;
 				res.cells = 0;
-				res.dn = 0;
-				WATER.depositFootprint(map, sample, fp, total / split, dnMax, res);
+				WATER.depositFootprint(map, sample, fp, budget, dnMax, res);
 				if (!(res.spent > 0)) continue;
 				sample.load -= res.spent;
-				// bar volume fills the water column: narrowing = spent / (depth * section length); the
-				// geometric bank move is tracked on dn as well so the centerline sees the inner bank
 				const shrink = sample.ds > 0 && sample.d > 0 ? res.spent / (sample.d * sample.ds) : 0;
-				const part = split > 1 ? shrink * 0.5 : shrink;
-				if (split > 1 || fp === sample.fpInL) {
-					sample.dnL -= part;
-					sample.dwL = (sample.dwL || 0) - part;
-				}
-				if (split > 1 || fp === sample.fpInR) {
-					sample.dnR -= part;
-					sample.dwR = (sample.dwR || 0) - part;
+				if (fp === sample.fpInL) {
+					shrinkL += shrink;
+					sample.dwL = (sample.dwL || 0) - shrink;
+				} else if (fp === sample.fpInR) {
+					shrinkR += shrink;
+					sample.dwR = (sample.dwR || 0) - shrink;
 				}
 				out.deposited += res.spent;
 			}
+			const asymmetry = Math.abs(weights[0] - weights[1]);
+			const center = (shrinkL - shrinkR) * asymmetry * 0.5;
+			sample.dnL -= center;
+			sample.dnR += center;
 		}
 		return out;
 	},
@@ -347,8 +360,8 @@ const WATER = {
 	},
 
 	// centerline migration: Δc = (dnL - dnR)/2 along the left normal, displaced with 2 convex smoothing passes
-	// on the signed displacement (never on positions), endpoints pinned; width change is dnL + dnR (already in
-	// applyWidth). The moved curve is resampled to fixed arc spacing with section mass remapped by arc coverage.
+	// on the signed displacement (never on positions), endpoints pinned. Hydraulic width is already updated
+	// separately from measured terrain volume in applyWidth; remap preserves section mass on the moved curve.
 	migrateReach(reach, amount) {
 		const samples = reach.samples;
 		const n = samples.length;

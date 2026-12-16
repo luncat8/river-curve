@@ -2,14 +2,12 @@
 // edit for: speed, reference width, section laws, shore displacement
 
 const LAW = {
-	// bar height above the local waterline in stored-height units; zero would leave no fill headroom
-	BAR_HEIGHT: 0.01,
 	// deposition potential: k_d * step / v, capped by the locally available load
 	DEPOSIT_RATE: 2.5e-4,
 	// speed floor keeps the 1/v potential finite at rest
 	MIN_SPEED: 0.05,
-	// |kappa| * w below this reads as a straight reach: deposit symmetrically on both banks
-	STRAIGHT_BEND: 0.05,
+	// |kappa| * w scale for smooth bend-local deposition and a gradual inner-bank bias.
+	BEND_DEPOSITION_SCALE: 0.2,
 	// Routing supplies zero discharge at flat or adverse head.
 	speed(q, width, depth) {
 		if (q <= 0 || width <= 0 || depth <= 0) return 0;
@@ -42,9 +40,8 @@ const LAW = {
 
 	// material budget per unit speed·step for clean-water exchange; live UI may override this
 	ERODE_RATE: 0.01,
-	// bend-only drive multiplier: |kappa|·v is ~1e-2 while the footprint cost is ~0.1, so the raw bend
-	// budget is ~100x below visible migration; the straight exchange is not scaled
-	BEND_DRIVE_SCALE: 100,
+	// Bend-only scaling keeps curvature-driven migration visible without amplifying symmetric straight widening.
+	BEND_DRIVE_SCALE: 250,
 	// local transport capacity as sediment mass per arc-length cell
 	SEDIMENT_CAPACITY: 0.1,
 	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source;
@@ -72,27 +69,28 @@ const LAW = {
 		return m > 0 ? m : 0;
 	},
 
-	// curvature where the bend erosion response peaks, and the tight limit it tapers to zero at;
-	// live effective curvature (|kappaLag| x bend gain) mostly sits below the optimum; tighter bends taper
-	CURV_OPT: 0.02,
-	CURV_LIMIT: 0.1,
-	// effective curvature: linear up to the optimum, then a squared taper to zero at the limit so a
-	// too-tight bend stalls instead of eating the bank away
+	// A linear low-curvature response blends smoothly toward a scale; tight bends keep eroding instead of hitting a dead zone.
+	BEND_CURVATURE_KNEE: 0.02,
+	BEND_CURVATURE_SCALE: 0.1,
 	bendCurvature(kappa) {
 		const k = Math.abs(kappa);
-		const opt = LAW.CURV_OPT;
-		const lim = LAW.CURV_LIMIT;
 		if (!(k > 0)) return 0;
-		if (!(opt > 0)) return k;
-		if (k <= opt) return k;
-		if (!(lim > opt)) return 0;
-		const u = (k - opt) / (lim - opt);
-		if (!(u < 1)) return 0;
-		const taper = 1 - u;
-		return opt * taper * taper;
+		const knee = LAW.BEND_CURVATURE_KNEE;
+		const span = LAW.BEND_CURVATURE_SCALE - knee;
+		if (k <= knee || !(span > 0)) return k;
+		return knee + span * -Math.expm1(-(k - knee) / span);
 	},
 
-	// smooth saturation: exact budget below the knee, dnMax above; zero cost yields the cap, never infinity
+	// Smooth dimensionless bend response: no depositional turn at zero curvature, approaching one in tight bends.
+	bendResponse(turn) {
+		const t = Math.abs(turn);
+		if (!(t > 0) || !Number.isFinite(t)) return 0;
+		const scale = LAW.BEND_DEPOSITION_SCALE;
+		if (!Number.isFinite(scale) || scale < 0) return 0;
+		return scale > 0 ? t / (t + scale) : 1;
+	},
+
+	// Smooth budget solver; the erosion adapter adds flow-column cost so an exhausted bank cannot jump to dnMax.
 	displacement(dnMax, material, cost) {
 		if (!(material > 0) || !(dnMax > 0) || !(cost >= 0)) return 0;
 		return dnMax * material / (material + cost * dnMax);

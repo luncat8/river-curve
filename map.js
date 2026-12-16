@@ -1,6 +1,7 @@
 // owns: heightmap grid, seeded gradient-noise baseline and the virtual-reserve terrain ledger
 // edit for: terrain storage, noise/tilt, carve/fill accounting, reserve rules
 
+const MAP_BITS = new ArrayBuffer(4);
 const MAP = {
 	NX: 128,
 	NY: 256,
@@ -19,6 +20,8 @@ const MAP = {
 			tilt: 0,
 			heights: new Float32Array(size),
 			reserve: new Float32Array(size),
+			bankReference: new Float32Array(size),
+			bankReferenceReady: false,
 			// reused by carve/fill so sim steps allocate nothing
 			measured: { visible: 0, virtual: 0 },
 		};
@@ -75,13 +78,21 @@ const MAP = {
 		return sum / norm;
 	},
 
-	// explicit terrain rebuild: heights and reserve rebaseline together; live tilt is never touched
+	// The initial uncut terrain is the local bank-full reference; channel cuts and later bars cannot raise it.
+	captureBankReference(map) {
+		map.bankReference.set(map.heights);
+		map.bankReferenceReady = true;
+		return map;
+	},
+
+	// explicit terrain rebuild: heights, reserve and bank reference rebaseline together; live tilt is never touched
 	generate(map, seed, amplitude) {
 		const amp = amplitude > 0 ? amplitude : 0;
 		const h = map.heights;
 		if (amp === 0) {
 			h.fill(0);
 			map.reserve.fill(map.depth);
+			MAP.captureBankReference(map);
 			return;
 		}
 		let min = Infinity;
@@ -102,6 +113,7 @@ const MAP = {
 			h.fill(amp * 0.5);
 		}
 		map.reserve.fill(map.depth);
+		MAP.captureBankReference(map);
 	},
 
 	// live tilt ramp in height units (same scale as noise amplitude): +map.tilt on the top row,
@@ -135,17 +147,38 @@ const MAP = {
 		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 	},
 
-	F32: new Float32Array(1),
-	I32: new Int32Array(1),
+	// Bank-full height is sampled from the pre-channel surface so deposited bars cannot raise their own target.
+	sampleBankGround(map, x, y) {
+		if (!map.bankReferenceReady) MAP.captureBankReference(map);
+		const nx = map.nx;
+		const ny = map.ny;
+		const cx = x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
+		const cy = y < 0 ? 0 : y > ny - 1 ? ny - 1 : y;
+		const x0 = Math.floor(cx);
+		const y0 = Math.floor(cy);
+		const x1 = x0 < nx - 1 ? x0 + 1 : x0;
+		const y1 = y0 < ny - 1 ? y0 + 1 : y0;
+		const fx = cx - x0;
+		const fy = cy - y0;
+		const h = map.bankReference;
+		const a = h[x0 + y0 * nx] + MAP.tiltAt(map, x0 + y0 * nx);
+		const b = h[x1 + y0 * nx] + MAP.tiltAt(map, x1 + y0 * nx);
+		const c = h[x0 + y1 * nx] + MAP.tiltAt(map, x0 + y1 * nx);
+		const d = h[x1 + y1 * nx] + MAP.tiltAt(map, x1 + y1 * nx);
+		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+	},
 
-	// smallest float32 at or above a value; a stored fill must reach the rounded waterline or it stays dry
-	justAbove(value) {
+	F32: new Float32Array(MAP_BITS),
+	I32: new Int32Array(MAP_BITS),
+
+	// largest float32 no higher than a target, so rounding can never raise a bar above its bank
+	justBelow(value) {
 		const f = Math.fround(value);
-		if (f >= value) return f;
+		if (f <= value) return f;
 		MAP.F32[0] = f;
-		if (f > 0) MAP.I32[0] += 1;
-		else if (f < 0) MAP.I32[0] -= 1;
-		else return 1.401298464324817e-45;
+		if (f > 0) MAP.I32[0] -= 1;
+		else if (f < 0) MAP.I32[0] += 1;
+		else return -1.401298464324817e-45;
 		return MAP.F32[0];
 	},
 
@@ -198,8 +231,8 @@ const MAP = {
 		return head > 0 ? coverage * head : 0;
 	},
 
-	// partial fill toward a stored target: fraction of the coverage-weighted headroom, like carve's top-down share;
-	// reaching the target at full coverage stores the next float at or above it, never the reserve
+	// Partial fill toward a stored target: the requested fraction applies only to the covered area,
+	// matching fillCost and carve; even a full sweep of a partial strip cannot spend the whole-cell headroom.
 	fillCapped(map, i, target, coverage, fraction) {
 		const out = map.measured;
 		out.visible = 0;
@@ -208,8 +241,12 @@ const MAP = {
 		const h = map.heights[i];
 		const head = target - h;
 		if (!(head > 0)) return out;
-		const want = fraction >= 1 ? head : fraction * coverage * head;
-		const next = want >= head ? MAP.justAbove(target) : Math.fround(h + want);
+		const share = fraction < 1 ? fraction : 1;
+		const want = share * coverage * head;
+		const desired = h + want;
+		let next = Math.fround(desired);
+		if (next > desired) next = MAP.justBelow(desired);
+		if (next > target) next = MAP.justBelow(target);
 		if (!(next > h)) return out;
 		map.heights[i] = next;
 		out.visible = next - h;

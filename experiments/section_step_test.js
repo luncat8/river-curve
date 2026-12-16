@@ -135,9 +135,28 @@ for (const i of fp.cells) {
 }
 const total3 = MAP.total(s4);
 const r5 = WATER.erodeSection(s4, fp, wl, kappa, speed, dnMax, dt, undefined);
-close(r5.dn, dnMax, 'exhausted takes cap');
-close(r5.material, 0, 'exhausted moves nothing');
+close(r5.dn, dnMax, 'generic zero-cost solve takes its cap');
+close(r5.material, 0, 'exhausted footprint yields no material');
 close(MAP.total(s4), total3, 'exhausted ledger');
+const regularized = WATER.erodeSection(s4, fp, wl, kappa, speed, dnMax, dt, undefined, undefined, 1e-4, 0.25);
+const regularizedDn = regularized.dn;
+assert.ok(regularizedDn > 0 && regularizedDn < dnMax * 0.01, 'depleted banks advance in proportion to the drive, not the displacement cap');
+close(regularized.material, 0, 'regularization does not invent sediment');
+const moreDrive = WATER.erodeSection(s4, fp, wl, kappa, speed, dnMax, dt, undefined, undefined, 2e-4, 0.25);
+assert.ok(moreDrive.dn > regularizedDn, 'depleted-bank advance still responds to bend drive');
+// Material cost rises with bank headroom; the same bend drive moves a high bank ever less, without a cutoff.
+const headroomDn = [];
+for (const head of [0.01, 0.1, 1, 100]) {
+	const bank = MAP.create(0.05);
+	bank.heights[10] = head;
+	bank.reserve[10] = 0;
+	const swept = WATER.erodeSection(bank, { cells: Int32Array.of(10), cov: Float32Array.of(1), n: 1 }, 0, kappa, speed,
+		dnMax, dt, undefined, undefined, 1e-4, 0.25);
+	headroomDn.push(swept.dn);
+	assert.ok(swept.dn > 0 && swept.material <= 1e-4 + 1e-8, `head ${head} responds smoothly within offered material`);
+}
+assert.ok(headroomDn[0] > headroomDn[1] && headroomDn[1] > headroomDn[2] && headroomDn[2] > headroomDn[3], 'higher bank head asymptotically slows erosion');
+assert.ok(headroomDn[3] < headroomDn[0] * 0.01, 'large opposing bank head tends toward zero motion');
 const empty = { cells: new Int32Array(0), cov: new Float32Array(0), n: 0 };
 close(WATER.erodeSection(s4, empty, wl, kappa, speed, dnMax, dt, undefined).dn, 0, 'empty footprint');
 
