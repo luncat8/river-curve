@@ -1,5 +1,5 @@
 // owns: stationary geometry and local-curvature regression fixtures
-// edit for: resampling diffusion and lag reaching straight sections
+// edit for: local spacing repair and lag reaching straight sections
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
 const LAW = require('../law.js');
@@ -23,23 +23,41 @@ function sine() {
 }
 const fixed = sine();
 const start = fixed.map(s => [s.x, s.y]);
-assert.equal(RIVER.needsRemap(fixed), false, 'normal station spacings need no remap');
+RIVER.adaptSpacing(fixed);
+assert.deepEqual(fixed.map(s => [s.x, s.y]), start, 'in-bounds spacing needs no repair');
 for (let step = 0; step < 10000; step++) WATER.migrateReach({ samples: fixed });
 assert.deepEqual(fixed.map(s => [s.x, s.y]), start, 'zero displacement never smooths stationary bends');
-const baseline = sine();
-for (let step = 0; step < 1000; step++) RIVER.remap(baseline);
-let error = 0;
-for (const s of baseline) {
-	const p = Math.max(0, Math.min(start.length - 1, (s.y - 20) / 4));
-	const i = Math.floor(p);
-	const next = Math.min(i + 1, start.length - 1);
-	const original = start[i][0] + (start[next][0] - start[i][0]) * (p - i);
-	error = Math.max(error, Math.abs(s.x - original));
+// Local subdivide must never move or drop an existing station: the old whole-reach remap
+// re-interpolated every position and lost exactly this geometry.
+const stretched = sine();
+for (const s of stretched) { s.y *= 1.7; s.load = 0.5; }
+const beforePos = stretched.map(s => [s.x, s.y]);
+const massBefore = RIVER.massOf(stretched);
+RIVER.adaptSpacing(stretched);
+let missing = 0;
+for (const p of beforePos) {
+	if (!stretched.some(s => s.x === p[0] && s.y === p[1])) missing++;
 }
-assert.ok(error > 1e-5, `unconditional remap shows the lost geometry (${error})`);
+assert.equal(missing, 0, 'subdivide never moves or drops existing stations');
+assert.ok(stretched.length > beforePos.length, 'a stretched reach gains stations');
+const lo = RIVER.SAMPLE_SPACING * 0.5;
+const hi = RIVER.SAMPLE_SPACING * 1.5;
+for (let i = 1; i < stretched.length; i++) {
+	const d = Math.hypot(stretched[i].x - stretched[i - 1].x, stretched[i].y - stretched[i - 1].y);
+	assert.ok(d >= lo - 1e-9 && d <= hi + 1e-9, `subdivided span ${d} repaired into bounds`);
+}
+assert.ok(Math.abs(RIVER.massOf(stretched) - massBefore) <= 1e-9 * Math.max(1, massBefore), 'subdivide conserves load');
 const spaced = sine();
 spaced[10].y += 3;
-assert.ok(RIVER.needsRemap(spaced), 'excessively uneven stations are repaired');
+RIVER.adaptSpacing(spaced);
+for (let i = 1; i < spaced.length; i++) {
+	const d = Math.hypot(spaced[i].x - spaced[i - 1].x, spaced[i].y - spaced[i - 1].y);
+	assert.ok(d >= lo - 1e-9 && d <= hi + 1e-9, `uneven span ${d} repaired into bounds`);
+}
+// repeated repair of the same geometry is idempotent: nothing left to do
+const once = spaced.map(s => [s.x, s.y]);
+RIVER.adaptSpacing(spaced);
+assert.deepEqual(spaced.map(s => [s.x, s.y]), once, 'repair reaches a fixpoint in one pass');
 
 // Causal lag persists beyond a bend, but straight local geometry has no bend-driven cut.
 const map = MAP.create(0.05);
@@ -64,4 +82,4 @@ assert.equal(straight.kappa, 0, 'fixture is locally straight');
 assert.ok(Math.abs(straight.kappaLag) > 1e-5, 'upstream bend still contributes to lag');
 assert.ok(straight.kappaEff === 0, 'lag alone does not supply bend drive');
 assert.equal(straight.dnL - straight.dnR, 0, 'straight erosion is not a bend migration');
-console.log(`remap_stability_fixtures=pass unconditional_max_shape_error=${error.toFixed(4)}`);
+console.log(`remap_stability_fixtures=pass subdivided=${stretched.length - beforePos.length}`);

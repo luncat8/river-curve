@@ -7,7 +7,6 @@ global.MAP = MAP; global.LAW = LAW; global.CURVE = CURVE;
 const BED = require('../bed.js');
 const RIVER = require('../river.js'); global.RIVER = RIVER;
 const WATER = require('../water.js');
-if (process.env.REMAP_EVERY_STEP === '1') RIVER.needsRemap = () => true;
 LAW.ERODE_RATE = 0.05;
 LAW.BEND_CURVATURE_SCALE = 0.3;
 LAW.SOURCE_SEDIMENT = 0;

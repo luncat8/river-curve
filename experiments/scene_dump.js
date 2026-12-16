@@ -169,6 +169,20 @@ for (const reach of river.reaches) {
 			const d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
 			const d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
 			if (d3 * d4 >= 0) continue;
+			// a crossing that lands on an anchored joint is the resolver's constructed touch
+			// (docked mouth, junction node) — the metric mirrors the touch rule, not a raw X
+			{
+				const t = d3 / (d3 - d4);
+				const ix = ax + (bx - ax) * t;
+				const iy = ay + (by - ay) * t;
+				const touch = RIVER.TOUCH;
+				const nearJoint =
+					(list[i].joint && Math.hypot(ax - ix, ay - iy) < touch) ||
+					(list[i + 1].joint && Math.hypot(bx - ix, by - iy) < touch) ||
+					(list[j].joint && Math.hypot(cx - ix, cy - iy) < touch) ||
+					(list[j + 1].joint && Math.hypot(dx - ix, dy - iy) < touch);
+				if (nearJoint) continue;
+			}
 			crossings++;
 			if (crossList.length < 8) crossList.push([i, j, +(((ax + bx + cx + dx) / 4)).toFixed(1), +(((ay + by + cy + dy) / 4)).toFixed(1)]);
 		}

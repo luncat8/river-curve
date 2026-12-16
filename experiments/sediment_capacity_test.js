@@ -37,13 +37,13 @@ for (let i = 0; i < 6; i++) {
 for (let i = 0; i < uniform.length; i++) uniform[i].load = 0.5 * LAW.SEDIMENT_CAPACITY * WATER.sectionLength(uniform, i);
 const uniformMass = RIVER.massOf(uniform);
 const spacing = RIVER.SAMPLE_SPACING;
-RIVER.SAMPLE_SPACING = 5.2;
-RIVER.remap(uniform);
+RIVER.SAMPLE_SPACING = 2.5;
+RIVER.adaptSpacing(uniform);
 RIVER.SAMPLE_SPACING = spacing;
 CURVE.measureSpacing(uniform);
-close(RIVER.massOf(uniform), uniformMass, 'arc remap conserves uniform sediment');
+close(RIVER.massOf(uniform), uniformMass, 'subdivide conserves uniform sediment');
 for (let i = 0; i < uniform.length; i++) {
-	close(LAW.saturation(uniform[i].load, WATER.sectionLength(uniform, i)), 0.5, `uniform concentration after remap at ${i}`);
+	close(LAW.saturation(uniform[i].load, WATER.sectionLength(uniform, i)), 0.5, `uniform concentration after subdivide at ${i}`);
 }
 
 const map = MAP.create(0.05);

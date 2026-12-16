@@ -78,27 +78,29 @@ const makeReach = (count, spacing) => {
 };
 let samples = makeReach(30, 4);
 let before = RIVER.massOf(samples);
-RIVER.remap(samples);
-close(RIVER.massOf(samples), before, 'remap preserves sum on same spacing', 1e-12);
-// stretch the reach: longer arc, more samples, same mass
-for (const s of samples) s.y *= 1.5;
+RIVER.adaptSpacing(samples);
+close(RIVER.massOf(samples), before, 'spacing repair is a no-op at normal spacing', 1e-12);
+// stretch the reach: longer spans subdivide into cubic midpoints, same mass
+for (const s of samples) s.y *= 1.7;
 before = RIVER.massOf(samples);
 const nBefore = samples.length;
-RIVER.remap(samples);
-assert.ok(samples.length > nBefore, 'stretched reach gains samples');
-close(RIVER.massOf(samples), before, 'remap preserves sum when stretched', 1e-12);
-// compress: shorter arc, fewer samples, same mass
-for (const s of samples) s.y *= 0.7;
+RIVER.adaptSpacing(samples);
+assert.ok(samples.length > nBefore, 'stretched reach gains stations');
+close(RIVER.massOf(samples), before, 'subdivide preserves sum when stretched', 1e-12);
+// compress: shorter spans fold stations away, same mass
+for (const s of samples) s.y *= 0.5;
 before = RIVER.massOf(samples);
-RIVER.remap(samples);
-close(RIVER.massOf(samples), before, 'remap preserves sum when compressed', 1e-12);
-// a single loaded station moves onto the grid without vanishing
+const nMid = samples.length;
+RIVER.adaptSpacing(samples);
+assert.ok(samples.length < nMid, 'compressed reach loses stations');
+close(RIVER.massOf(samples), before, 'merge preserves sum when compressed', 1e-12);
+// a single loaded station survives subdivision without vanishing
 samples = makeReach(12, 4);
-for (const s of samples) s.load = 0;
+for (const s of samples) { s.load = 0; s.y *= 1.7; }
 samples[5].load = 0.37;
 before = RIVER.massOf(samples);
-RIVER.remap(samples);
-close(RIVER.massOf(samples), before, 'sparse load is preserved across remap', 1e-12);
+RIVER.adaptSpacing(samples);
+close(RIVER.massOf(samples), before, 'sparse load is preserved across subdivide', 1e-12);
 
 // moving-sine fixture: a sinusoidal bend in clear water with elastic gain below the stall must translate
 // downstream. Signed shift comes from cross-correlating the detrended x(y) profile over a fixed y grid.

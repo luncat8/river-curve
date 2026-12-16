@@ -177,207 +177,128 @@ const RIVER = {
 
 	MAP_NX: MAP.NX,
 	MAP_NY: MAP.NY,
-	// Resampling a polyline cuts its corners. Do it only when station spacing actually needs repair.
-	needsRemap(samples) {
-		for (let i = 1; i < samples.length; i++) {
-			// a span bounded by anchored junction stations sets its own local spacing
-			if (samples[i].joint || samples[i - 1].joint) continue;
-			const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
-			if (ds < RIVER.SAMPLE_SPACING * 0.5 || ds > RIVER.SAMPLE_SPACING * 1.5) return true;
-		}
-		return false;
-	},
-
-	// persistent index scratch for remap's anchor list (no per-call allocation)
-	_idx: null,
-	indexScratch(n) {
-		if (!RIVER._idx || RIVER._idx.length < n) RIVER._idx = new Int32Array(Math.max(64, n * 2));
-		return RIVER._idx;
-	},
-
-	// arc-length resample of a moved reach, in place: geometry and section state interpolate along the old
-	// arc, section mass is distributed over interval overlap (sender departure = receiver arrival once),
-	// then the conserved sum is renormalized with a newTotal > 1e-12 guard. Sample objects are recycled.
-	remap(samples) {
-		const n = samples.length;
-		if (n < 2) return samples;
-		// pass A: total length and the anchor list (joint stations plus both ends). Each span
-		// between anchors resamples independently, so a topology junction keeps its exact
-		// position instead of sliding along the uniform grid (c52's nodes anchor their mesh).
-		// With no joints this collapses to the plain uniform resample.
-		let length = 0;
-		const idx = RIVER.indexScratch(n);
-		let nA = 0;
-		idx[nA++] = 0;
-		let spanArc = 0;
-		let m = 2;
-		for (let i = 1; i < n; i++) {
-			const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
-			length += ds;
-			if (i < n - 1 && samples[i].joint) {
-				const cnt = Math.max(2, Math.round((length - spanArc) / RIVER.SAMPLE_SPACING) + 1);
-				m += cnt - 1; // the anchor itself plus this span's interior stations
-				spanArc = length;
-				idx[nA++] = i;
-			}
-		}
-		if (!(length > 0)) return samples;
-		m += Math.max(2, Math.round((length - spanArc) / RIVER.SAMPLE_SPACING) + 1) - 2;
-		idx[nA++] = n - 1;
-		// a stretched reach remaps to m > n: scratch must cover the new station count, or the mass
-		// and boundary writes run past the typed arrays and drop load as undefined
-		const scratch = RIVER.scratchFor(Math.max(n, m));
-		const arc = scratch.arc;
-		arc[0] = 0;
-		for (let i = 1; i < n; i++) {
-			arc[i] = arc[i - 1] + Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
-		}
-		for (let i = 0; i < n; i++) {
+	// Local spacing repair in the shape of c52's remesh: a long span gains a station at a
+	// 4-point cubic midpoint, a short span folds one of its stations away — never a whole-reach
+	// resample. Existing stations keep their exact positions (a merge only deletes), so bends are
+	// not re-interpolated, angles do not kink, and no feature is sampled away. Spans bounded by a
+	// joint set their own local spacing and are skipped, exactly as the old remap exempted them.
+	adaptSpacing(samples) {
+		if (samples.length < 2) return samples;
+		const lo = RIVER.SAMPLE_SPACING * 0.5;
+		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		const cap = samples.length * 4 + 64;
+		let ops = 0;
+		let i = 0;
+		while (i + 1 < samples.length && ops < cap) {
 			const a = samples[i];
-			scratch.x[i] = a.x;
-			scratch.y[i] = a.y;
-			scratch.w[i] = a.w;
-			scratch.d[i] = a.d;
-			scratch.wl[i] = a.wl;
-			scratch.wRef[i] = a.wRef;
-			scratch.slope[i] = a.slope;
-			scratch.load[i] = a.load;
-		}
-		const total = RIVER.massOf(samples);
-		const headJoint = !!samples[0].joint;
-		const tailJoint = !!samples[n - 1].joint;
-		RIVER.resizeSamples(samples, m);
-		const boundary = scratch.boundary;
-		boundary[0] = 0;
-		let s = 1;
-		let prevArc = 0;
-		let j = 0;
-		// the head stays put
-		{
-			const out = samples[0];
-			out.x = scratch.x[0];
-			out.y = scratch.y[0];
-			out.w = scratch.w[0];
-			out.d = scratch.d[0];
-			out.wl = scratch.wl[0];
-			out.wRef = scratch.wRef[0];
-			out.slope = scratch.slope[0];
-			out.wExcess = out.w - out.wRef;
-			out.load = 0;
-			out.joint = headJoint;
-		}
-		for (let k = 0; k + 1 < nA; k++) {
-			const a = idx[k];
-			const b = idx[k + 1];
-			const span = arc[b] - arc[a];
-			const cnt = Math.max(2, Math.round(span / RIVER.SAMPLE_SPACING) + 1);
-			for (let t = 1; t <= cnt - 2; t++) {
-				const target = arc[a] + span * t / (cnt - 1);
-				while (j < n - 2 && arc[j + 1] < target) j++;
-				const seg = arc[j + 1] - arc[j];
-				const u = seg > 0 ? (target - arc[j]) / seg : 0;
-				const out = samples[s];
-				out.x = scratch.x[j] + (scratch.x[j + 1] - scratch.x[j]) * u;
-				out.y = scratch.y[j] + (scratch.y[j + 1] - scratch.y[j]) * u;
-				out.w = scratch.w[j] + (scratch.w[j + 1] - scratch.w[j]) * u;
-				out.d = scratch.d[j] + (scratch.d[j + 1] - scratch.d[j]) * u;
-				out.wl = scratch.wl[j] + (scratch.wl[j + 1] - scratch.wl[j]) * u;
-				out.wRef = scratch.wRef[j] + (scratch.wRef[j + 1] - scratch.wRef[j]) * u;
-				out.wExcess = out.w - out.wRef;
-				out.slope = scratch.slope[j] + (scratch.slope[j + 1] - scratch.slope[j]) * u;
-				out.load = 0;
-				out.joint = false;
-				boundary[s] = (prevArc + target) * 0.5;
-				prevArc = target;
-				s++;
-			}
-			// the end anchor keeps its exact old position and state
-			const out = samples[s];
-			out.x = scratch.x[b];
-			out.y = scratch.y[b];
-			out.w = scratch.w[b];
-			out.d = scratch.d[b];
-			out.wl = scratch.wl[b];
-			out.wRef = scratch.wRef[b];
-			out.slope = scratch.slope[b];
-			out.wExcess = out.w - out.wRef;
-			out.load = 0;
-			out.joint = b === n - 1 ? tailJoint : true;
-			boundary[s] = (prevArc + arc[b]) * 0.5;
-			prevArc = arc[b];
-			s++;
-		}
-		boundary[m] = length;
-		RIVER.distributeMass(scratch, arc, n, boundary, samples, m, length);
-		if (total > 1e-12) {
-			const now = RIVER.massOf(samples);
-			if (now > 1e-12 && Math.abs(now - total) > 1e-12 * total) {
-				const k = total / now;
-				for (let s = 0; s < m; s++) samples[s].load *= k;
-			}
+			const b = samples[i + 1];
+			const ds = Math.hypot(b.x - a.x, b.y - a.y);
+			// both comparisons are false for a non-finite ds, which moves on instead of spinning
+			if (ds > hi) {
+				// joint gaps subdivide too: a stretched span beside an anchored joint builds a
+				// huge footprint strip (h = ds/2), and splitting only adds interior stations —
+				// the joint itself never moves. The old whole-reach remap repaired these gaps
+				// as a side effect of every trigger; local ops must do it directly.
+				RIVER.splitMid(samples, i);
+				ops++;
+			} else if (ds < lo) {
+				// merges are still joint-exempt: folding could swallow the anchored station
+				if (a.joint || b.joint) { i++; continue; }
+				const next = RIVER.mergeShort(samples, i);
+				ops++;
+				if (next < 0) i++; else i = next;
+			} else i++;
 		}
 		return samples;
 	},
 
-	// each old station owns the arc between neighbouring midpoints; its mass spreads over the new
-	// stations whose cells overlap that arc, weighted by the overlap length, so arrival equals departure
-	distributeMass(scratch, arc, n, boundary, samples, m, length) {
-		const old = scratch.load;
-		const mass = scratch.mass;
-		for (let s = 0; s < m; s++) mass[s] = 0;
-		let station = 0;
-		for (let i = 0; i < n; i++) {
-			const load = old[i];
-			if (!(load > 0)) continue;
-			const lo = i === 0 ? 0 : (arc[i - 1] + arc[i]) * 0.5;
-			const hi = i === n - 1 ? length : (arc[i] + arc[i + 1]) * 0.5;
-			const span = hi - lo;
-			if (!(span > 0)) {
-				while (station < m - 1 && boundary[station + 1] < arc[i]) station++;
-				mass[station] += load;
-				continue;
-			}
-			while (station < m - 1 && boundary[station + 1] <= lo) station++;
-			for (let s = station; s < m && boundary[s] < hi; s++) {
-				const a = boundary[s] > lo ? boundary[s] : lo;
-				const b = boundary[s + 1] < hi ? boundary[s + 1] : hi;
-				if (!(b > a)) continue;
-				mass[s] += load * (b - a) / span;
-			}
+	// Insert the cubic midpoint of span i (c52 splitMid): the chord midpoint pulled along the
+	// tangent continuation of both ends, clamped to 0.2 x the span, so the added station follows
+	// the curve instead of cutting its corner. Neither endpoint moves. The new station's load
+	// comes from the exact cell overlap of the split — a gives up [dMid/2, (dMid+dNext)/2] of
+	// its old cell, b the band before its new cell start — which tiles the new cell exactly.
+	splitMid(samples, i) {
+		const n = samples.length;
+		const a = samples[i];
+		const b = samples[i + 1];
+		const bx = b.x - a.x;
+		const by = b.y - a.y;
+		let ox = 0;
+		let oy = 0;
+		if (i > 0) { ox += a.x - samples[i - 1].x; oy += a.y - samples[i - 1].y; }
+		else { ox += bx; oy += by; }
+		if (i + 2 < n) { ox += b.x - samples[i + 2].x; oy += b.y - samples[i + 2].y; }
+		else { ox -= bx; oy -= by; }
+		ox /= 16;
+		oy /= 16;
+		const len = Math.hypot(bx, by);
+		const om = Math.hypot(ox, oy);
+		const lim = 0.2 * len;
+		if (om > lim) { ox *= lim / om; oy *= lim / om; }
+		const mx = (a.x + b.x) * 0.5 + ox;
+		const my = (a.y + b.y) * 0.5 + oy;
+		const v = RIVER.spare.pop() || RIVER.section(0, 0);
+		v.x = mx;
+		v.y = my;
+		v.w = (a.w + b.w) * 0.5;
+		v.wRef = (a.wRef + b.wRef) * 0.5;
+		v.wExcess = v.w - v.wRef;
+		v.d = (a.d + b.d) * 0.5;
+		v.wl = (a.wl + b.wl) * 0.5;
+		v.slope = (a.slope + b.slope) * 0.5;
+		v.joint = false;
+		v.bond = undefined;
+		const dMid = Math.hypot(mx - a.x, my - a.y);
+		const dNext = Math.hypot(b.x - mx, b.y - my);
+		const dPrev = i > 0 ? Math.hypot(a.x - samples[i - 1].x, a.y - samples[i - 1].y) : 0;
+		const dAfter = i + 2 < n ? Math.hypot(samples[i + 2].x - b.x, samples[i + 2].y - b.y) : 0;
+		const oldHiA = (dMid + dNext) * 0.5;
+		// the old cells are sectionLength's midpoint cells, so the shares stay consistent with
+		// the saturation convention the ledger and capacity tests rely on
+		const cellA = i > 0 ? oldHiA + dPrev * 0.5 : oldHiA;
+		const cellB = oldHiA + dAfter * 0.5;
+		const takeA = cellA > 0 ? (dNext * 0.5) / cellA : 0;
+		const takeB = cellB > 0 ? (dMid * 0.5) / cellB : 0;
+		v.load = a.load * takeA + b.load * takeB;
+		a.load -= a.load * takeA;
+		b.load -= b.load * takeB;
+		// keep the spacing fields coherent until the next measureSpacing
+		a.ds = dMid;
+		v.ds = dNext;
+		samples.splice(i + 1, 0, v);
+	},
+
+	// Fold a sub-spacing span into one station (c52 mergeNodes: the second node joins the
+	// first; when the span ends at the tail the first joins instead — endpoints never go).
+	// The dropped station's cell load passes to the survivors by overlap: in local arc the cell
+	// is [-dp/2, dq/2] and the new joint sits at (dq - dp)/2, so p takes dq/(dp + dq) and q
+	// the rest — nothing is created or lost. Returns the span index to re-check, or -1 when
+	// there is nothing interior to drop.
+	mergeShort(samples, i) {
+		const n = samples.length;
+		let r = i + 1;
+		if (r === n - 1) r = i;
+		if (r <= 0 || r >= n - 1) return -1;
+		if (samples[r].joint) return -1; // never fold an anchored joint away
+		const p = samples[r - 1];
+		const q = samples[r + 1];
+		const gone = samples[r];
+		const dp = Math.hypot(gone.x - p.x, gone.y - p.y);
+		const dq = Math.hypot(q.x - gone.x, q.y - gone.y);
+		if (dp + dq > 0) {
+			p.load += gone.load * (dq / (dp + dq));
+			q.load += gone.load * (dp / (dp + dq));
+		} else {
+			p.load += gone.load;
 		}
-		for (let s = 0; s < m; s++) samples[s].load = mass[s];
+		p.ds = Math.hypot(q.x - p.x, q.y - p.y);
+		samples.splice(r, 1);
+		RIVER.spare.push(gone);
+		return r === i + 1 ? i : i - 1;
 	},
 
-	scratchFor(n) {
-		let s = RIVER.remapScratch;
-		if (s && s.cap >= n) return s;
-		const cap = Math.max(16, n * 2);
-		s = RIVER.remapScratch = {
-			cap,
-			arc: new Float64Array(cap),
-			x: new Float64Array(cap),
-			y: new Float64Array(cap),
-			w: new Float64Array(cap),
-			d: new Float64Array(cap),
-			wl: new Float64Array(cap),
-			wRef: new Float64Array(cap),
-			slope: new Float64Array(cap),
-			load: new Float64Array(cap),
-			mass: new Float64Array(cap),
-			boundary: new Float64Array(cap + 1),
-		};
-		return s;
-	},
-
+	// recycled stations for splitMid/mergeShort: the hot path allocates nothing
 	spare: [],
-	resizeSamples(samples, m) {
-		while (samples.length < m) {
-			const extra = RIVER.spare.pop() || RIVER.section(0, 0);
-			samples.push(extra);
-		}
-		for (let i = m; i < samples.length; i++) RIVER.spare.push(samples[i]);
-		samples.length = m;
-	},
 
 	massOf(samples) {
 		let sum = 0;
@@ -1076,7 +997,7 @@ const RIVER = {
 		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
 		RIVER.refresh(map, ring);
 		LAW.updateReach(ring);
-		if (RIVER.needsRemap(ring.samples)) RIVER.remap(ring.samples);
+		RIVER.adaptSpacing(ring.samples);
 		river.reaches.push(ring);
 		return true;
 	},
@@ -1131,7 +1052,7 @@ const RIVER = {
 				samples.splice(a + 1, 1);
 			}
 		}
-		if (RIVER.needsRemap(samples)) RIVER.remap(samples);
+		RIVER.adaptSpacing(samples);
 		return true;
 	},
 
@@ -1154,7 +1075,7 @@ const RIVER = {
 		const bond = ++RIVER.BOND_ID;
 		RIVER.insertVisit(samples, hit.iB + 1, hit.tB, hit.bx, hit.by, bond);
 		RIVER.insertVisit(samples, hit.iA + 1, hit.tA, hit.ax, hit.ay, bond);
-		if (RIVER.needsRemap(samples)) RIVER.remap(samples);
+		RIVER.adaptSpacing(samples);
 		return true;
 	},
 
@@ -1210,7 +1131,7 @@ const RIVER = {
 		for (let i = 0; i < 2; i++) {
 			RIVER.refresh(map, both[i]);
 			LAW.updateReach(both[i]);
-			if (RIVER.needsRemap(both[i].samples)) RIVER.remap(both[i].samples);
+			RIVER.adaptSpacing(both[i].samples);
 		}
 		return true;
 	},
@@ -1387,7 +1308,7 @@ const RIVER = {
 				reach.dock = null;
 				continue;
 			}
-			if (moved && RIVER.needsRemap(list)) RIVER.remap(list);
+			if (moved) RIVER.adaptSpacing(list);
 		}
 	},
 
