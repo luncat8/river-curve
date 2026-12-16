@@ -113,6 +113,7 @@ export class Sim {
         this.tR = new Float64Array(16);
         this.tN = new Int32Array(16);
         this.gitems = new Int32Array(4096);
+        this.gbox = new Int32Array(0);
         this.cand = [];
         // outputs of proj() / segDist2()
         this.px_ = 0;
@@ -134,6 +135,9 @@ export class Sim {
         this.stats = { points: 0, cells: 0, junctions: 0 };
         this.particles = [];
         this.particleZoneRadius = 0;
+        this.scanFaces = [];
+        this.scanTops = [];
+        this.scanLists = [];
         // ---------------------------------------------------------------- interface
         this.pointerInside = false;
         this.W = W;
@@ -463,6 +467,8 @@ export class Sim {
         }
     }
     advanceParticles(dt) {
+        if (this.particles.length === 0)
+            return;
         const gravity = this.params.gravity ? 230 : 0;
         const airDrag = Math.exp(-0.025 * dt);
         for (const particle of this.particles) {
@@ -485,8 +491,40 @@ export class Sim {
                 particle.face = face;
         }
     }
+    /**
+     * Alive non-wall edges bordering a cell, ascending — a particle only ever
+     * touches its own cell's films, so the scan skips the rest of the world.
+     * topo stamps the membership: any split/merge/pop bumps it and rebuilds.
+     */
+    filmScan(face) {
+        const faces = this.scanFaces;
+        const tops = this.scanTops;
+        const lists = this.scanLists;
+        let i = faces.indexOf(face);
+        if (i < 0) {
+            i = faces.length;
+            faces.push(face);
+            tops.push(-1);
+            lists.push([]);
+        }
+        if (tops[i] !== this.topo) {
+            const list = lists[i];
+            list.length = 0;
+            const { ea, eL, eR, ealive, ewall } = this;
+            const all = !(face >= 0 && this.falive[face]);
+            for (let e = 0; e < ea.length; e++) {
+                if (!ealive[e] || ewall[e])
+                    continue;
+                if (!all && eL[e] !== face && eR[e] !== face)
+                    continue;
+                list.push(e);
+            }
+            tops[i] = this.topo;
+        }
+        return lists[i];
+    }
     resolveParticleContact(particle, fromX, fromY) {
-        const { nx, ny, ea, eb, eL, eR, ealive, ewall } = this;
+        const { nx, ny, ea, eb, eL, eR } = this;
         const radius = particle.radius + 0.2;
         const radius2 = radius * radius;
         for (let pass = 0; pass < 3; pass++) {
@@ -494,11 +532,9 @@ export class Sim {
             let bestX = 0;
             let bestY = 0;
             let bestD2 = radius2;
-            for (let e = 0; e < ea.length; e++) {
-                if (!ealive[e] || ewall[e])
-                    continue;
-                if (particle.face >= 0 && this.falive[particle.face] && eL[e] !== particle.face && eR[e] !== particle.face)
-                    continue;
+            const scan = this.filmScan(particle.face);
+            for (let k = 0; k < scan.length; k++) {
+                const e = scan[k];
                 const a = ea[e];
                 const b = eb[e];
                 const dx = nx[b] - nx[a];
@@ -569,6 +605,7 @@ export class Sim {
         this.freeNodes.length = 0;
         this.particles.length = 0;
         this.particleZoneRadius = 0;
+        this.scanFaces.length = this.scanTops.length = this.scanLists.length = 0;
         this.ea.length = this.eb.length = this.eL.length = this.eR.length = 0;
         this.erest.length = this.ewall.length = this.ealive.length = 0;
         this.freeEdges.length = 0;
@@ -942,43 +979,60 @@ export class Sim {
         start.fill(0);
         const inv = 1 / GRID;
         const nE = ea.length;
-        for (let pass = 0; pass < 2; pass++) {
-            if (pass === 1) {
-                for (let c = 0; c < nc; c++)
-                    start[c + 1] += start[c];
-                const total = start[nc];
-                if (this.gitems.length < total)
-                    this.gitems = new Int32Array(Math.ceil(total * 1.5) + 64);
-                this.gcur.set(start.subarray(0, nc));
+        // cell ranges are derived once; the fill pass reuses them instead of
+        // recomputing the bounding box for every edge a second time
+        let box = this.gbox;
+        if (box.length < 4 * nE)
+            box = this.gbox = new Int32Array(4 * (Math.ceil(nE * 1.5) + 64));
+        for (let e = 0; e < nE; e++) {
+            if (!ealive[e])
+                continue;
+            const ax = nx[ea[e]];
+            const ay = ny[ea[e]];
+            const bx = nx[eb[e]];
+            const by = ny[eb[e]];
+            let c0 = Math.floor(((ax < bx ? ax : bx) - D_COL) * inv);
+            let c1 = Math.floor(((ax > bx ? ax : bx) + D_COL) * inv);
+            let r0 = Math.floor(((ay < by ? ay : by) - D_COL) * inv);
+            let r1 = Math.floor(((ay > by ? ay : by) + D_COL) * inv);
+            if (c0 < 0)
+                c0 = 0;
+            if (r0 < 0)
+                r0 = 0;
+            if (c1 >= cols)
+                c1 = cols - 1;
+            if (r1 >= rows)
+                r1 = rows - 1;
+            const b = 4 * e;
+            box[b] = c0;
+            box[b + 1] = c1;
+            box[b + 2] = r0;
+            box[b + 3] = r1;
+            for (let r = r0; r <= r1; r++) {
+                for (let c = c0; c <= c1; c++) {
+                    start[r * cols + c + 1]++;
+                }
             }
-            const cur = this.gcur;
-            const items = this.gitems;
-            for (let e = 0; e < nE; e++) {
-                if (!ealive[e])
-                    continue;
-                const ax = nx[ea[e]];
-                const ay = ny[ea[e]];
-                const bx = nx[eb[e]];
-                const by = ny[eb[e]];
-                let c0 = Math.floor(((ax < bx ? ax : bx) - D_COL) * inv);
-                let c1 = Math.floor(((ax > bx ? ax : bx) + D_COL) * inv);
-                let r0 = Math.floor(((ay < by ? ay : by) - D_COL) * inv);
-                let r1 = Math.floor(((ay > by ? ay : by) + D_COL) * inv);
-                if (c0 < 0)
-                    c0 = 0;
-                if (r0 < 0)
-                    r0 = 0;
-                if (c1 >= cols)
-                    c1 = cols - 1;
-                if (r1 >= rows)
-                    r1 = rows - 1;
-                for (let r = r0; r <= r1; r++) {
-                    for (let c = c0; c <= c1; c++) {
-                        if (pass === 0)
-                            start[r * cols + c + 1]++;
-                        else
-                            items[cur[r * cols + c]++] = e;
-                    }
+        }
+        for (let c = 0; c < nc; c++)
+            start[c + 1] += start[c];
+        const total = start[nc];
+        if (this.gitems.length < total)
+            this.gitems = new Int32Array(Math.ceil(total * 1.5) + 64);
+        this.gcur.set(start.subarray(0, nc));
+        const cur = this.gcur;
+        const items = this.gitems;
+        for (let e = 0; e < nE; e++) {
+            if (!ealive[e])
+                continue;
+            const b = 4 * e;
+            const c0 = box[b];
+            const c1 = box[b + 1];
+            const r0 = box[b + 2];
+            const r1 = box[b + 3];
+            for (let r = r0; r <= r1; r++) {
+                for (let c = c0; c <= c1; c++) {
+                    items[cur[r * cols + c]++] = e;
                 }
             }
         }
@@ -1526,7 +1580,7 @@ export class Sim {
         this.advanceParticles(dt);
         const P = this.params;
         const br = this.brush;
-        const { nx, ny, adj, nwall, nalive, ea, eb, eL, eR, erest, ewall, ealive, fP } = this;
+        const { nx, ny, adj, nwall, nalive, npinned, ea, eb, eL, eR, erest, ewall, ealive, fP } = this;
         const nN = nx.length;
         const nE = ea.length;
         this.ensureScratch(nN);
@@ -1791,7 +1845,7 @@ export class Sim {
         const fric = P.friction;
         const vret = P.returnSpeed;
         for (let i = 0; i < nN; i++) {
-            if (!nalive[i] || this.npinned[i])
+            if (!nalive[i] || npinned[i])
                 continue;
             const w = nwall[i];
             if (w && adj[i].length < 3)
@@ -1841,8 +1895,10 @@ export class Sim {
         const ixb = this.hx - this.corner;
         const iyb = this.hy - this.corner;
         const R2 = R * R;
+        const parts = this.particles;
+        const nP = parts.length;
         for (let i = 0; i < nN; i++) {
-            if (!nalive[i] || nwall[i] || this.npinned[i])
+            if (!nalive[i] || nwall[i] || npinned[i])
                 continue;
             let x = nx[i];
             let y = ny[i];
@@ -1861,7 +1917,8 @@ export class Sim {
                     }
                 }
             }
-            for (const particle of this.particles) {
+            for (let q = 0; q < nP; q++) {
+                const particle = parts[q];
                 const dx = x - particle.x;
                 const dy = y - particle.y;
                 const minDistance = particle.radius + 0.2;
