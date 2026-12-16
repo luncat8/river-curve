@@ -9,7 +9,7 @@ const WATER = {
 	// per-step centerline move cap (cells) on the smoothed displacement field
 	MIGRATION_CAP: 0.5,
 	// reused across calls so sim steps allocate nothing
-	result: { dn: 0, factor: 0, material: 0, rejected: 0 },
+	result: { dn: 0, factor: 0, material: 0, visible: 0, rejected: 0 },
 	reachResult: { material: 0, eroded: 0, deposited: 0, moved: 0, rejected: 0 },
 	depositResult: { spent: 0, cells: 0 },
 	// mass ledger: terrain0 + load0 is the closure baseline; recycled mass returns to a source, pending waits
@@ -123,6 +123,7 @@ const WATER = {
 		out.dn = 0;
 		out.factor = 0;
 		out.material = 0;
+		out.visible = 0;
 		out.rejected = 0;
 		const drive = driveOverride === undefined ? LAW.erosionDrive(kappa, speed, step) : driveOverride;
 		if (!(drive > 0) || !(dnMax > 0) || !(fp.n > 0)) return out;
@@ -142,15 +143,18 @@ const WATER = {
 			return out;
 		}
 		let material = 0;
+		let visible = 0;
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
 			const unit = MAP.advanceCost(map, i, wl, fp.cov[k]);
 			const r = MAP.carve(map, i, wl, dn * unit, fp.cov[k]);
 			material += r.visible + r.virtual;
+			visible += r.visible;
 		}
 		out.dn = dn;
 		out.factor = dn / dnMax;
 		out.material = material;
+		out.visible = visible;
 		return out;
 	},
 
@@ -209,7 +213,8 @@ const WATER = {
 				if (!(result.dn > 0)) continue;
 				sample.load += result.material;
 				const migration = result.dn * migrationShare;
-				const volume = referenceCost > 0 ? result.material / referenceCost : 0;
+				// only the visible cut widens the channel; a virtual carve under the waterline does not
+				const volume = referenceCost > 0 ? result.visible / referenceCost : 0;
 				if (side === 0) {
 					sample.dnL += migration;
 					sample.dwL = (sample.dwL || 0) + volume;
@@ -349,8 +354,8 @@ const WATER = {
 		return out;
 	},
 
-	// bank volume changes move the wet edges: Δw = dwL + dwR (carved or filled volume over depth × span),
-	// excess rides the Manning reference; the geometric dn pair stays the centerline/migration input
+	// width state from measured visible cut and fill: Δw = dwL + dwR (over depth × span); the
+	// geometric dn pair stays the centerline/migration input
 	applyWidth(reach) {
 		const samples = reach.samples;
 		for (let i = 0; i < samples.length; i++) {

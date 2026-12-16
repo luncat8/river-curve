@@ -9,7 +9,7 @@ const RIVER = {
 	DEFAULT_WIDTH: 8,
 	SMOOTH_PASSES: 3,
 	BAND: 6,
-	// each virtual bank uses a half-cell edit strip; its deposit strip sits just inside the wet edge
+	// the cut strip is the curve-adjacent half-cell per side; the fill strip sits one cell farther out
 	STRIP_DEPTH: 0.5,
 	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
 	SEED_AMPLITUDE: 2,
@@ -192,14 +192,18 @@ const RIVER = {
 	remap(samples) {
 		const n = samples.length;
 		if (n < 2) return samples;
-		const scratch = RIVER.scratchFor(n);
+		let length = 0;
+		for (let i = 1; i < n; i++) length += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		if (!(length > 0)) return samples;
+		// a stretched reach remaps to m > n: scratch must cover the new station count, or the mass
+		// and boundary writes run past the typed arrays and drop load as undefined
+		const m = Math.max(2, Math.round(length / RIVER.SAMPLE_SPACING) + 1);
+		const scratch = RIVER.scratchFor(Math.max(n, m));
 		const arc = scratch.arc;
 		arc[0] = 0;
 		for (let i = 1; i < n; i++) {
 			arc[i] = arc[i - 1] + Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
 		}
-		const length = arc[n - 1];
-		if (!(length > 0)) return samples;
 		for (let i = 0; i < n; i++) {
 			const a = samples[i];
 			scratch.x[i] = a.x;
@@ -212,7 +216,6 @@ const RIVER = {
 			scratch.load[i] = a.load;
 		}
 		const total = RIVER.massOf(samples);
-		const m = Math.max(2, Math.round(length / RIVER.SAMPLE_SPACING) + 1);
 		RIVER.resizeSamples(samples, m);
 		const spacing = length / (m - 1);
 		const boundary = scratch.boundary;
@@ -385,8 +388,9 @@ const RIVER = {
 		return samples;
 	},
 
-	// Outer strips follow the virtual wet edge; deposit strips sit immediately inboard and skip every
-	// cell an outer strip already owns so one terrain cell is never cut and filled in the same step.
+	// Shores are the pixels adjacent to the curve: outer strips tile the one-cell band centred on it
+	// and deposit strips sit one cell farther out, so hydraulic width never positions a terrain edit.
+	// A deposit strip skips every cell an outer strip owns, so no cell is cut and filled in one step.
 	mark: null,
 	stamp: 0,
 	buildFootprints(map, reach) {
@@ -402,9 +406,8 @@ const RIVER = {
 		const stamp = RIVER.stamp;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			const bank = Math.max(0, s.w * 0.5);
-			RIVER.buildStrip(map, s, 1, bank, s.fpOutL, false);
-			RIVER.buildStrip(map, s, -1, bank, s.fpOutR, false);
+			RIVER.buildStrip(map, s, 1, 0, s.fpOutL, false);
+			RIVER.buildStrip(map, s, -1, 0, s.fpOutR, false);
 		}
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
@@ -413,9 +416,9 @@ const RIVER = {
 		}
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			const inner = Math.max(0, s.w * 0.5 - RIVER.STRIP_DEPTH * 2);
-			RIVER.buildStrip(map, s, 1, inner, s.fpInL, true);
-			RIVER.buildStrip(map, s, -1, inner, s.fpInR, true);
+			const fill = RIVER.STRIP_DEPTH * 2;
+			RIVER.buildStrip(map, s, 1, fill, s.fpInL, true);
+			RIVER.buildStrip(map, s, -1, fill, s.fpInR, true);
 		}
 	},
 
