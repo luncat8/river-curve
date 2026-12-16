@@ -1,5 +1,5 @@
-// owns: central-line saturation balance and bend-local deposition fixtures
-// edit for: neutral sediment concentration, bank weights and straight-reach exclusion
+// owns: central-line saturation balance and bank deposition fixtures
+// edit for: neutral sediment concentration, bank weights and straight-reach exchange
 
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
@@ -56,7 +56,7 @@ for (let i = 0; i < 3; i++) {
 	map.heights[right] = 0.3;
 	samples.push({
 		x: 20, y: 10 + i, q: 1, w: 2, d: 0.5, ds: 1, load: 0,
-		nx: 1, ny: 0, wl: 0.1, slope: 0.01, speed: 0, kappa: 0, kappaEff: 0,
+		nx: 1, ny: 0, wl: 0.1, slope: 0.01, speed: 0, kappa: 0, kappaEff: 0, dnL: 0, dnR: 0,
 		fpOutL: makeFootprint(left), fpOutR: makeFootprint(right),
 	});
 }
@@ -81,18 +81,17 @@ for (const sample of samples) {
 }
 const fillLeft = samples[1].fpInL.cells[0];
 const fillRight = samples[1].fpInR.cells[0];
-map.bankReference.fill(0.2);
-map.bankReferenceReady = true;
+for (let i = 0; i < 3; i++) map.heights[31 + i * map.nx] = 0.2;
 const straightLoad = samples.reduce((sum, sample) => sum + sample.load, 0);
 const deposited = WATER.depositReach(map, reach, 0.05, 1, 1);
-assert.equal(deposited.deposited, 0, 'straight reaches carry source sediment instead of building bars');
-assert.equal(map.heights[fillLeft], 0, 'saturated straight flow leaves the left bank unchanged');
-assert.equal(map.heights[fillRight], 0, 'saturated straight flow leaves the right bank unchanged');
-close(samples.reduce((sum, sample) => sum + sample.load, 0), straightLoad, 'straight sediment stays suspended');
+assert.ok(deposited.deposited > 0, 'sediment-rich straight flow deposits');
+assert.ok(map.heights[fillLeft] > 0 && map.heights[fillRight] > 0, 'straight flow fills both banks');
+close(samples.reduce((sum, sample) => sum + sample.load, 0), straightLoad - deposited.deposited, 'straight fill consumes suspended sediment');
+assert.equal(samples[1].dnL, 0, 'straight fill cannot steer the centerline');
+assert.equal(samples[1].dnR, 0, 'unequal straight fill cannot steer the centerline');
 // a bent section deposits on the deposit strip opposite its eroded outer bank and books that side's edge
 const bendMap = MAP.create(0.05);
-bendMap.bankReference.fill(0.2);
-bendMap.bankReferenceReady = true;
+bendMap.heights[42] = 0.2;
 const bent = { x: 20, y: 20, nx: 1, ny: 0, q: 1, w: 4, d: 0.5, ds: 4, load: 1, wl: 0.1, slope: 0.01, speed: 0.1, kappa: 0.02, kappaEff: 0.02, dnL: 0, dnR: 0, dwL: 0, dwR: 0 };
 bent.fpOutL = { cells: Int32Array.of(40), cov: Float32Array.of(1), n: 1 };
 bent.fpInL = { cells: Int32Array.of(41), cov: Float32Array.of(1), n: 1 };

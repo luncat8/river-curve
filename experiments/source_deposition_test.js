@@ -1,5 +1,5 @@
 // owns: source-sediment behavior across straight and curved reaches
-// edit for: bend-local deposition, centerline migration and the historical-bank fill ceiling
+// edit for: straight/bend exchange, centerline migration and the live neighbor fill target
 
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
@@ -30,26 +30,27 @@ const makeWorld = (curved, source) => {
 	return { map, river, reach: river.reaches[0] };
 };
 
-// A straight channel with sediment-rich inflow has no inner bank: it must carry, not pile, sediment.
+// Sediment-rich straight flow can fill banks symmetrically but must not steer the centerline.
 {
 	const { map, river, reach } = makeWorld(false, 0.55);
 	const start = reach.samples.map(s => [s.x, s.y]);
 	assert.ok(reach.samples.every(s => Math.abs(s.kappa) < 1e-12), 'fixture is geometrically straight');
+	let deposited = 0;
 	for (let step = 0; step < 400; step++) {
 		const result = WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-		assert.equal(result.deposited, 0, `straight source has no bank deposits at step ${step}`);
+		deposited += result.deposited;
 		for (let i = 0; i < reach.samples.length; i++) {
 			assert.ok(Math.abs(reach.samples[i].x - start[i][0]) < 1e-9, 'straight reach does not drift sideways');
 		}
 	}
 	const ledger = WATER.ledgerReconcile(map, river);
 	assert.ok(Math.abs(ledger.residual) < 1e-9, `straight source ledger closes: ${ledger.residual}`);
-	assert.ok(ledger.input > 0 && ledger.suspended > 0, 'source sediment remains suspended instead of forming straight-reach bars');
+	assert.ok(ledger.input > 0 && ledger.suspended > 0 && deposited > 0, 'rich source deposits while retaining suspended sediment');
 }
 
-// In a curved reach, bend-local deposits and asymmetric migration should both favor curved over nearly straight sections.
-{
-	const { map, river, reach } = makeWorld(true, 0.3);
+// Curved sections should migrate faster for both clear-dominant and sediment-rich sources.
+for (const source of [0.3, 0.8]) {
+	const { map, river, reach } = makeWorld(true, source);
 	const nearStraightTurn = LAW.BEND_DEPOSITION_SCALE * 0.1;
 	const bins = [
 		{ samples: 0, migration: 0, deposit: 0 },
@@ -106,9 +107,10 @@ const makeWorld = (curved, source) => {
 		`curved sections migrate faster (${curvedMigration} vs ${straightMigration})`);
 	const straightDeposit = bins[0].deposit / bins[0].samples;
 	const curvedDeposit = bins[1].deposit / bins[1].samples;
-	assert.ok(curvedDeposit > straightDeposit * 1.5,
+	if (source < 0.5) assert.ok(curvedDeposit > straightDeposit * 1.5,
 		`curved sections host more deposition per section (${curvedDeposit} vs ${straightDeposit})`);
-	assert.ok(fillCeilingError.max <= 0, `no fill exceeds its untouched bank reference (${fillCeilingError.max})`);
+	else assert.ok(straightDeposit > 0 && curvedDeposit > 0, 'sediment-rich flow deposits in both bins');
+	assert.ok(fillCeilingError.max <= 0, `no fill exceeds its local neighbor (${fillCeilingError.max})`);
 	const ledger = WATER.ledgerReconcile(map, river);
 	assert.ok(Math.abs(ledger.residual) < 1e-9, `curved source ledger closes: ${ledger.residual}`);
 	assert.ok(ledger.eroded > 0 && ledger.deposited > 0 && ledger.input > 0, 'curved source both erodes and deposits under live input');

@@ -170,7 +170,11 @@ const WATER = {
 		LAW.updateReach(reach);
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			const kappa = sample.kappaLag * gains[i];
+			// A lagged bend cannot steer a locally straight section by itself.
+			const localTurn = Math.abs(sample.kappa);
+			const lagTurn = Math.abs(sample.kappaLag);
+			const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
+			const kappa = sample.kappaLag * gains[i] * localShare;
 			const interior = i > 0 && i < samples.length - 1;
 			sample.kappaEff = interior ? kappa : 0;
 			const span = WATER.sectionLength(samples, i);
@@ -254,23 +258,33 @@ const WATER = {
 		return out;
 	},
 
-	// Deposits approach the untouched bank-full surface; later fills cannot raise their own reference.
+	// Fill toward the immediate outward neighbor, in live ground coordinates, not a historical bank.
 	depositTargets: null,
+	depositTarget(map, sample, fp, cell) {
+		const side = fp === sample.fpInR ? -1 : 1;
+		const nx = side * sample.nx;
+		const ny = side * sample.ny;
+		const x = cell % map.nx;
+		const y = Math.floor(cell / map.nx);
+		let neighbor = cell;
+		if (Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) > 0) {
+			const next = x + Math.sign(nx);
+			if (next >= 0 && next < map.nx) neighbor += Math.sign(nx);
+		} else if (Math.abs(ny) > 0) {
+			const next = y + Math.sign(ny);
+			if (next >= 0 && next < map.ny) neighbor += Math.sign(ny) * map.nx;
+		}
+		return MAP.ground(map, neighbor) - MAP.tiltAt(map, cell);
+	},
+
 	depositFootprint(map, sample, fp, budget, dnMax, out) {
 		if (!fp || !(fp.n > 0) || !(budget > 0) || !(dnMax > 0)) return out;
 		let targets = WATER.depositTargets;
 		if (!targets || targets.length < fp.n) targets = WATER.depositTargets = new Float64Array(fp.n);
-		const side = fp === sample.fpInR ? -1 : 1;
-		const hasNormal = Number.isFinite(sample.nx) && Number.isFinite(sample.ny) && (sample.nx || sample.ny);
 		let cost = 0;
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
-			const x = i % map.nx;
-			const y = Math.floor(i / map.nx);
-			const bank = hasNormal
-				? MAP.sampleBankGround(map, x + RIVER.BANK_REFERENCE_OFFSET * side * sample.nx, y + RIVER.BANK_REFERENCE_OFFSET * side * sample.ny)
-				: MAP.sampleBankGround(map, x, y);
-			targets[k] = bank - MAP.tiltAt(map, i);
+			targets[k] = WATER.depositTarget(map, sample, fp, i);
 			cost += MAP.fillCost(map, i, targets[k], fp.cov[k]);
 		}
 		const advance = LAW.fillAdvance(dnMax, budget, cost);
@@ -278,8 +292,6 @@ const WATER = {
 		const fraction = -Math.expm1(-advance);
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
-			const head = targets[k] - map.heights[i];
-			if (!(head > 0)) continue;
 			const r = MAP.fillCapped(map, i, targets[k], fp.cov[k], fraction);
 			if (!(r.visible > 0)) continue;
 			out.spent += r.visible;
@@ -288,7 +300,7 @@ const WATER = {
 		return out;
 	},
 
-	// Deposition is bend-local: smooth curvature response sends bars to bends instead of building straight-reach hills.
+	// Saturation controls straight exchange; bends add an inner-bank bias and extra deposition.
 	depositReach(map, reach, dnMax, step, rate) {
 		const out = WATER.reachResult;
 		out.deposited = 0;
@@ -303,11 +315,9 @@ const WATER = {
 			const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
 			const bendResponse = LAW.bendResponse(Math.abs(kappa) * sample.w);
 			const bendActivity = bendResponse * bendResponse;
-			const factor = bendActivity * Math.max(LAW.depositionFactor(saturation), bendResponse);
+			const factor = Math.max(LAW.depositionFactor(saturation), bendActivity * bendResponse);
 			const potential = LAW.depositionBudget(sample.load, sample.speed, step, depositRate * factor, LAW.MIN_SPEED);
-			const excess = sample.load - LAW.SEDIMENT_CAPACITY * span;
-			const curvedExcess = excess * bendActivity;
-			const total = curvedExcess > potential ? curvedExcess : potential;
+			const total = potential;
 			if (!(total > 0)) continue;
 			let shrinkL = 0;
 			let shrinkR = 0;
@@ -365,10 +375,7 @@ const WATER = {
 	migrateReach(reach, amount) {
 		const samples = reach.samples;
 		const n = samples.length;
-		if (n < 3) {
-			RIVER.remap(samples);
-			return reach;
-		}
+		if (n < 3) return reach;
 		const gain = amount > 0 ? amount : 1;
 		let disp = WATER.dispScratch;
 		if (!disp || disp.length < n) disp = WATER.dispScratch = new Float64Array(n);
@@ -394,7 +401,7 @@ const WATER = {
 			if (sample.y < 0) sample.y = 0;
 			else if (sample.y > RIVER.MAP_NY - 1) sample.y = RIVER.MAP_NY - 1;
 		}
-		RIVER.remap(samples);
+		if (RIVER.needsRemap(samples)) RIVER.remap(samples);
 		return reach;
 	},
 

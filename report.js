@@ -68,19 +68,12 @@ const REPORT = {
 				if (!outer) continue;
 				for (let k = 0; k < outer.n; k++) bankCostSum += MAP.advanceCost(map, outer.cells[k], s.wl, outer.cov[k]);
 			}
-			for (const side of [-1, 1]) {
-				const fp = side > 0 ? s.fpInL : s.fpInR;
+			if (typeof WATER === 'undefined') continue;
+			for (const fp of [s.fpInL, s.fpInR]) {
 				if (!fp) continue;
 				for (let k = 0; k < fp.n; k++) {
 					const cell = fp.cells[k];
-					const x = cell % map.nx;
-					const y = Math.floor(cell / map.nx);
-					const bank = MAP.sampleBankGround(map,
-						x + RIVER.BANK_REFERENCE_OFFSET * side * s.nx,
-						y + RIVER.BANK_REFERENCE_OFFSET * side * s.ny);
-					if (map.heights[cell] > map.bankReference[cell]) {
-						bankExcess = Math.max(bankExcess, MAP.ground(map, cell) - bank);
-					}
+					bankExcess = Math.max(bankExcess, map.heights[cell] - WATER.depositTarget(map, s, fp, cell));
 				}
 			}
 		}
@@ -98,7 +91,7 @@ const REPORT = {
 		lines.push(`series saturation=${saturation.join(' ')}`);
 		lines.push(`series kappaLag=${lag.join(' ')}`);
 		lines.push(`series migration=${migration.join(' ')}`);
-		lines.push(`terrain depositedInnerStripAboveBankReferenceMax=${Number.isFinite(bankExcess) ? bankExcess.toExponential(2) : 'none'} bankOffsetCells=${RIVER.BANK_REFERENCE_OFFSET}`);
+		lines.push(`terrain innerAboveOutwardNeighborMax=${Number.isFinite(bankExcess) ? bankExcess.toExponential(2) : 'none'} (current terrain, not deposit history)`);
 		lines.push(`exchange bothBanksNearAdvanceCap=${bothMaxAdvance}/${n} meanBankCost=${(bankCostSum / (2 * count)).toExponential(2)} (last-step displacement; current footprints)`);
 		return lines.join('\n');
 	},

@@ -70,7 +70,7 @@ assert.ok(samples[0].wl > samples[samples.length - 1].wl, 'preset reach carries 
 assert.ok(samples.every(s => s.q > 0), 'preset reach carries its discharge through pooled sections');
 assert.ok(samples.filter(s => s.slope > 0).length > samples.length * 0.7, 'most preset sections have a live slope');
 
-// default open-water (30% clear) run: erosion keeps moving the centreline and the width stays bounded
+// default clear-water run: erosion keeps moving the centreline and the width stays bounded
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 const initial = samples.map(s => [s.x, s.y]);
@@ -209,7 +209,7 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	}
 	const app = vm.runInContext('APP', scope);
 	assert.equal(app.recycle, false, 'boot defaults loop off');
-	assert.equal(vm.runInContext('LAW.SOURCE_SEDIMENT', scope), 0.3, 'boot source sediment is 30%');
+	assert.equal(vm.runInContext('LAW.SOURCE_SEDIMENT', scope), 0, 'boot source is clear water');
 	assert.ok(app.scene.river.reaches[0].samples.length > 40, 'preset boot samples the curved scene');
 	const bootSamples = app.scene.river.reaches[0].samples;
 	const kmax = Math.max(...bootSamples.map(s => Math.abs(s.kappa)));

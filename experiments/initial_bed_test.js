@@ -76,7 +76,6 @@ for (let k = 1; k < pathA.length; k++) {
 // the dig books nothing and keeps the reserve: only visible height dropped
 close(a.reserve[pathA[10]], 0.05, 'band dig keeps the reserve');
 assert.ok(a.heights[pathA[10]] < 0.05, 'band dig carved the visible surface');
-close(a.bankReference[pathA[10]], field[pathA[10]], 'bank reference preserves the pre-channel terrain');
 
 // the envelope subtracts only the MIN_GRADE floor from live ground that already carries tilt:
 // subtracting the full tilt drop as well would pin raw heights to their running minimum near zero
@@ -143,7 +142,7 @@ for (let i = 0; i < samples.length; i++) {
 let checked = 0;
 for (let i = 2; i < samples.length - 2; i += 5) {
 	const sample = samples[i];
-	const out = sample.w * 0.5 + RIVER.BANK_REFERENCE_OFFSET + 0.5;
+	const out = sample.w * 0.5 + 2;
 	if (sample.x < out || sample.x > nx - 1 - out || sample.y < out || sample.y > ny - 1 - out) continue;
 	const areas = {};
 	for (const [fp, label, full] of [

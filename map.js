@@ -20,8 +20,6 @@ const MAP = {
 			tilt: 0,
 			heights: new Float32Array(size),
 			reserve: new Float32Array(size),
-			bankReference: new Float32Array(size),
-			bankReferenceReady: false,
 			// reused by carve/fill so sim steps allocate nothing
 			measured: { visible: 0, virtual: 0 },
 		};
@@ -78,21 +76,13 @@ const MAP = {
 		return sum / norm;
 	},
 
-	// The initial uncut terrain is the local bank-full reference; channel cuts and later bars cannot raise it.
-	captureBankReference(map) {
-		map.bankReference.set(map.heights);
-		map.bankReferenceReady = true;
-		return map;
-	},
-
-	// explicit terrain rebuild: heights, reserve and bank reference rebaseline together; live tilt is never touched
+	// explicit terrain rebuild: heights and reserve rebaseline together; live tilt is never touched
 	generate(map, seed, amplitude) {
 		const amp = amplitude > 0 ? amplitude : 0;
 		const h = map.heights;
 		if (amp === 0) {
 			h.fill(0);
 			map.reserve.fill(map.depth);
-			MAP.captureBankReference(map);
 			return;
 		}
 		let min = Infinity;
@@ -113,7 +103,6 @@ const MAP = {
 			h.fill(amp * 0.5);
 		}
 		map.reserve.fill(map.depth);
-		MAP.captureBankReference(map);
 	},
 
 	// live tilt ramp in height units (same scale as noise amplitude): +map.tilt on the top row,
@@ -144,27 +133,6 @@ const MAP = {
 		const b = MAP.ground(map, x1 + y0 * nx);
 		const c = MAP.ground(map, x0 + y1 * nx);
 		const d = MAP.ground(map, x1 + y1 * nx);
-		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
-	},
-
-	// Bank-full height is sampled from the pre-channel surface so deposited bars cannot raise their own target.
-	sampleBankGround(map, x, y) {
-		if (!map.bankReferenceReady) MAP.captureBankReference(map);
-		const nx = map.nx;
-		const ny = map.ny;
-		const cx = x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
-		const cy = y < 0 ? 0 : y > ny - 1 ? ny - 1 : y;
-		const x0 = Math.floor(cx);
-		const y0 = Math.floor(cy);
-		const x1 = x0 < nx - 1 ? x0 + 1 : x0;
-		const y1 = y0 < ny - 1 ? y0 + 1 : y0;
-		const fx = cx - x0;
-		const fy = cy - y0;
-		const h = map.bankReference;
-		const a = h[x0 + y0 * nx] + MAP.tiltAt(map, x0 + y0 * nx);
-		const b = h[x1 + y0 * nx] + MAP.tiltAt(map, x1 + y0 * nx);
-		const c = h[x0 + y1 * nx] + MAP.tiltAt(map, x0 + y1 * nx);
-		const d = h[x1 + y1 * nx] + MAP.tiltAt(map, x1 + y1 * nx);
 		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 	},
 

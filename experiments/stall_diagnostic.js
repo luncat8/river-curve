@@ -7,6 +7,7 @@ global.MAP = MAP; global.LAW = LAW; global.CURVE = CURVE;
 const BED = require('../bed.js');
 const RIVER = require('../river.js'); global.RIVER = RIVER;
 const WATER = require('../water.js');
+if (process.env.REMAP_EVERY_STEP === '1') RIVER.needsRemap = () => true;
 LAW.ERODE_RATE = 0.05;
 LAW.BEND_CURVATURE_SCALE = 0.3;
 LAW.SOURCE_SEDIMENT = 0;
@@ -18,7 +19,31 @@ const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.n
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 const samples = river.reaches[0].samples;
-for (let i = 0; i < 41390; i++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
+function snapshot() { return samples.map(s => [s.x, s.y]); }
+function distance(previous) {
+	let sum = 0;
+	for (const s of samples) {
+		let best = Infinity;
+		for (let i = 1; i < previous.length; i++) {
+			const a = previous[i - 1], b = previous[i];
+			const dx = b[0] - a[0], dy = b[1] - a[1];
+			const length2 = dx * dx + dy * dy;
+			const t = Math.max(0, Math.min(1, length2 > 0 ? ((s.x - a[0]) * dx + (s.y - a[1]) * dy) / length2 : 0));
+			best = Math.min(best, Math.hypot(s.x - a[0] - t * dx, s.y - a[1] - t * dy));
+		}
+		sum += best;
+	}
+	return sum / samples.length;
+}
+let previous = snapshot();
+const windowTravel = [];
+for (let i = 0; i < 41390; i++) {
+	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
+	if ((i + 1) % 10000 === 0 || i === 41389) {
+		windowTravel.push(distance(previous));
+		previous = snapshot();
+	}
+}
 RIVER.refresh(map, river.reaches[0]);
 let zero = 0, tiny = 0, both = 0, diff = 0, reserve = 0, count = 0;
 for (const s of samples) {
@@ -36,4 +61,4 @@ for (const s of samples) {
 	if (s.dnL > 0.049 && s.dnR > 0.049) both++;
 	diff += Math.abs(s.dnL - s.dnR) * 0.5;
 }
-console.log(JSON.stringify({samples:samples.length, zeroCostSides:zero, bothTinyCost:tiny, bothMaxAdvance:both, meanMigration:diff/samples.length, meanReserve:reserve/count, ledger:WATER.ledgerReconcile(map,river)}));
+console.log(JSON.stringify({samples:samples.length, windowTravel, zeroCostSides:zero, bothTinyCost:tiny, bothMaxAdvance:both, meanMigration:diff/samples.length, meanReserve:reserve/count, ledger:WATER.ledgerReconcile(map,river)}));

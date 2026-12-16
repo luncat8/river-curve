@@ -11,7 +11,6 @@ const RIVER = {
 	BAND: 6,
 	// each virtual bank uses a half-cell edit strip; its deposit strip sits just inside the wet edge
 	STRIP_DEPTH: 0.5,
-	BANK_REFERENCE_OFFSET: 1.5,
 	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
 	SEED_AMPLITUDE: 2,
 	SEED_WAVELENGTH: 96,
@@ -22,7 +21,6 @@ const RIVER = {
 	edge: new Float64Array(16),
 
 	create(map, path) {
-		if (!map.bankReferenceReady) MAP.captureBankReference(map);
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
 		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
@@ -179,6 +177,15 @@ const RIVER = {
 
 	MAP_NX: MAP.NX,
 	MAP_NY: MAP.NY,
+	// Resampling a polyline cuts its corners. Do it only when station spacing actually needs repair.
+	needsRemap(samples) {
+		for (let i = 1; i < samples.length; i++) {
+			const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			if (ds < RIVER.SAMPLE_SPACING * 0.5 || ds > RIVER.SAMPLE_SPACING * 1.5) return true;
+		}
+		return false;
+	},
+
 	// arc-length resample of a moved reach, in place: geometry and section state interpolate along the old
 	// arc, section mass is distributed over interval overlap (sender departure = receiver arrival once),
 	// then the conserved sum is renormalized with a newTotal > 1e-12 guard. Sample objects are recycled.
