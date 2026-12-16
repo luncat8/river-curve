@@ -1,6 +1,10 @@
-import { haloWidth } from "./Sim";
+import { haloWidth, isRiverScene } from "./Sim";
 const TWO_PI = Math.PI * 2;
 const HEIGHT_VIEW_RANGE = 0.15;
+const EROSION_HEIGHT_MIN = -0.025;
+const EROSION_HEIGHT_SPAN = 0.16;
+const DELTA_VIEW_RANGE = 0.04;
+const CONTOUR_STEP = 0.02;
 const GRADIENT_VIEW_RANGE = 0.004;
 const GRADIENT_ARROW_STRIDE = 6;
 const TERRAIN_RAMP = [
@@ -19,6 +23,15 @@ const SLOPE_RAMP = [
     0.78, 150, 160, 96,
     1.00, 236, 214, 128,
 ];
+const DELTA_RAMP = [
+    0.00, 22, 122, 186,
+    0.25, 48, 172, 206,
+    0.50, 24, 30, 42,
+    0.75, 206, 148, 68,
+    1.00, 248, 212, 128,
+];
+const SED_BAND_CUTS = [-1, 0.35, 0.65, 1.0, Infinity];
+const SED_BAND_FILLS = ["#86e4ff", "#d8f6ff", "#f6dc9b", "#ffb65c"];
 const terrainCache = {
     canvas: null,
     ctx: null,
@@ -26,6 +39,7 @@ const terrainCache = {
     map: null,
     version: -1,
     view: "",
+    isErosion: false,
 };
 const rgbScratch = new Float32Array(3);
 function rampColor(ramp, t, out) {
@@ -41,8 +55,13 @@ function rampColor(ramp, t, out) {
     out[1] = ramp[k + 2] + (ramp[k + 6] - ramp[k + 2]) * a;
     out[2] = ramp[k + 3] + (ramp[k + 7] - ramp[k + 3]) * a;
 }
-function ensureTerrainCanvas(map, version, view) {
-    if (terrainCache.map === map && terrainCache.version === version && terrainCache.view === view && terrainCache.canvas)
+function ensureTerrainCanvas(map, version, view, erosion, isErosion) {
+    const mode = view === "delta" && !erosion ? "total" : view;
+    if (terrainCache.map === map &&
+        terrainCache.version === version &&
+        terrainCache.view === mode &&
+        terrainCache.isErosion === isErosion &&
+        terrainCache.canvas)
         return terrainCache.canvas;
     const nx = map.nx;
     const ny = map.ny;
@@ -54,26 +73,82 @@ function ensureTerrainCanvas(map, version, view) {
         terrainCache.image = terrainCache.ctx.createImageData(nx, ny);
     }
     const data = terrainCache.image.data;
+    const h = map.heights;
+    const h0 = erosion ? erosion.initialHeights : null;
     const tilt = map.tilt > 0 ? map.tilt : 0;
     const totalRange = HEIGHT_VIEW_RANGE + 2 * tilt;
-    const totalBase = -tilt;
+    const totalBase = -tilt - (isErosion ? 0.025 : 0);
+    const invTotal = 1 / (totalRange + (isErosion ? 0.025 : 0));
+    const invDelta = 1 / (2 * DELTA_VIEW_RANGE);
     for (let y = 0; y < ny; y++) {
+        const upOff = y > 0 ? -nx : 0;
+        const dnOff = y < ny - 1 ? nx : 0;
+        const invDy = y > 0 && y < ny - 1 ? 0.5 : 1;
         for (let x = 0; x < nx; x++) {
             const i = x + y * nx;
-            if (view === "height") {
-                rampColor(TERRAIN_RAMP, map.heights[i] / HEIGHT_VIEW_RANGE, rgbScratch);
+            const hi = h[i];
+            if (mode === "delta") {
+                const dh = hi - h0[i];
+                rampColor(DELTA_RAMP, 0.5 + dh * invDelta, rgbScratch);
+                const lt = x > 0 ? i - 1 : i;
+                const rt = x < nx - 1 ? i + 1 : i;
+                const hx = (h[rt] - h[lt]) * (x > 0 && x < nx - 1 ? 0.5 : 1);
+                const hy = (h[i + dnOff] - h[i + upOff]) * invDy;
+                const shade = Math.max(0.76, Math.min(1.24, 1 - (hx + hy) * 58));
+                rgbScratch[0] *= shade;
+                rgbScratch[1] *= shade;
+                rgbScratch[2] *= shade;
             }
-            else if (view === "total") {
-                rampColor(TERRAIN_RAMP, (map.groundAt(i) - totalBase) / totalRange, rgbScratch);
+            else if (mode === "height") {
+                const t = isErosion ? (hi - EROSION_HEIGHT_MIN) / EROSION_HEIGHT_SPAN : hi / HEIGHT_VIEW_RANGE;
+                rampColor(TERRAIN_RAMP, t, rgbScratch);
+            }
+            else if (mode === "total") {
+                rampColor(TERRAIN_RAMP, (map.groundAt(i) - totalBase) * invTotal, rgbScratch);
             }
             else {
                 const left = x > 0 ? i - 1 : i;
                 const right = x < nx - 1 ? i + 1 : i;
-                const up = y > 0 ? i - nx : i;
-                const down = y < ny - 1 ? i + nx : i;
-                const gx = (map.groundAt(right) - map.groundAt(left)) / (x > 0 && x < nx - 1 ? 2 : 1);
-                const gy = (map.groundAt(down) - map.groundAt(up)) / (y > 0 && y < ny - 1 ? 2 : 1);
+                const gx = (map.groundAt(right) - map.groundAt(left)) * (x > 0 && x < nx - 1 ? 0.5 : 1);
+                const gy = (map.groundAt(i + dnOff) - map.groundAt(i + upOff)) * invDy;
                 rampColor(SLOPE_RAMP, Math.sqrt(gx * gx + gy * gy) / GRADIENT_VIEW_RANGE, rgbScratch);
+            }
+            if (isErosion && (mode === "height" || mode === "total")) {
+                const lt = x > 0 ? i - 1 : i;
+                const rt = x < nx - 1 ? i + 1 : i;
+                const hx = (h[rt] - h[lt]) * (x > 0 && x < nx - 1 ? 0.5 : 1);
+                const hy = (h[i + dnOff] - h[i + upOff]) * invDy;
+                // NW directional relief + faint topographic contours reveal carved cut banks and smoothed flat beds
+                let shade = Math.max(0.74, Math.min(1.28, 1 - (hx * 0.78 + hy * 0.62) * 86));
+                const gMag = Math.hypot(hx, hy);
+                if (gMag > 0.0005) {
+                    const phase = ((hi / CONTOUR_STEP) % 1 + 1) % 1;
+                    const dist = phase < 0.5 ? phase : 1 - phase;
+                    const lineW = Math.min(0.18, (gMag / CONTOUR_STEP) * 0.75);
+                    if (dist < lineW)
+                        shade *= 0.88 + 0.12 * (dist / lineW);
+                }
+                let r = rgbScratch[0] * shade;
+                let g = rgbScratch[1] * shade;
+                let b = rgbScratch[2] * shade;
+                if (h0) {
+                    const dh = hi - h0[i];
+                    if (dh > 0.002) {
+                        const a = Math.min(0.32, (dh - 0.002) * 14);
+                        r += (244 - r) * a;
+                        g += (206 - g) * a;
+                        b += (132 - b) * a;
+                    }
+                    else if (dh < -0.002) {
+                        const a = Math.min(0.28, (-dh - 0.002) * 6.5);
+                        r += (22 - r) * a;
+                        g += (58 - g) * a;
+                        b += (88 - b) * a;
+                    }
+                }
+                rgbScratch[0] = r;
+                rgbScratch[1] = g;
+                rgbScratch[2] = b;
             }
             const p = i * 4;
             data[p] = rgbScratch[0];
@@ -85,7 +160,8 @@ function ensureTerrainCanvas(map, version, view) {
     terrainCache.ctx.putImageData(terrainCache.image, 0, 0);
     terrainCache.map = map;
     terrainCache.version = version;
-    terrainCache.view = view;
+    terrainCache.view = mode;
+    terrainCache.isErosion = isErosion;
     return terrainCache.canvas;
 }
 function drawDownhillArrows(ctx, map, x0, y0, w, h) {
@@ -141,8 +217,9 @@ function borderPath(ctx, sim) {
 export function render(ctx, sim, view, opts) {
     const { scale, ox, oy, dpr, w, h } = view;
     const { nx, ny, nalive, nwall, npinned, adj, ea, eb, ealive, ewall } = sim;
-    const isRiver = sim.scene === "river";
-    const mapView = opts.mapView || "total";
+    const isRiver = isRiverScene(sim.scene);
+    const isErosion = sim.scene === "erosion";
+    const mapView = opts.mapView || (isErosion ? "height" : "total");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#05070b";
     ctx.fillRect(0, 0, w, h);
@@ -159,11 +236,15 @@ export function render(ctx, sim, view, opts) {
         const y0 = sim.cy - sim.hy;
         const bw = 2 * sim.hx;
         const bh = 2 * sim.hy;
-        const tex = ensureTerrainCanvas(sim.map, sim.mapVersion, mapView);
+        const tex = ensureTerrainCanvas(sim.map, sim.mapVersion, mapView, isErosion ? sim.erosion : null, isErosion);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(tex, x0, y0, bw, bh);
         // subtle dim glaze so bright river banks and droplets read clearly across light terrain
-        ctx.fillStyle = mapView === "gradient" ? "rgba(5,8,14,0.18)" : "rgba(5,8,14,0.30)";
+        ctx.fillStyle = mapView === "gradient" || mapView === "delta"
+            ? "rgba(5,8,14,0.12)"
+            : isErosion
+                ? "rgba(5,8,14,0.20)"
+                : "rgba(5,8,14,0.30)";
         ctx.fillRect(x0, y0, bw, bh);
         if (mapView === "gradient" && !lite)
             drawDownhillArrows(ctx, sim.map, x0, y0, bw, bh);
@@ -196,7 +277,11 @@ export function render(ctx, sim, view, opts) {
                     ctx.closePath();
                 }
                 ctx.fillStyle = riverCell
-                    ? (f === hover ? "rgba(62,188,248,0.44)" : "rgba(38,162,232,0.34)")
+                    ? isErosion
+                        ? (mapView === "delta"
+                            ? (f === hover ? "rgba(62,188,248,0.22)" : "rgba(38,162,232,0.14)")
+                            : (f === hover ? "rgba(56,178,240,0.36)" : "rgba(32,150,220,0.26)"))
+                        : (f === hover ? "rgba(62,188,248,0.44)" : "rgba(38,162,232,0.34)")
                     : "rgba(255,255,255,0.03)";
                 ctx.fill("evenodd");
                 continue;
@@ -234,6 +319,11 @@ export function render(ctx, sim, view, opts) {
         ctx.lineTo(nx[b], ny[b]);
     }
     if (!lite) {
+        if (isErosion) {
+            ctx.strokeStyle = "rgba(6,12,20,0.42)";
+            ctx.lineWidth = 4.6;
+            ctx.stroke();
+        }
         ctx.strokeStyle = isRiver ? "rgba(120,210,255,0.22)" : "rgba(140,200,255,0.10)";
         ctx.lineWidth = isRiver ? 6 : 5;
         ctx.stroke();
@@ -341,24 +431,51 @@ export function render(ctx, sim, view, opts) {
         const parts = sim.particles;
         const nP = parts.length;
         const invMax = 1 / Math.max(1, sim.params.maxSpeed);
+        const invSed = 1 / Math.max(1e-6, sim.params.sedimentCapacity * 0.85);
         if (!lite && nP > 0) {
-            ctx.beginPath();
-            for (let i = 0; i < nP; i++) {
-                const p = parts[i];
-                let tx = p.vx * 0.045;
-                let ty = p.vy * 0.045;
-                const m2 = tx * tx + ty * ty;
-                if (m2 > 196) {
-                    const s = 14 / Math.sqrt(m2);
-                    tx *= s;
-                    ty *= s;
+            if (isErosion) {
+                for (let warm = 0; warm < 2; warm++) {
+                    ctx.beginPath();
+                    for (let i = 0; i < nP; i++) {
+                        const p = parts[i];
+                        const isWarm = (p.sediment || 0) * invSed >= 0.65;
+                        if (isWarm !== (warm === 1))
+                            continue;
+                        let tx = p.vx * 0.048;
+                        let ty = p.vy * 0.048;
+                        const m2 = tx * tx + ty * ty;
+                        if (m2 > 225) {
+                            const s = 15 / Math.sqrt(m2);
+                            tx *= s;
+                            ty *= s;
+                        }
+                        ctx.moveTo(p.x - tx, p.y - ty);
+                        ctx.lineTo(p.x, p.y);
+                    }
+                    ctx.strokeStyle = warm === 0 ? "rgba(134,228,255,0.44)" : "rgba(255,204,118,0.52)";
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
                 }
-                ctx.moveTo(p.x - tx, p.y - ty);
-                ctx.lineTo(p.x, p.y);
             }
-            ctx.strokeStyle = "rgba(148,232,255,0.45)";
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
+            else {
+                ctx.beginPath();
+                for (let i = 0; i < nP; i++) {
+                    const p = parts[i];
+                    let tx = p.vx * 0.045;
+                    let ty = p.vy * 0.045;
+                    const m2 = tx * tx + ty * ty;
+                    if (m2 > 196) {
+                        const s = 14 / Math.sqrt(m2);
+                        tx *= s;
+                        ty *= s;
+                    }
+                    ctx.moveTo(p.x - tx, p.y - ty);
+                    ctx.lineTo(p.x, p.y);
+                }
+                ctx.strokeStyle = "rgba(148,232,255,0.45)";
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+            }
             ctx.beginPath();
             for (let i = 0; i < nP; i++) {
                 const p = parts[i];
@@ -366,24 +483,44 @@ export function render(ctx, sim, view, opts) {
                 ctx.moveTo(p.x + rr, p.y);
                 ctx.arc(p.x, p.y, rr, 0, TWO_PI);
             }
-            ctx.fillStyle = "rgba(96,208,255,0.18)";
+            ctx.fillStyle = isErosion ? "rgba(96,208,255,0.14)" : "rgba(96,208,255,0.18)";
             ctx.fill();
         }
-        // batch into slow/mid/fast fills so 150 droplets draw with 3 fill calls instead of 150
-        for (let band = 0; band < 3; band++) {
-            const lo = band === 0 ? -1 : band === 1 ? 0.35 : 0.7;
-            const hi = band === 0 ? 0.35 : band === 1 ? 0.7 : Infinity;
-            ctx.beginPath();
-            for (let i = 0; i < nP; i++) {
-                const p = parts[i];
-                const t = Math.hypot(p.vx, p.vy) * invMax;
-                if (t <= lo || t > hi)
-                    continue;
-                ctx.moveTo(p.x + p.radius, p.y);
-                ctx.arc(p.x, p.y, p.radius, 0, TWO_PI);
+        if (isErosion) {
+            // batch into 4 sediment-load bands: clear cyan (eroding) -> warm golden-amber (loaded/depositing)
+            for (let band = 0; band < 4; band++) {
+                const lo = SED_BAND_CUTS[band];
+                const hi = SED_BAND_CUTS[band + 1];
+                ctx.beginPath();
+                for (let i = 0; i < nP; i++) {
+                    const p = parts[i];
+                    const t = (p.sediment || 0) * invSed;
+                    if (t <= lo || t > hi)
+                        continue;
+                    ctx.moveTo(p.x + p.radius, p.y);
+                    ctx.arc(p.x, p.y, p.radius, 0, TWO_PI);
+                }
+                ctx.fillStyle = SED_BAND_FILLS[band];
+                ctx.fill();
             }
-            ctx.fillStyle = band === 0 ? "#7ad6ff" : band === 1 ? "#c6f2ff" : "#f6fdff";
-            ctx.fill();
+        }
+        else {
+            // batch into slow/mid/fast fills so 150 droplets draw with 3 fill calls instead of 150
+            for (let band = 0; band < 3; band++) {
+                const lo = band === 0 ? -1 : band === 1 ? 0.35 : 0.7;
+                const hi = band === 0 ? 0.35 : band === 1 ? 0.7 : Infinity;
+                ctx.beginPath();
+                for (let i = 0; i < nP; i++) {
+                    const p = parts[i];
+                    const t = Math.hypot(p.vx, p.vy) * invMax;
+                    if (t <= lo || t > hi)
+                        continue;
+                    ctx.moveTo(p.x + p.radius, p.y);
+                    ctx.arc(p.x, p.y, p.radius, 0, TWO_PI);
+                }
+                ctx.fillStyle = band === 0 ? "#7ad6ff" : band === 1 ? "#c6f2ff" : "#f6fdff";
+                ctx.fill();
+            }
         }
     }
     else {

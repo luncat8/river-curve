@@ -1,4 +1,6 @@
+import { isRiverScene } from "../sim/Sim";
 const SCENES = [
+    { id: "erosion", label: "Erosion" },
     { id: "river", label: "River" },
     { id: "particles", label: "Particles" },
     { id: "strata", label: "Strata" },
@@ -7,6 +9,7 @@ const SCENES = [
     { id: "void", label: "Void" },
 ];
 const SCENE_NOTES = {
+    erosion: "River flow erodes hills behind outer banks (cyan), deposits golden point bars inside bends, and gradually smooths the wet riverbed.",
     river: "Particles spawn below the pinned crown, roll downhill along total height gradient, and shape shrinking walls into river banks.",
     particles: "A circular film pinned at its crown. Flying particles push the film and bounce from it.",
     strata: "Two water lines pinned to nothing — their feet slide along the border — with bubbles above and below.",
@@ -17,6 +20,13 @@ const SCENE_NOTES = {
 const MAP_VIEWS = [
     { id: "height", label: "Height" },
     { id: "total", label: "Total" },
+    { id: "gradient", label: "Grad" },
+    { id: "off", label: "Off" },
+];
+const EROSION_MAP_VIEWS = [
+    { id: "height", label: "Height" },
+    { id: "total", label: "Total" },
+    { id: "delta", label: "Δh" },
     { id: "gradient", label: "Grad" },
     { id: "off", label: "Off" },
 ];
@@ -46,12 +56,13 @@ function Section({ title, action, children }) {
     </section>);
 }
 function Seg(props) {
-    const { value, options, onChange, label, cols } = props;
+    const { value, options, onChange, label, cols, fullFirst } = props;
     const count = cols || options.length;
     return (<div role="group" aria-label={label} className="grid gap-px overflow-hidden rounded-[3px] border border-white/15 bg-white/15" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
-      {options.map((o) => {
+      {options.map((o, idx) => {
             const on = value === o.id;
             return (<button key={o.id} type="button" aria-pressed={on} onClick={() => onChange(o.id)} className={"px-1 py-[7px] text-[11px] leading-none transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#ffb86b] " +
+                    (fullFirst && idx === 0 ? "col-span-full " : "") +
                     (on ? "bg-[#ffb86b] text-[#0a0d13]" : "bg-[#0a0e15] text-white/60 hover:bg-[#111724] hover:text-white")}>
             {o.label}
           </button>);
@@ -89,7 +100,8 @@ function CopyButton({ label, copied, onClick }) {
 export default function Panel(props) {
     const { open, onToggle, params, onParam, scene, onScene, onReset, onResetRiverDefaults, primary, onPrimary, mapView, onMapView, onCopyParams, onCopyTopology, copied } = props;
     const m = params.magnet;
-    const isRiver = scene === "river";
+    const isRiver = isRiverScene(scene);
+    const isErosion = scene === "erosion";
     const bumpSeed = (delta) => onParam("terrainSeed", Math.max(0, Math.round(params.terrainSeed) + delta));
     const randSeed = () => onParam("terrainSeed", Math.floor(Math.random() * 9999) + 1);
     return (<aside className="z-10 flex shrink-0 flex-col border-b border-white/10 bg-[#080b11] md:h-full md:w-[312px] md:border-b-0 md:border-r">
@@ -111,7 +123,7 @@ export default function Panel(props) {
 
       <div className={(open ? "block" : "hidden") + " panel-scroll max-h-[46dvh] overflow-y-auto md:block md:max-h-none md:flex-1"}>
         <Section title="Scene">
-          <Seg label="Scene" value={scene} options={SCENES} cols={3} onChange={onScene}/>
+          <Seg label="Scene" value={scene} options={SCENES} cols={3} fullFirst onChange={onScene}/>
           <p className="mt-2.5 min-h-[2.6em] text-[11px] leading-snug text-white/40">{SCENE_NOTES[scene]}</p>
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button type="button" onClick={onReset} className="rounded-[3px] border border-white/15 px-2 py-[7px] text-[11px] leading-none text-white/70 transition-colors hover:border-white/40 hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#ffb86b]">
@@ -148,12 +160,29 @@ export default function Panel(props) {
                 <div>
                   <div className="mb-1.5 flex items-baseline justify-between text-[11px]">
                     <span className="text-white/75">Map view</span>
-                    <span className="text-white/35">heightmap overlay</span>
+                    <span className="text-white/35">{isErosion && mapView === "delta" ? "teal cut · gold fill" : "heightmap overlay"}</span>
                   </div>
-                  <Seg label="Map view" value={mapView} options={MAP_VIEWS} onChange={onMapView}/>
+                  <Seg label="Map view" value={mapView} options={isErosion ? EROSION_MAP_VIEWS : MAP_VIEWS} onChange={onMapView}/>
                 </div>
               </div>
             </Section>
+
+            {isErosion && (<Section title="Erosion & Sediment" action={<button type="button" onClick={onResetRiverDefaults} className="text-[10px] uppercase tracking-[0.14em] text-white/40 transition-colors hover:text-[#ffb86b]">
+                    defaults
+                  </button>}>
+                <div className="space-y-3.5">
+                  <Slider label="Erosion rate" note="how quickly undersaturated flow cuts terrain and banks" value={params.erodeRate} min={0} max={2.5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("erodeRate", v)}/>
+                  <Slider label="Deposition rate" note="how quickly loaded flow drops sediment (point bars)" value={params.depositRate} min={0} max={2.5} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("depositRate", v)}/>
+                  <Slider label="Sediment capacity" note="scales total load carried per particle (cyan → gold)" value={params.sedimentCapacity} min={0} max={0.08} step={0.001} format={(v) => v.toFixed(3)} onChange={(v) => onParam("sedimentCapacity", v)}/>
+                  <Slider label="Source sediment" note="initial load at spawn · lower cuts harder near crown" value={params.sourceSediment} min={0} max={1} step={0.02} format={(v) => v.toFixed(2)} onChange={(v) => onParam("sourceSediment", v)}/>
+                  <Slider label="Outer-bank cut" note="extra erosion focus where flow presses or curves into hills" value={params.bankErode} min={0} max={8} step={0.1} format={(v) => `×${v.toFixed(1)}`} onChange={(v) => onParam("bankErode", v)}/>
+                  <Slider label="Hill resistance" note="how strongly higher hills hold back pushing walls until eaten" value={params.bankResistance} min={0} max={120} step={2} format={(v) => v.toFixed(0)} onChange={(v) => onParam("bankResistance", v)}/>
+                  <Slider label="Helical bar shift" note="shifts deposited silt toward the inside of each bend" value={params.helicalShift} min={0} max={10} step={0.2} format={(v) => `${v.toFixed(1)} c`} onChange={(v) => onParam("helicalShift", v)}/>
+                  <Slider label="Bed smoothing" note="gradually levels stored heights inside the wet riverbed" value={params.bedSmooth} min={0} max={5} step={0.1} format={(v) => v.toFixed(1)} onChange={(v) => onParam("bedSmooth", v)}/>
+                  <Slider label="Bank slumping" note="relaxes steep dry bank edges into the wet channel" value={params.bankSlump} min={0} max={2.5} step={0.05} format={(v) => v.toFixed(2)} onChange={(v) => onParam("bankSlump", v)}/>
+                  <Slider label="Bed floor" note="minimum carved stored height (below live tilt)" value={params.bedFloor} min={-0.06} max={0.02} step={0.002} format={(v) => v.toFixed(3)} onChange={(v) => onParam("bedFloor", v)}/>
+                </div>
+              </Section>)}
 
             <Section title="River & Particles" action={<button type="button" onClick={onResetRiverDefaults} className="text-[10px] uppercase tracking-[0.14em] text-white/40 transition-colors hover:text-[#ffb86b]">
                   defaults
