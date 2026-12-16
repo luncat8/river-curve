@@ -1,3 +1,4 @@
+import MAP from "../../../../../../map.js";
 /**
  * Plateau — a 2D film / cell simulation.
  *
@@ -35,6 +36,14 @@ const K_MAGNET = 75;
 const V_FOLLOW = 260; // px/s, fastest a magnetised point can be carried
 const ADD_RATE = 12000; // gas units (px² at P=1) per second
 const TWO_PI = Math.PI * 2;
+export const MAP_NX = MAP.NX;
+export const MAP_NY = MAP.NY;
+const RIVER_DEPTH = 0.05;
+const RIVER_CORNER = 20;
+const RIVER_PUSH_BAND = 20;
+const RIVER_SPREAD_RANGE = 18;
+const RIVER_SLOPE_SCALE = 1000;
+const RIVER_IMPACT_GAIN = 0.9;
 export const defaultParams = () => ({
     brushRadius: 34,
     magnet: 0.8,
@@ -45,6 +54,19 @@ export const defaultParams = () => ({
     angleRate: 1.2,
     gravity: false,
     paused: false,
+    terrainSeed: 6,
+    noise: 0.1,
+    tilt: 0.25,
+    spawnRate: 22,
+    shrinkSpeed: 30,
+    riverGravity: 145,
+    inertia: 0.32,
+    bounce: 0.25,
+    wallPush: 250,
+    particleSpread: 95,
+    spawnSpread: 11,
+    maxSpeed: 280,
+    maxParticles: 220,
 });
 function mulberry32(seed) {
     let a = seed | 0;
@@ -99,6 +121,7 @@ export class Sim {
         this.falive = [];
         this.fhue = [];
         this.fbloom = [];
+        this.friver = [];
         this.freeFaces = [];
         // ---- scratch
         this.vx = new Float64Array(0);
@@ -109,6 +132,8 @@ export class Sim {
         this.uy = new Float64Array(0);
         this.lx = new Float64Array(0);
         this.ly = new Float64Array(0);
+        this.snx = new Float64Array(0);
+        this.sny = new Float64Array(0);
         this.tTh = new Float64Array(16);
         this.tR = new Float64Array(16);
         this.tN = new Int32Array(16);
@@ -134,7 +159,24 @@ export class Sim {
         this.hoverFace = -1;
         this.stats = { points: 0, cells: 0, junctions: 0 };
         this.particles = [];
+        this.freeParticles = [];
         this.particleZoneRadius = 0;
+        this.scene = "";
+        this.map = null;
+        this.mapSeed = NaN;
+        this.mapNoise = NaN;
+        this.mapTilt = NaN;
+        this.mapVersion = 0;
+        this.riverSpawnX = 0;
+        this.riverSpawnY = 0;
+        this.riverCrownY = 0;
+        this.riverSpawnHalfW = 0;
+        this.riverFace = -1;
+        this.spawnAccum = 0;
+        this.particlesSpawned = 0;
+        this.particlesRemoved = 0;
+        this.riverReachedBottom = false;
+        this.terrainScratch = { height: 0, ground: 0, gx: 0, gy: 0, mag: 0 };
         this.scanFaces = [];
         this.scanTops = [];
         this.scanLists = [];
@@ -233,6 +275,7 @@ export class Sim {
             this.falive.push(1);
             this.fhue.push(0);
             this.fbloom.push(0);
+            this.friver.push(0);
         }
         else {
             this.fgas[f] = 0;
@@ -241,6 +284,7 @@ export class Sim {
             this.fP[f] = 1;
             this.falive[f] = 1;
             this.fbloom[f] = 0;
+            this.friver[f] = 0;
         }
         return f;
     }
@@ -265,6 +309,8 @@ export class Sim {
         this.uy = new Float64Array(m);
         this.lx = new Float64Array(m);
         this.ly = new Float64Array(m);
+        this.snx = new Float64Array(m);
+        this.sny = new Float64Array(m);
     }
     // ------------------------------------------------------------------- border
     /**
@@ -372,13 +418,14 @@ export class Sim {
             this.addEdge(ids[i], ids[(i + 1) % n], -2, -2, 1, 0);
     }
     // ------------------------------------------------------------------- scenes
-    addLoop(cx, cy, r, L = -2, R = -2, pinTop = false) {
+    addLoop(cx, cy, r, L = -2, R = -2, pinTop = false, pinCount = 3) {
         const n = Math.max(6, Math.round((TWO_PI * r) / H_TARGET));
         const phase = pinTop ? -Math.PI / 2 : this.rng() * TWO_PI;
+        const half = (pinCount - 1) >> 1;
         const ids = [];
         for (let i = 0; i < n; i++) {
             const a = phase + (i / n) * TWO_PI;
-            const pinned = pinTop && (i === 0 || i === 1 || i === n - 1);
+            const pinned = pinTop && (i <= half || i >= n - half);
             ids.push(this.addNode(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 0, pinned));
         }
         const len = 2 * r * Math.sin(Math.PI / n);
@@ -466,6 +513,380 @@ export class Sim {
             });
         }
     }
+    syncTerrain() {
+        const P = this.params;
+        const seed = Math.round(P.terrainSeed);
+        const noise = P.noise > 0 ? P.noise : 0;
+        const tilt = P.tilt > 0 ? P.tilt : 0;
+        if (!this.map) {
+            this.map = MAP.create(RIVER_DEPTH);
+            this.mapSeed = NaN;
+            this.mapNoise = NaN;
+            this.mapTilt = NaN;
+        }
+        let changed = false;
+        if (seed !== this.mapSeed || noise !== this.mapNoise) {
+            MAP.generate(this.map, seed, noise);
+            this.mapSeed = seed;
+            this.mapNoise = noise;
+            changed = true;
+        }
+        if (tilt !== this.mapTilt) {
+            this.map.tilt = tilt;
+            this.mapTilt = tilt;
+            changed = true;
+        }
+        if (changed)
+            this.mapVersion++;
+        return this.map;
+    }
+    sampleTerrain(x, y, out) {
+        const map = this.map;
+        if (!map) {
+            out.height = 0;
+            out.ground = 0;
+            out.gx = 0;
+            out.gy = 0;
+            out.mag = 0;
+            return out;
+        }
+        const x0 = this.cx - this.hx;
+        const y0 = this.cy - this.hy;
+        const mx = ((x - x0) / (2 * this.hx)) * (map.nx - 1);
+        const my = ((y - y0) / (2 * this.hy)) * (map.ny - 1);
+        const cx = mx < 0 ? 0 : mx > map.nx - 1 ? map.nx - 1 : mx;
+        const cy = my < 0 ? 0 : my > map.ny - 1 ? map.ny - 1 : my;
+        const ix = Math.floor(cx);
+        const iy = Math.floor(cy);
+        const ix1 = ix < map.nx - 1 ? ix + 1 : ix;
+        const iy1 = iy < map.ny - 1 ? iy + 1 : iy;
+        const fx = cx - ix;
+        const fy = cy - iy;
+        const h = map.heights;
+        const i00 = ix + iy * map.nx;
+        const h0 = h[i00] + (h[ix1 + iy * map.nx] - h[i00]) * fx;
+        const h1 = h[ix + iy1 * map.nx] + (h[ix1 + iy1 * map.nx] - h[ix + iy1 * map.nx]) * fx;
+        out.height = h0 + (h1 - h0) * fy;
+        out.ground = MAP.sampleGround(map, cx, cy);
+        const sx = cx < 0.5 ? 0.5 : cx > map.nx - 1.5 ? map.nx - 1.5 : cx;
+        const sy = cy < 0.5 ? 0.5 : cy > map.ny - 1.5 ? map.ny - 1.5 : cy;
+        const gx = MAP.sampleGround(map, sx + 0.5, sy) - MAP.sampleGround(map, sx - 0.5, sy);
+        const gy = MAP.sampleGround(map, sx, sy + 0.5) - MAP.sampleGround(map, sx, sy - 0.5);
+        out.gx = gx;
+        out.gy = gy;
+        out.mag = Math.hypot(gx, gy);
+        return out;
+    }
+    recycleParticle(index) {
+        const parts = this.particles;
+        const last = parts.length - 1;
+        const dead = parts[index];
+        if (index !== last)
+            parts[index] = parts[last];
+        parts.pop();
+        if (this.freeParticles.length < 400)
+            this.freeParticles.push(dead);
+        this.particlesRemoved++;
+    }
+    spawnRiverParticle(yOffset = 0) {
+        const P = this.params;
+        const spread = Math.min(P.spawnSpread, Math.max(2, this.riverSpawnHalfW - 4));
+        let x = this.riverSpawnX;
+        let y = this.riverSpawnY + yOffset;
+        let face = -1;
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const k = attempt < 4 ? 1 : attempt < 6 ? 0.45 : 0;
+            const tx = this.riverSpawnX + (this.rng() * 2 - 1) * spread * k;
+            const ty = attempt === 7
+                ? this.riverCrownY + 5 + yOffset
+                : this.riverSpawnY + yOffset + this.rng() * 5;
+            const f = this.locate(tx, ty);
+            if (f >= 0 && this.friver[f]) {
+                x = tx;
+                y = ty;
+                face = f;
+                break;
+            }
+        }
+        if (face < 0)
+            return false;
+        const maxP = Math.max(10, Math.round(P.maxParticles));
+        while (this.particles.length >= maxP) {
+            let oldest = 0;
+            let minBorn = this.particles[0].born;
+            for (let i = 1; i < this.particles.length; i++) {
+                if (this.particles[i].born < minBorn) {
+                    minBorn = this.particles[i].born;
+                    oldest = i;
+                }
+            }
+            this.recycleParticle(oldest);
+        }
+        const t = this.terrainScratch;
+        this.sampleTerrain(x, y, t);
+        const gScale = P.riverGravity * RIVER_SLOPE_SCALE * 0.35;
+        const vx = -t.gx * gScale + (this.rng() * 2 - 1) * 14;
+        const vy = Math.max(45, -t.gy * gScale) + this.rng() * 20;
+        const radius = 3.2 + this.rng() * 0.7;
+        const p = this.freeParticles.pop() || {};
+        p.x = x;
+        p.y = y;
+        p.previousX = x;
+        p.previousY = y;
+        p.vx = vx;
+        p.vy = vy;
+        p.radius = radius;
+        p.face = face;
+        p.born = ++this.particlesSpawned;
+        this.particles.push(p);
+        return true;
+    }
+    spawnRiverParticles(dt) {
+        const rate = this.params.spawnRate;
+        if (!(rate > 0))
+            return;
+        this.spawnAccum += rate * dt;
+        let guard = 0;
+        while (this.spawnAccum >= 1 && guard++ < 4) {
+            this.spawnAccum -= 1;
+            this.spawnRiverParticle(0);
+        }
+        if (this.spawnAccum > 2)
+            this.spawnAccum = 2;
+    }
+    advanceRiverParticles(dt, checkFace) {
+        const parts = this.particles;
+        const n = parts.length;
+        if (n === 0)
+            return;
+        const P = this.params;
+        const gScale = P.riverGravity * RIVER_SLOPE_SCALE;
+        const inertia = P.inertia;
+        const alpha = inertia > 1e-4 ? 1 - Math.exp(-dt / inertia) : 1;
+        const bounce = P.bounce;
+        const maxSpeed = P.maxSpeed;
+        const spread = P.particleSpread;
+        const t = this.terrainScratch;
+        // soft pairwise spacing gives the stream finite width that grows with discharge
+        if (spread > 0 && n > 1) {
+            const range = RIVER_SPREAD_RANGE;
+            const range2 = range * range;
+            const kdt = spread * dt;
+            for (let i = 0; i < n; i++) {
+                const a = parts[i];
+                for (let j = i + 1; j < n; j++) {
+                    const b = parts[j];
+                    const dx = b.x - a.x;
+                    if (dx >= range || dx <= -range)
+                        continue;
+                    const dy = b.y - a.y;
+                    if (dy >= range || dy <= -range)
+                        continue;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 >= range2 || d2 < 1e-9)
+                        continue;
+                    const d = Math.sqrt(d2);
+                    const f = (kdt * (1 - d / range)) / d;
+                    const fx = dx * f;
+                    const fy = dy * f;
+                    a.vx -= fx;
+                    a.vy -= fy;
+                    b.vx += fx;
+                    b.vy += fy;
+                }
+            }
+        }
+        const x0 = this.cx - this.hx;
+        const x1 = this.cx + this.hx;
+        const y0 = this.cy - this.hy;
+        const y1 = this.cy + this.hy;
+        const br = this.brush;
+        const brR = br.r;
+        const cornerY = y1 - this.corner;
+        for (let i = parts.length - 1; i >= 0; i--) {
+            const p = parts[i];
+            p.previousX = p.x;
+            p.previousY = p.y;
+            this.sampleTerrain(p.x, p.y, t);
+            const tvx = -t.gx * gScale;
+            const tvy = -t.gy * gScale;
+            p.vx += (tvx - p.vx) * alpha;
+            p.vy += (tvy - p.vy) * alpha;
+            const sp2 = p.vx * p.vx + p.vy * p.vy;
+            if (sp2 > maxSpeed * maxSpeed) {
+                const s = maxSpeed / Math.sqrt(sp2);
+                p.vx *= s;
+                p.vy *= s;
+            }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            if (brR > 0.5) {
+                const dx = p.x - br.x;
+                const dy = p.y - br.y;
+                const minD = brR + p.radius + 0.5;
+                const d2 = dx * dx + dy * dy;
+                if (d2 < minD * minD && d2 > 1e-9) {
+                    const d = Math.sqrt(d2);
+                    const nx = dx / d;
+                    const ny = dy / d;
+                    p.x = br.x + nx * minD;
+                    p.y = br.y + ny * minD;
+                    const vn = p.vx * nx + p.vy * ny;
+                    if (vn < 0) {
+                        p.vx -= (1 + bounce) * vn * nx;
+                        p.vy -= (1 + bounce) * vn * ny;
+                    }
+                }
+            }
+            this.resolveParticleContact(p, p.previousX, p.previousY, 1 + bounce);
+            // remove particles that reach the open bottom drain once the film welds to the border
+            if (p.y >= y1 - p.radius - 2.4) {
+                this.riverReachedBottom = true;
+                this.recycleParticle(i);
+                continue;
+            }
+            if (p.y >= cornerY && this.proj(p.x, p.y) > -p.radius - 1.5) {
+                if (this.ny_ > 0.35) {
+                    this.riverReachedBottom = true;
+                    this.recycleParticle(i);
+                    continue;
+                }
+                p.x = this.px_ - this.nx_ * (p.radius + 1.5);
+                p.y = this.py_ - this.ny_ * (p.radius + 1.5);
+                const vn = p.vx * this.nx_ + p.vy * this.ny_;
+                if (vn > 0) {
+                    p.vx -= (1 + bounce) * vn * this.nx_;
+                    p.vy -= (1 + bounce) * vn * this.ny_;
+                }
+            }
+            if (p.x < x0 + p.radius + 0.5) {
+                p.x = x0 + p.radius + 0.5;
+                if (p.vx < 0)
+                    p.vx = -p.vx * bounce;
+            }
+            else if (p.x > x1 - p.radius - 0.5) {
+                p.x = x1 - p.radius - 0.5;
+                if (p.vx > 0)
+                    p.vx = -p.vx * bounce;
+            }
+            if (p.y < y0 + p.radius + 0.5) {
+                p.y = y0 + p.radius + 0.5;
+                if (p.vy < 0)
+                    p.vy = -p.vy * bounce;
+            }
+            if (checkFace || !(p.face >= 0 && this.falive[p.face] && this.friver[p.face])) {
+                const face = this.locate(p.x, p.y);
+                if (face >= 0 && this.friver[face]) {
+                    p.face = face;
+                }
+                else if (!(p.face >= 0 && this.falive[p.face] && this.friver[p.face])) {
+                    // dried-up puddle popped after pinching off from the main channel
+                    this.recycleParticle(i);
+                }
+            }
+        }
+    }
+    applyRiverShrink(vx, vy) {
+        const shrink = this.params.shrinkSpeed;
+        if (!(shrink > 0))
+            return;
+        const { nx, ny, nalive, nwall, npinned, ea, eb, eL, eR, ealive, ewall, friver, snx, sny } = this;
+        const nN = nx.length;
+        snx.fill(0, 0, nN);
+        sny.fill(0, 0, nN);
+        const nE = ea.length;
+        for (let e = 0; e < nE; e++) {
+            if (!ealive[e] || ewall[e])
+                continue;
+            const L = eL[e];
+            const R = eR[e];
+            const rL = L >= 0 && friver[L] === 1;
+            const rR = R >= 0 && friver[R] === 1;
+            if (rL === rR)
+                continue;
+            const a = ea[e];
+            const b = eb[e];
+            const dx = nx[b] - nx[a];
+            const dy = ny[b] - ny[a];
+            // (-dy, dx) points into eL; weighting by segment length gives smooth vertex normals
+            const s = rL ? 1 : -1;
+            const ix = -dy * s;
+            const iy = dx * s;
+            snx[a] += ix;
+            sny[a] += iy;
+            snx[b] += ix;
+            sny[b] += iy;
+        }
+        const sx = this.riverSpawnX;
+        const sy = this.riverCrownY + 6;
+        const protectR = Math.max(18, this.riverSpawnHalfW * 1.15);
+        const protectR2 = protectR * protectR;
+        for (let i = 0; i < nN; i++) {
+            if (!nalive[i] || nwall[i] || npinned[i])
+                continue;
+            const ix = snx[i];
+            const iy = sny[i];
+            const m = Math.hypot(ix, iy);
+            if (!(m > 1e-6))
+                continue;
+            const dx = nx[i] - sx;
+            const dy = ny[i] - sy;
+            const d2 = dx * dx + dy * dy;
+            const taper = d2 < protectR2 ? Math.sqrt(d2) / protectR : 1;
+            const k = (shrink * taper) / m;
+            vx[i] += ix * k;
+            vy[i] += iy * k;
+        }
+    }
+    applyRiverParticleForces(ux, uy) {
+        const parts = this.particles;
+        const nP = parts.length;
+        if (nP === 0)
+            return;
+        const wallPush = this.params.wallPush;
+        if (!(wallPush > 0))
+            return;
+        const { nx, ny, nalive, nwall, npinned } = this;
+        const nN = nx.length;
+        const band = RIVER_PUSH_BAND;
+        const invBand = 1 / band;
+        for (let q = 0; q < nP; q++) {
+            const p = parts[q];
+            const px = p.x;
+            const py = p.y;
+            const pvx = p.vx;
+            const pvy = p.vy;
+            const pr = p.radius;
+            const reach = pr + band;
+            const reach2 = reach * reach;
+            for (let i = 0; i < nN; i++) {
+                if (!nalive[i] || nwall[i] || npinned[i])
+                    continue;
+                let dx = nx[i] - px;
+                if (dx >= reach || dx <= -reach)
+                    continue;
+                let dy = ny[i] - py;
+                if (dy >= reach || dy <= -reach)
+                    continue;
+                const d2 = dx * dx + dy * dy;
+                if (d2 >= reach2)
+                    continue;
+                let d = Math.sqrt(d2);
+                if (d < 1e-6) {
+                    dx = 0;
+                    dy = 1;
+                    d = 1;
+                }
+                const invD = 1 / d;
+                const w = d > pr ? 1 - (d - pr) * invBand : 1;
+                const approach = (dx * pvx + dy * pvy) * invD;
+                const push = wallPush + (approach > 0 ? approach * RIVER_IMPACT_GAIN : 0);
+                const strength = push * w * w * invD;
+                ux[i] += dx * strength;
+                uy[i] += dy * strength;
+            }
+        }
+    }
     advanceParticles(dt) {
         if (this.particles.length === 0)
             return;
@@ -523,7 +944,7 @@ export class Sim {
         }
         return lists[i];
     }
-    resolveParticleContact(particle, fromX, fromY) {
+    resolveParticleContact(particle, fromX, fromY, bounceFactor = 1.86) {
         const { nx, ny, ea, eb, eL, eR } = this;
         const radius = particle.radius + 0.2;
         const radius2 = radius * radius;
@@ -590,7 +1011,7 @@ export class Sim {
             }
             const normalSpeed = particle.vx * normalX + particle.vy * normalY;
             if (normalSpeed < 0) {
-                const bounce = 1.86 * normalSpeed;
+                const bounce = bounceFactor * normalSpeed;
                 particle.vx -= bounce * normalX;
                 particle.vy -= bounce * normalY;
             }
@@ -599,23 +1020,34 @@ export class Sim {
         }
     }
     reset(scene) {
+        this.scene = scene;
         this.nx.length = this.ny.length = this.nwall.length = this.nalive.length = 0;
         this.npinned.length = this.pinX.length = this.pinY.length = 0;
         this.adj.length = 0;
         this.freeNodes.length = 0;
         this.particles.length = 0;
+        this.freeParticles.length = 0;
         this.particleZoneRadius = 0;
+        this.riverFace = -1;
+        this.spawnAccum = 0;
+        this.particlesSpawned = 0;
+        this.particlesRemoved = 0;
+        this.riverReachedBottom = false;
         this.scanFaces.length = this.scanTops.length = this.scanLists.length = 0;
         this.ea.length = this.eb.length = this.eL.length = this.eR.length = 0;
         this.erest.length = this.ewall.length = this.ealive.length = 0;
         this.freeEdges.length = 0;
         this.fgas.length = this.farea.length = this.fperim.length = this.fP.length = 0;
-        this.falive.length = this.fhue.length = this.fbloom.length = 0;
+        this.falive.length = this.fhue.length = this.fbloom.length = this.friver.length = 0;
         this.freeFaces.length = 0;
         this.time = 0;
         this.gasMode = 0;
         this.hoverFace = -1;
         this.brush.r = 0;
+        this.corner = scene === "river"
+            ? Math.min(RIVER_CORNER, this.hx * 0.25, this.hy * 0.25)
+            : Math.min(56, this.hx * 0.4, this.hy * 0.4);
+        this.boxArea = 4 * this.hx * this.hy - (4 - Math.PI) * this.corner * this.corner;
         this.buildWall();
         const rng = this.rng;
         const scale = this.boxArea / 1.2e6;
@@ -661,6 +1093,20 @@ export class Sim {
             this.particleZoneRadius = Math.min(this.hx, this.hy) * 0.62;
             this.addLoop(this.cx, this.cy, this.particleZoneRadius, -2, -2, true);
         }
+        else if (scene === "river") {
+            this.syncTerrain();
+            const r = Math.min(this.hx * 0.52, this.hy * 0.24);
+            const crownY = this.cy - this.hy + Math.max(36, 2 * this.hy * 0.08);
+            const pinCount = 5;
+            this.particleZoneRadius = r;
+            this.riverCrownY = crownY;
+            this.riverSpawnX = this.cx;
+            this.riverSpawnY = crownY + 13;
+            this.riverSpawnHalfW = ((pinCount - 1) * H_TARGET) * 0.5;
+            this.addLoop(this.cx, crownY + r, r, -2, -2, true, pinCount);
+            this.bloomTime = 0;
+            this.bloomRate = 0;
+        }
         else {
             this.addLoop(this.cx, this.cy, Math.min(70, this.hy * 0.3));
         }
@@ -668,10 +1114,21 @@ export class Sim {
         this.rebuildFaces();
         if (scene === "particles")
             this.spawnParticles(this.particleZoneRadius);
+        else if (scene === "river") {
+            const rf = this.locate(this.riverSpawnX, this.riverCrownY + this.particleZoneRadius);
+            if (rf >= 0) {
+                this.friver[rf] = 1;
+                this.riverFace = rf;
+            }
+            for (let i = 0; i < 10; i++)
+                this.spawnRiverParticle(i * 3);
+        }
         // every enclosed bubble swells a little at start (a lot for foam)
-        for (let f = 0; f < this.fgas.length; f++) {
-            if (this.falive[f] && this.farea[f] < 0.12 * this.boxArea)
-                this.fbloom[f] = 1;
+        if (scene !== "river") {
+            for (let f = 0; f < this.fgas.length; f++) {
+                if (this.falive[f] && this.farea[f] < 0.12 * this.boxArea)
+                    this.fbloom[f] = 1;
+            }
         }
         this.housekeeping(0);
     }
@@ -1408,6 +1865,8 @@ export class Sim {
         const taken = new Set();
         const ids = new Int32Array(nf).fill(-1);
         const hues = new Float64Array(nf);
+        const isRiverScene = this.scene === "river";
+        const riverNew = isRiverScene ? new Uint8Array(nf) : null;
         for (const k of order) {
             let bestG = -1;
             let bestW = 0;
@@ -1425,6 +1884,10 @@ export class Sim {
                     bestG = g;
                 }
             }
+            if (isRiverScene) {
+                const src = bestG >= 0 ? bestG : parG;
+                riverNew[k] = src >= 0 ? this.friver[src] : 0;
+            }
             if (bestG >= 0) {
                 ids[k] = bestG;
                 taken.add(bestG);
@@ -1436,6 +1899,7 @@ export class Sim {
         for (let f = 0; f < this.fgas.length; f++) {
             if (this.falive[f] && !taken.has(f)) {
                 this.falive[f] = 0;
+                this.friver[f] = 0;
                 this.freeFaces.push(f);
             }
         }
@@ -1444,6 +1908,8 @@ export class Sim {
                 ids[k] = this.allocFace();
                 this.fhue[ids[k]] = hues[k];
             }
+            if (isRiverScene)
+                this.friver[ids[k]] = riverNew[k];
         }
         for (let k = 0; k < nf; k++) {
             const id = ids[k];
@@ -1480,6 +1946,10 @@ export class Sim {
                 if (this.nalive[i] && !this.nwall[i] && this.adj[i].length === 0)
                     this.removeNode(i);
             }
+        }
+        if (isRiverScene) {
+            const sf = this.locate(this.riverSpawnX, this.riverSpawnY);
+            this.riverFace = sf >= 0 && this.friver[sf] ? sf : -1;
         }
     }
     /** boundary loops of every cell, for filling (even-odd handles holes) */
@@ -1576,8 +2046,15 @@ export class Sim {
             }
         }
     }
-    substep(dt) {
-        this.advanceParticles(dt);
+    substep(dt, checkFace = true) {
+        const isRiver = this.scene === "river";
+        if (isRiver) {
+            this.spawnRiverParticles(dt);
+            this.advanceRiverParticles(dt, checkFace);
+        }
+        else {
+            this.advanceParticles(dt);
+        }
         const P = this.params;
         const br = this.brush;
         const { nx, ny, adj, nwall, nalive, npinned, ea, eb, eL, eR, erest, ewall, ealive, fP } = this;
@@ -1607,7 +2084,8 @@ export class Sim {
         else if (br.r > 0) {
             br.r = Math.max(0, br.r - 4);
         }
-        this.computePressure();
+        if (!isRiver)
+            this.computePressure();
         vx.fill(0, 0, nN);
         vy.fill(0, 0, nN);
         ex.fill(0, 0, nN);
@@ -1630,7 +2108,7 @@ export class Sim {
                 continue;
             const L = eL[e];
             const R = eR[e];
-            if (L !== R) {
+            if (!isRiver && L !== R) {
                 const dP = (L >= 0 ? fP[L] : 1) - (R >= 0 ? fP[R] : 1);
                 const fx = 0.5 * KP * dP * dy;
                 const fy = -0.5 * KP * dP * dx;
@@ -1650,6 +2128,8 @@ export class Sim {
             // plastic creep: the film forgets its old length, so it only returns part-way
             erest[e] = rest + (len - rest) * creep;
         }
+        if (isRiver)
+            this.applyRiverShrink(vx, vy);
         // ---- smoothness (4th order, leaves broad shapes alone) + even spacing
         for (let i = 0; i < nN; i++) {
             const ai = adj[i];
@@ -1840,7 +2320,10 @@ export class Sim {
                 }
             }
         }
-        this.applyParticleForces(ux, uy);
+        if (isRiver)
+            this.applyRiverParticleForces(ux, uy);
+        else
+            this.applyParticleForces(ux, uy);
         // ---- integrate (over-damped): dry friction threshold, slow speed caps
         const fric = P.friction;
         const vret = P.returnSpeed;
@@ -1950,7 +2433,7 @@ export class Sim {
         this.remesh();
     }
     housekeeping(el) {
-        const { nx, ny, ea, eb, eL, eR, ealive, fperim, farea, fgas, falive, nalive, adj } = this;
+        const { nx, ny, ea, eb, eL, eR, ealive, fperim, farea, fgas, fP, falive, nalive, adj } = this;
         this.computePressure();
         const nF = fgas.length;
         for (let f = 0; f < nF; f++)
@@ -1965,6 +2448,30 @@ export class Sim {
                 fperim[eR[e]] += len;
         }
         // slivers and crumbs lose their gas so they can close; bubbles bloom at start
+        const isRiver = this.scene === "river";
+        if (isRiver) {
+            let cells = 0;
+            for (let f = 0; f < nF; f++) {
+                if (!falive[f])
+                    continue;
+                fgas[f] = farea[f] > A_MIN ? farea[f] : A_MIN;
+                fP[f] = 1;
+                cells++;
+            }
+            let points = 0;
+            let junctions = 0;
+            for (let i = 0; i < nx.length; i++) {
+                if (!nalive[i])
+                    continue;
+                points++;
+                if (adj[i].length >= 3)
+                    junctions++;
+            }
+            this.stats.points = points;
+            this.stats.cells = cells;
+            this.stats.junctions = junctions;
+            return;
+        }
         const leak = Math.exp(-5 * el);
         const grow = this.bloomTime > 0 ? Math.exp(this.bloomRate * el) : 1;
         if (this.bloomTime > 0)
@@ -2063,6 +2570,8 @@ export class Sim {
         return true;
     }
     frame(elapsed) {
+        if (this.scene === "river")
+            this.syncTerrain();
         const br = this.brush;
         this.hoverFace = this.pointerInside ? this.locate(br.tx, br.ty) : -1;
         if (this.params.paused) {
@@ -2074,7 +2583,7 @@ export class Sim {
         const el = Math.min(Math.max(elapsed, 1 / 240), 1 / 30);
         this.time += el;
         const f = this.hoverFace;
-        if (f >= 0 && this.gasMode !== 0) {
+        if (this.scene !== "river" && f >= 0 && this.gasMode !== 0) {
             const g = this.fgas[f];
             if (this.gasMode > 0)
                 this.fgas[f] = g + (ADD_RATE + 0.12 * g) * el;
@@ -2086,7 +2595,7 @@ export class Sim {
         const n = Math.min(12, Math.max(base, Math.ceil(dist / BRUSH_STEP)));
         const dt = el / n;
         for (let s = 0; s < n; s++) {
-            this.substep(dt);
+            this.substep(dt, s === n - 1);
             // cells are re-derived mid-frame only while a lot is welding at once
             if (this.dirty && (s & 3) === 3)
                 this.rebuildFaces();

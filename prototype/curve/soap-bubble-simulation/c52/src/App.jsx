@@ -1,12 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Sim, defaultParams } from "./sim/Sim";
+import { MAP_NX, MAP_NY, Sim, defaultParams } from "./sim/Sim";
 import { render } from "./sim/render";
+import { copyText, formatParameters, formatTopology } from "./sim/report";
 import Panel from "./components/Panel";
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const fmtGas = (g) => (g >= 1000 ? `${(g / 1000).toFixed(1)}k` : g.toFixed(0));
+const RIVER_CELL_PX = 4;
+const RIVER_MARGIN = 12;
+const RIVER_DEFAULT_KEYS = [
+    "terrainSeed",
+    "noise",
+    "tilt",
+    "spawnRate",
+    "shrinkSpeed",
+    "riverGravity",
+    "inertia",
+    "bounce",
+    "wallPush",
+    "particleSpread",
+    "spawnSpread",
+    "maxSpeed",
+    "maxParticles",
+    "tension",
+    "elasticity",
+    "returnSpeed",
+    "friction",
+    "angleRate",
+];
 /** touch screens have no hover and no right button: a tap should only push by default */
 const COARSE = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 const START_TOOL = COARSE ? "none" : "add";
+const START_SCENE = "river";
 export default function App() {
     const wrapRef = useRef(null);
     const canvasRef = useRef(null);
@@ -16,21 +40,71 @@ export default function App() {
     const cursor = useRef({ x: 0, y: 0, inside: false });
     const shift = useRef(false);
     const seed = useRef(0);
-    const viewOpts = useRef({ dots: true, fill: true });
+    const copyTimer = useRef(0);
+    const probeScratch = useRef({ height: 0, ground: 0, gx: 0, gy: 0, mag: 0 });
+    const viewOpts = useRef({ dots: true, fill: true, mapView: "total" });
     const [params, setParams] = useState(defaultParams);
-    const [scene, setScene] = useState("particles");
-    const sceneRef = useRef("particles");
+    const [scene, setScene] = useState(START_SCENE);
+    const sceneRef = useRef(START_SCENE);
     const [primary, setPrimary] = useState(START_TOOL);
     const primaryRef = useRef(START_TOOL);
     const [dots, setDots] = useState(true);
     const [fill, setFill] = useState(true);
+    const [mapView, setMapView] = useState("total");
+    const [copied, setCopied] = useState(null);
     const [open, setOpen] = useState(false);
     const [touched, setTouched] = useState(false);
-    const [hud, setHud] = useState({ cells: 0, points: 0, junctions: 0, fps: 60, hover: false, p: 1, gas: 0 });
+    const [hud, setHud] = useState({
+        cells: 0,
+        points: 0,
+        junctions: 0,
+        particles: 0,
+        fps: 60,
+        hover: false,
+        p: 1,
+        gas: 0,
+        height: 0,
+        ground: 0,
+        slope: 0,
+        inRiver: false,
+    });
     const onParam = useCallback((k, v) => {
         simParams.current[k] = v;
         setParams((p) => ({ ...p, [k]: v }));
+        if ((k === "terrainSeed" || k === "noise" || k === "tilt") && simRef.current?.scene === "river")
+            simRef.current.syncTerrain();
     }, []);
+    const onResetRiverDefaults = useCallback(() => {
+        const fresh = defaultParams();
+        for (const k of RIVER_DEFAULT_KEYS)
+            simParams.current[k] = fresh[k];
+        setParams((p) => {
+            const next = { ...p };
+            for (const k of RIVER_DEFAULT_KEYS)
+                next[k] = fresh[k];
+            return next;
+        });
+        if (simRef.current?.scene === "river")
+            simRef.current.syncTerrain();
+    }, []);
+    const flashCopy = useCallback((kind, text) => {
+        copyText(text);
+        setCopied(kind);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopied(null), 900);
+    }, []);
+    const onCopyParams = useCallback(() => {
+        const sim = simRef.current;
+        if (!sim)
+            return;
+        flashCopy("params", formatParameters(sim, viewOpts.current));
+    }, [flashCopy]);
+    const onCopyTopology = useCallback(() => {
+        const sim = simRef.current;
+        if (!sim)
+            return;
+        flashCopy("topology", formatTopology(sim, viewOpts.current));
+    }, [flashCopy]);
     /** fit the fixed-size world into whatever room the canvas has */
     const fit = useCallback(() => {
         const wrap = wrapRef.current;
@@ -60,13 +134,22 @@ export default function App() {
         const wrap = wrapRef.current;
         if (!wrap)
             return;
-        const r = wrap.getBoundingClientRect();
-        const cw = Math.max(r.width, 240);
-        const ch = Math.max(r.height, 240);
-        const aspect = clamp(cw / ch, 0.5, 2.4);
-        const area = clamp(cw * ch, 520000, 1250000);
-        const W = Math.round(Math.sqrt(area * aspect));
-        const H = Math.round(area / W);
+        let W;
+        let H;
+        if (which === "river") {
+            // match the 128x256 main heightmap aspect so terrain gradients stay isotropic
+            W = MAP_NX * RIVER_CELL_PX + 2 * RIVER_MARGIN;
+            H = MAP_NY * RIVER_CELL_PX + 2 * RIVER_MARGIN;
+        }
+        else {
+            const r = wrap.getBoundingClientRect();
+            const cw = Math.max(r.width, 240);
+            const ch = Math.max(r.height, 240);
+            const aspect = clamp(cw / ch, 0.5, 2.4);
+            const area = clamp(cw * ch, 520000, 1250000);
+            W = Math.round(Math.sqrt(area * aspect));
+            H = Math.round(area / W);
+        }
         seed.current += 1;
         const sim = new Sim(W, H, simParams.current, seed.current * 7919 + (Date.now() & 0xffff));
         sim.reset(which);
@@ -115,6 +198,7 @@ export default function App() {
                 render(ctx, sim, viewRef.current, {
                     dots: viewOpts.current.dots,
                     fill: viewOpts.current.fill,
+                    mapView: viewOpts.current.mapView,
                     lite,
                     cursorX: c.x,
                     cursorY: c.y,
@@ -141,14 +225,23 @@ export default function App() {
                 if (now - hudAt > 220) {
                     hudAt = now;
                     const f = sim.hoverFace;
+                    const pr = probeScratch.current;
+                    const inRiverScene = sim.scene === "river";
+                    if (inRiverScene && f >= 0)
+                        sim.sampleTerrain(c.x, c.y, pr);
                     setHud({
                         cells: sim.stats.cells,
                         points: sim.stats.points,
                         junctions: sim.stats.junctions,
+                        particles: sim.particles.length,
                         fps: Math.round(fps),
                         hover: f >= 0,
                         p: f >= 0 ? sim.fP[f] : 1,
                         gas: f >= 0 ? sim.fgas[f] : 0,
+                        height: inRiverScene && f >= 0 ? pr.height : 0,
+                        ground: inRiverScene && f >= 0 ? pr.ground : 0,
+                        slope: inRiverScene && f >= 0 ? pr.mag : 0,
+                        inRiver: inRiverScene && f >= 0 && sim.friver[f] === 1,
                     });
                 }
             }
@@ -159,6 +252,7 @@ export default function App() {
             cancelAnimationFrame(raf);
             ro.disconnect();
             window.clearTimeout(hintTimer);
+            window.clearTimeout(copyTimer.current);
         };
     }, [build, fit]);
     // ---- wheel + keyboard
@@ -259,6 +353,8 @@ export default function App() {
         e.currentTarget.setPointerCapture(e.pointerId);
         if (!touched)
             setTouched(true);
+        if (sim.scene === "river")
+            return;
         const c = cursor.current;
         if (e.button === 2 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
             sim.gasMode = -1;
@@ -300,8 +396,12 @@ export default function App() {
             sim.gasMode = 0;
         leave();
     };
+    const isRiver = scene === "river";
     return (<div className="flex h-dvh w-screen select-none flex-col overflow-hidden bg-[#05070b] font-mono text-[#dfe8f2] md:flex-row">
-      <Panel open={open} onToggle={() => setOpen((o) => !o)} params={params} onParam={onParam} scene={scene} onScene={onScene} onReset={() => build(sceneRef.current)} primary={primary} onPrimary={onPrimary} dots={dots} onDots={(v) => {
+      <Panel open={open} onToggle={() => setOpen((o) => !o)} params={params} onParam={onParam} scene={scene} onScene={onScene} onReset={() => build(sceneRef.current)} onResetRiverDefaults={onResetRiverDefaults} primary={primary} onPrimary={onPrimary} mapView={mapView} onMapView={(v) => {
+            viewOpts.current.mapView = v;
+            setMapView(v);
+        }} onCopyParams={onCopyParams} onCopyTopology={onCopyTopology} copied={copied} dots={dots} onDots={(v) => {
             viewOpts.current.dots = v;
             setDots(v);
         }} fill={fill} onFill={(v) => {
@@ -311,33 +411,34 @@ export default function App() {
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div ref={wrapRef} className="relative min-h-0 flex-1">
-        <canvas ref={canvasRef} className="absolute inset-0 h-full w-full cursor-crosshair touch-none" aria-label="Soap film simulation. Move the pointer to push films, hold the left button to add gas, the right button to sink gas." onPointerEnter={releaseFocus} onPointerMove={onPointerMove} onPointerDown={(e) => {
+        <canvas ref={canvasRef} className="absolute inset-0 h-full w-full cursor-crosshair touch-none" aria-label={isRiver
+            ? "River bank soap film simulation. Particles roll downhill and shape shrinking film walls. Move the pointer to push banks."
+            : "Soap film simulation. Move the pointer to push films, hold the left button to add gas, the right button to sink gas."} onPointerEnter={releaseFocus} onPointerMove={onPointerMove} onPointerDown={(e) => {
             releaseFocus();
             onPointerDown(e);
         }} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel} onPointerLeave={leave} onContextMenu={(e) => e.preventDefault()} onAuxClick={(e) => e.preventDefault()}/>
 
           <div aria-hidden={touched} className={"pointer-events-none absolute inset-x-0 bottom-8 flex justify-center px-4 transition-opacity duration-700 " +
             (touched ? "opacity-0" : "opacity-100")}>
-            {scene === "particles" ? (
-              <p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+            {isRiver ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+                particles roll downhill and shape shrinking banks&nbsp;·&nbsp;move pointer to push walls
+              </p>) : scene === "particles" ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
                 particles push and bounce from the circular film&nbsp;·&nbsp;toggle gravity in <span className="text-[#ffb86b]">controls</span>
-              </p>
-            ) : COARSE ? (
-              <p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+              </p>) : COARSE ? (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
                 drag to push the films&nbsp;·&nbsp;open <span className="text-[#ffb86b]">controls</span> to make a tap add
                 or sink gas
-              </p>
-            ) : (
-              <p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
+              </p>) : (<p className="rounded-full border border-white/15 bg-[#05070b]/75 px-4 py-2 text-center text-[11px] leading-snug text-white/70">
                 move to push the films&nbsp;·&nbsp;hold <span className="text-[#ffb86b]">left</span> to add
                 gas&nbsp;·&nbsp;hold <span className="text-[#ff8fb0]">right</span> to sink it
-              </p>
-            )}
+              </p>)}
           </div>
         </div>
 
         <footer className="flex h-8 shrink-0 items-center justify-between gap-4 border-t border-white/10 px-5 text-[10px] uppercase tracking-[0.18em] tabular-nums text-white/40">
           <div className="flex gap-4 whitespace-nowrap">
+            {(isRiver || scene === "particles") && (<span>
+                particles <span className="text-white/80">{hud.particles}</span>
+              </span>)}
             <span>
               cells <span className="text-white/80">{hud.cells}</span>
             </span>
@@ -353,10 +454,17 @@ export default function App() {
           </div>
           <div className="flex gap-4 whitespace-nowrap">
             {params.paused && <span className="tracking-[0.3em] text-[#ffb86b]">paused</span>}
-            {hud.hover ? (<span>
-                cell&nbsp;&nbsp;p <span className="text-white/90">{hud.p.toFixed(3)}</span>
-                &nbsp;&nbsp;gas <span className="text-white/90">{fmtGas(hud.gas)}</span>
-              </span>) : (<span className="hidden text-white/25 sm:inline">p·v = n·r·t</span>)}
+            {hud.hover ? (isRiver ? (<span>
+                  <span className={hud.inRiver ? "text-[#7ad6ff]" : "text-white/60"}>
+                    {hud.inRiver ? "river" : "land"}
+                  </span>
+                  &nbsp;&nbsp;h <span className="text-white/90">{hud.height.toFixed(3)}</span>
+                  &nbsp;&nbsp;g <span className="text-white/90">{hud.ground.toFixed(3)}</span>
+                  &nbsp;&nbsp;|∇g| <span className="text-white/90">{hud.slope.toFixed(4)}</span>
+                </span>) : (<span>
+                  cell&nbsp;&nbsp;p <span className="text-white/90">{hud.p.toFixed(3)}</span>
+                  &nbsp;&nbsp;gas <span className="text-white/90">{fmtGas(hud.gas)}</span>
+                </span>)) : (<span className="hidden text-white/25 sm:inline">{isRiver ? "−∇(h + tilt)" : "p·v = n·r·t"}</span>)}
           </div>
         </footer>
       </main>
