@@ -228,11 +228,11 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 		let gStep = 36.0;
 		let coord = i.world.xz / gStep;
 		let grid = abs(fract(coord - 0.5) - 0.5) / max(fw / gStep, vec2<f32>(1e-4));
-		let line = 1.0 - min(min(grid.x, grid.y), 1.0);
+		let gridLine = 1.0 - min(min(grid.x, grid.y), 1.0);
 		let majorCoord = i.world.xz / (gStep * 4.0);
 		let mGrid = abs(fract(majorCoord - 0.5) - 0.5) / max(fw / (gStep * 4.0), vec2<f32>(1e-4));
 		let mLine = 1.0 - min(min(mGrid.x, mGrid.y), 1.0);
-		base = mix(base, vec3<f32>(0.18, 0.27, 0.40), line * 0.42);
+		base = mix(base, vec3<f32>(0.18, 0.27, 0.40), gridLine * 0.42);
 		base = mix(base, vec3<f32>(0.34, 0.48, 0.66), mLine * 0.55);
 		return vec4<f32>(clampFinite(base * light), 1.0);
 	}
@@ -304,19 +304,19 @@ struct SolidVO {
 	@builtin(position) pos : vec4<f32>,
 	@location(0) world : vec3<f32>,
 	@location(1) normal : vec3<f32>,
-	@location(2) meta : vec2<f32>,
+	@location(2) attr : vec2<f32>,
 }
 
 @vertex fn vs_solid(
 	@location(0) p : vec3<f32>,
 	@location(1) n : vec3<f32>,
-	@location(2) meta : vec2<f32>,
+	@location(2) attr : vec2<f32>,
 ) -> SolidVO {
 	var o : SolidVO;
 	o.pos = u.viewProj * vec4<f32>(p, 1.0);
 	o.world = p;
 	o.normal = n;
-	o.meta = meta;
+	o.attr = attr;
 	return o;
 }
 
@@ -324,8 +324,8 @@ struct SolidVO {
 	let N = safeNorm(i.normal);
 	let L = safeNorm(u.sunDir.xyz);
 	let V = safeNorm(u.camPos.xyz - i.world);
-	let kind = i32(i.meta.x + 0.5);
-	let load = clamp(i.meta.y, 0.0, 1.0);
+	let kind = i32(i.attr.x + 0.5);
+	let load = clamp(i.attr.y, 0.0, 1.0);
 	var albedo : vec3<f32>;
 	var spec : f32 = 0.0;
 	if (kind == 1) {
@@ -426,34 +426,34 @@ struct GlassVO {
 	@builtin(position) pos : vec4<f32>,
 	@location(0) world : vec3<f32>,
 	@location(1) normal : vec3<f32>,
-	@location(2) meta : vec4<f32>,
+	@location(2) attr : vec4<f32>,
 }
 
-fn buildGlassVO(p : vec3<f32>, n : vec3<f32>, meta : vec4<f32>, shellFactor : f32) -> GlassVO {
+fn buildGlassVO(p : vec3<f32>, n : vec3<f32>, attr : vec4<f32>, shellFactor : f32) -> GlassVO {
 	var o : GlassVO;
-	let wp = vec3<f32>(p.x, p.y + meta.x * shellFactor, p.z);
+	let wp = vec3<f32>(p.x, p.y + attr.x * shellFactor, p.z);
 	o.pos = u.viewProj * vec4<f32>(wp, 1.0);
 	o.world = wp;
 	o.normal = safeNorm(vec3<f32>(n.x * shellFactor, max(n.y, 1e-4), n.z * shellFactor));
-	o.meta = meta;
+	o.attr = attr;
 	return o;
 }
 
 @vertex fn vs_glass_outer(
 	@location(0) p : vec3<f32>,
 	@location(1) n : vec3<f32>,
-	@location(2) meta : vec4<f32>,
+	@location(2) attr : vec4<f32>,
 ) -> GlassVO {
-	return buildGlassVO(p, n, meta, 1.0);
+	return buildGlassVO(p, n, attr, 1.0);
 }
 
 @vertex fn vs_glass_inner(
 	@location(0) p : vec3<f32>,
 	@location(1) n : vec3<f32>,
-	@location(2) meta : vec4<f32>,
+	@location(2) attr : vec4<f32>,
 ) -> GlassVO {
 	let wall = clamp(u.glassA.y, 0.0, 0.85);
-	return buildGlassVO(p, n, meta, max(1.0 - wall, 0.05));
+	return buildGlassVO(p, n, attr, max(1.0 - wall, 0.05));
 }
 
 fn sampleSafeScene(uvBase : vec2<f32>, uvOff : vec2<f32>, fragDepth : f32) -> vec3<f32> {
@@ -472,8 +472,8 @@ fn refractUV(world : vec3<f32>, rd : vec3<f32>, Nout : vec3<f32>, wall : f32, io
 	let Nin = safeNorm(vec3<f32>(Nout.x, Nout.y * max(1.0 - wall, 0.15), Nout.z));
 	let r2 = safeRefract(r1.xyz, Nin, max(ior, 1.0));
 	let dir = select(r1.xyz, r2.xyz, r2.w > 0.5);
-	let target = world + dir * dist;
-	let clip = u.viewProj * vec4<f32>(target, 1.0);
+	let hitPt = world + dir * dist;
+	let clip = u.viewProj * vec4<f32>(hitPt, 1.0);
 	if (abs(clip.w) <= 1e-6) {
 		return uvBase;
 	}
@@ -496,10 +496,10 @@ fn shadeLive(i : GlassVO, isFront : bool, isOuter : bool) -> vec4<f32> {
 	let iridAmt = clamp(u.glassA.w, 0.0, 1.5);
 	let disp = clamp(u.glassB.x, 0.0, 1.5);
 	let neutral = u.glassB.w;
-	let h = max(i.meta.x, 0.0);
-	let rEff = max(i.meta.y, 8.0);
-	let pressure = i.meta.z;
-	let hue = i.meta.w;
+	let h = max(i.attr.x, 0.0);
+	let rEff = max(i.attr.y, 8.0);
+	let pressure = i.attr.z;
+	let hue = i.attr.w;
 
 	let rd = safeNorm(i.world - u.camPos.xyz);
 	let V = -rd;
@@ -555,7 +555,7 @@ fn shadeLive(i : GlassVO, isFront : bool, isOuter : bool) -> vec4<f32> {
 		return GLASS_SHADERS.COMMON + `
 struct Shell {
 	sphere : vec4<f32>,
-	meta : vec4<f32>,
+	props : vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u : GlassU;
@@ -655,8 +655,8 @@ fn traceGallery(ro0 : vec3<f32>, rd0 : vec3<f32>, ior : f32) -> TraceOut {
 	var hits : i32 = 0;
 
 	if (wallBase > 1e-5 && maxLayers > 0 && count > 0u) {
-		for (var step : i32 = 0; step < 16; step += 1) {
-			if (step >= maxLayers) {
+		for (var crossing : i32 = 0; crossing < 16; crossing += 1) {
+			if (crossing >= maxLayers) {
 				break;
 			}
 			var bestT = 1e20;
@@ -668,7 +668,7 @@ fn traceGallery(ro0 : vec3<f32>, rd0 : vec3<f32>, ior : f32) -> TraceOut {
 				}
 				let sh = shells[s];
 				let rOut = sh.sphere.w;
-				let sWall = clamp(wallBase * sh.meta.x, 0.0, 0.85);
+				let sWall = clamp(wallBase * sh.props.x, 0.0, 0.85);
 				if (rOut <= 1e-4 || sWall <= 1e-5) {
 					continue;
 				}
@@ -693,7 +693,7 @@ fn traceGallery(ro0 : vec3<f32>, rd0 : vec3<f32>, ior : f32) -> TraceOut {
 			}
 			hits += 1;
 			let sh = shells[bestIdx];
-			let sWall = clamp(wallBase * sh.meta.x, 0.0, 0.85);
+			let sWall = clamp(wallBase * sh.props.x, 0.0, 0.85);
 			let wallFade = smoothstep(0.0, 0.002, sWall);
 			let hitPos = ro + rd * bestT;
 			let rad = safeNorm(hitPos - sh.sphere.xyz);
@@ -718,24 +718,24 @@ fn traceGallery(ro0 : vec3<f32>, rd0 : vec3<f32>, ior : f32) -> TraceOut {
 			if (entering) {
 				let reflCol = evalSky(reflDir, sun, sunInt, neutral);
 				let spec = sunLobe(-rd, nFace, sun, 260.0, sunInt) * wallFade;
-				let opd = 2.0 * ior * sWall * 18.0 * max(cosi, 0.15) + sh.meta.y * 2.0;
-				let irid = thinFilmPalette(opd, sh.meta.y) * iridAmt * wallFade * 0.55;
+				let opd = 2.0 * ior * sWall * 18.0 * max(cosi, 0.15) + sh.props.y * 2.0;
+				let irid = thinFilmPalette(opd, sh.props.y) * iridAmt * wallFade * 0.55;
 				accum += throughput * (reflCol * F + irid * F + vec3<f32>(spec));
 				throughput *= (1.0 - F);
 				if (refracted) {
 					rd = refRes.xyz;
 					ro = hitPos - nFace * 2e-4;
 					inGlass = true;
-					glassHue = sh.meta.y;
-					glassDens = max(sh.meta.z, 0.0);
+					glassHue = sh.props.y;
+					glassDens = max(sh.props.z, 0.0);
 				} else {
 					rd = reflDir;
 					ro = hitPos + nFace * 2e-4;
 				}
 			} else if (refracted) {
 				let spec = sunLobe(-rd, nFace, sun, 180.0, sunInt) * wallFade * 0.3;
-				let opd = 2.0 * ior * sWall * 18.0 * max(cosi, 0.15) + sh.meta.y * 2.0;
-				let irid = thinFilmPalette(opd, sh.meta.y) * iridAmt * wallFade * 0.25;
+				let opd = 2.0 * ior * sWall * 18.0 * max(cosi, 0.15) + sh.props.y * 2.0;
+				let irid = thinFilmPalette(opd, sh.props.y) * iridAmt * wallFade * 0.25;
 				accum += throughput * (irid * F + vec3<f32>(spec));
 				throughput *= (1.0 - F * 0.35);
 				rd = refRes.xyz;

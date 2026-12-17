@@ -29,8 +29,9 @@ const GLASS_RENDERER = {
 			sampler: null,
 			msaaTex: null,
 			msaaView: null,
-			sceneTex: null,
-			sceneView: null,
+			// two 1x resolve targets so a glass pass never reads and resolves the same texture in one pass
+			sceneTex: [null, null],
+			sceneView: [null, null],
 			depthTex: null,
 			depthView: null,
 			bglU: null,
@@ -39,7 +40,7 @@ const GLASS_RENDERER = {
 			bglGallery: null,
 			bgU: null,
 			bgTerrain: null,
-			bgScene: null,
+			bgScene: [null, null],
 			bgGallery: null,
 			pipeSky: null,
 			pipeTerrain: null,
@@ -274,7 +275,8 @@ const GLASS_RENDERER = {
 		r.cw = cw;
 		r.ch = ch;
 		if (r.msaaTex) r.msaaTex.destroy();
-		if (r.sceneTex) r.sceneTex.destroy();
+		if (r.sceneTex[0]) r.sceneTex[0].destroy();
+		if (r.sceneTex[1]) r.sceneTex[1].destroy();
 		if (r.depthTex) r.depthTex.destroy();
 		const d = r.device;
 		const sc = GLASS_RENDERER.SAMPLE_COUNT;
@@ -285,13 +287,16 @@ const GLASS_RENDERER = {
 			format: r.format,
 			usage: GPUTextureUsage.RENDER_ATTACHMENT,
 		});
-		r.sceneTex = d.createTexture({
-			label: 'glass-scene-resolve',
-			size: [cw, ch],
-			sampleCount: 1,
-			format: r.format,
-			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-		});
+		for (let i = 0; i < 2; i++) {
+			r.sceneTex[i] = d.createTexture({
+				label: i === 0 ? 'glass-scene-resolve-a' : 'glass-scene-resolve-b',
+				size: [cw, ch],
+				sampleCount: 1,
+				format: r.format,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+			});
+			r.sceneView[i] = r.sceneTex[i].createView();
+		}
 		r.depthTex = d.createTexture({
 			label: 'glass-depth',
 			size: [cw, ch],
@@ -300,16 +305,17 @@ const GLASS_RENDERER = {
 			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
 		});
 		r.msaaView = r.msaaTex.createView();
-		r.sceneView = r.sceneTex.createView();
 		r.depthView = r.depthTex.createView();
-		r.bgScene = d.createBindGroup({
-			layout: r.bglScene,
-			entries: [
-				{ binding: 0, resource: r.sceneView },
-				{ binding: 1, resource: r.sampler },
-				{ binding: 2, resource: r.depthView },
-			],
-		});
+		for (let i = 0; i < 2; i++) {
+			r.bgScene[i] = d.createBindGroup({
+				layout: r.bglScene,
+				entries: [
+					{ binding: 0, resource: r.sceneView[i] },
+					{ binding: 1, resource: r.sampler },
+					{ binding: 2, resource: r.depthView },
+				],
+			});
+		}
 	},
 
 	ensureBuffer(r, key, minBytes, usage, label) {
@@ -491,7 +497,7 @@ const GLASS_RENDERER = {
 		const encoder = device.createCommandEncoder({ label: 'glass-live-encoder' });
 
 		r.opaqueColor.view = r.msaaView;
-		r.opaqueColor.resolveTarget = hasBubbles ? r.sceneView : finalView;
+		r.opaqueColor.resolveTarget = hasBubbles ? r.sceneView[0] : finalView;
 		r.opaqueColor.storeOp = hasBubbles ? 'store' : 'discard';
 		r.opaqueDepth.view = r.depthView;
 		r.opaqueDepth.depthStoreOp = hasBubbles ? 'store' : 'discard';
@@ -534,6 +540,7 @@ const GLASS_RENDERER = {
 			const maxBuckets = Math.min(Math.max(Math.ceil(params.layers / 2), 1), 3);
 			const buckets = n < maxBuckets ? n : maxBuckets;
 			const drawInner = params.layers >= 2;
+			let readIdx = 0;
 			r.glassDepth.view = r.depthView;
 			for (let b = 0; b < buckets; b++) {
 				const start = Math.floor((b * n) / buckets);
@@ -541,31 +548,35 @@ const GLASS_RENDERER = {
 				if (start >= end) continue;
 				const isLast = b === buckets - 1;
 				if (drawInner) {
+					const writeIdx = 1 - readIdx;
 					r.glassColor.view = r.msaaView;
 					r.glassColor.storeOp = 'store';
-					r.glassColor.resolveTarget = r.sceneView;
+					r.glassColor.resolveTarget = r.sceneView[writeIdx];
 					r.glassPass.timestampWrites = undefined;
 					const bp = encoder.beginRenderPass(r.glassPass);
 					bp.setBindGroup(0, r.bgU);
-					bp.setBindGroup(1, r.bgScene);
+					bp.setBindGroup(1, r.bgScene[readIdx]);
 					bp.setVertexBuffer(0, r.glassVBuf);
 					bp.setPipeline(r.pipeGlassOuterBack);
 					draws += GLASS_RENDERER.drawBucketRange(bp, geom, start, end);
 					bp.end();
 					passes++;
+					readIdx = writeIdx;
 				}
+				const writeIdx = 1 - readIdx;
 				r.glassColor.view = r.msaaView;
 				r.glassColor.storeOp = isLast ? 'discard' : 'store';
-				r.glassColor.resolveTarget = isLast ? finalView : r.sceneView;
+				r.glassColor.resolveTarget = isLast ? finalView : r.sceneView[writeIdx];
 				r.glassPass.timestampWrites = isLast && tw ? (tw.glass || undefined) : undefined;
 				const fp = encoder.beginRenderPass(r.glassPass);
 				fp.setBindGroup(0, r.bgU);
-				fp.setBindGroup(1, r.bgScene);
+				fp.setBindGroup(1, r.bgScene[readIdx]);
 				fp.setVertexBuffer(0, r.glassVBuf);
 				fp.setPipeline(r.pipeGlassOuterFront);
 				draws += GLASS_RENDERER.drawBucketRange(fp, geom, start, end);
 				fp.end();
 				passes++;
+				readIdx = writeIdx;
 			}
 		}
 
@@ -581,7 +592,7 @@ const GLASS_RENDERER = {
 		const destroyable = [
 			'uBuf', 'terrainVBuf', 'terrainIBuf', 'terrainHBuf', 'terrainH0Buf',
 			'solidVBuf', 'waterVBuf', 'glassVBuf', 'galleryBuf',
-			'msaaTex', 'sceneTex', 'depthTex',
+			'msaaTex', 'depthTex',
 		];
 		for (let i = 0; i < destroyable.length; i++) {
 			const k = destroyable[i];
@@ -590,8 +601,16 @@ const GLASS_RENDERER = {
 				r[k] = null;
 			}
 		}
-		r.msaaView = r.sceneView = r.depthView = null;
-		r.bgU = r.bgTerrain = r.bgScene = r.bgGallery = null;
+		for (let i = 0; i < 2; i++) {
+			if (r.sceneTex[i]) {
+				r.sceneTex[i].destroy();
+				r.sceneTex[i] = null;
+			}
+			r.sceneView[i] = null;
+			r.bgScene[i] = null;
+		}
+		r.msaaView = r.depthView = null;
+		r.bgU = r.bgTerrain = r.bgGallery = null;
 		r.device = null;
 		r.ctx = null;
 	},

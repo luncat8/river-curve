@@ -126,9 +126,21 @@ function makeMockDevice() {
 							hasStoreOp: 'depthStoreOp' in da,
 						} : null,
 					});
+					const writableTex = new Set();
+					if (ca.view && ca.view.tex) writableTex.add(ca.view.tex);
+					if (ca.resolveTarget && ca.resolveTarget.tex) writableTex.add(ca.resolveTarget.tex);
+					if (da && !da.depthReadOnly && da.view && da.view.tex) writableTex.add(da.view.tex);
 					return {
 						setPipeline() {},
-						setBindGroup() {},
+						setBindGroup(slot, bg) {
+							if (!bg || !bg.d || !bg.d.entries) return;
+							for (const e of bg.d.entries) {
+								if (e.resource && e.resource.tex) {
+									assert.equal(writableTex.has(e.resource.tex), false,
+										`texture ${e.resource.tex.label} bound as read-only while also writable in the same pass`);
+								}
+							}
+						},
 						setVertexBuffer() {},
 						setIndexBuffer() {},
 						draw() { log.draws++; },
@@ -296,7 +308,32 @@ test('WGSL shaders match struct layout, entry points, and non-uniform sampling i
 		liveGlass: GLASS_SHADERS.liveGlass(),
 		gallery: GLASS_SHADERS.gallery(),
 	};
+	const WGSL_RESERVED = new Set([
+		'NULL', 'Self', 'abstract', 'active', 'alignas', 'alignof', 'as', 'asm', 'asm_fragment',
+		'async', 'attribute', 'auto', 'await', 'become', 'binding_array', 'cast', 'catch', 'class',
+		'co_await', 'co_return', 'co_yield', 'coherent', 'column_major', 'common', 'compile',
+		'compile_fragment', 'concept', 'const_cast', 'consteval', 'constexpr', 'constinit',
+		'crate', 'debugger', 'decltype', 'delete', 'demote', 'demote_to_helper', 'do',
+		'dynamic_cast', 'enum', 'explicit', 'export', 'extends', 'extern', 'external',
+		'fallthrough', 'filter', 'final', 'finally', 'friend', 'from', 'fxgroup', 'get', 'goto',
+		'groupshared', 'highp', 'impl', 'implements', 'import', 'inline', 'instanceof',
+		'interface', 'layout', 'lowp', 'macro', 'macro_rules', 'match', 'mediump', 'meta',
+		'mod', 'module', 'move', 'mut', 'mutable', 'namespace', 'new', 'nil', 'noexcept',
+		'noinline', 'nointerpolation', 'non_coherent', 'noncoherent', 'noperspective', 'null',
+		'nullptr', 'of', 'operator', 'package', 'packoffset', 'partition', 'pass', 'patch',
+		'pixelfragment', 'precise', 'precision', 'premerge', 'priv', 'protected', 'pub',
+		'public', 'readonly', 'ref', 'regardless', 'register', 'reinterpret_cast', 'require',
+		'resource', 'restrict', 'self', 'set', 'shared', 'sizeof', 'smooth', 'snorm', 'static',
+		'static_assert', 'static_cast', 'std', 'subroutine', 'super', 'target', 'template',
+		'this', 'thread_local', 'throw', 'trait', 'try', 'type', 'typedef', 'typeid', 'typename',
+		'typeof', 'union', 'unless', 'unorm', 'unsafe', 'unsized', 'use', 'using', 'varying',
+		'virtual', 'volatile', 'wgsl', 'where', 'with', 'writeonly', 'yield',
+	]);
 	for (const [name, code] of Object.entries(sources)) {
+		const stripped = code.replace(/\/\/.*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+		for (const m of stripped.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+			assert.equal(WGSL_RESERVED.has(m[1]), false, `${name} uses WGSL reserved word '${m[1]}'`);
+		}
 		assert.doesNotMatch(code, /\btextureSample\s*\(/, `${name} must use textureSampleLevel`);
 		assert.doesNotMatch(code, /\b(?:vec3|vec2|vec4|mat4)\s*\(/, `${name} must use WGSL vecN<f32>/mat4x4<f32>`);
 		assert.doesNotMatch(code, /\bdiscard\s*;/, `${name} avoids unexpected discard`);
@@ -324,7 +361,7 @@ test('WGSL shaders match struct layout, entry points, and non-uniform sampling i
 	assert.match(sources.liveGlass, /texture_depth_multisampled_2d/);
 	assert.match(sources.gallery, /fn vs_gallery\b/);
 	assert.match(sources.gallery, /fn fs_gallery\b/);
-	assert.match(sources.gallery, /sh\.meta\.x/);
+	assert.match(sources.gallery, /sh\.props\.x/);
 });
 
 test('mock-GPU mount, live multi-pass, gallery 1-pass, wall=0 skip, and unmount teardown', () => {
