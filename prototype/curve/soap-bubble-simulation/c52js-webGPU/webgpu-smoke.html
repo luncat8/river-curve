@@ -65,6 +65,13 @@ short-interval timestamp quantization; it reports total and per-draw GPU time.</
 <script src="render.js"></script>
 <script src="mesh.js"></script>
 <script src="webgpu.js"></script>
+<script src="glass/camera.js"></script>
+<script src="glass/relief.js"></script>
+<script src="glass/geom.js"></script>
+<script src="glass/shaders.js"></script>
+<script src="glass/renderer.js"></script>
+<script src="glass/panel.js"></script>
+<script src="glass/glass.js"></script>
 <script src="harness/env.js"></script>
 <script src="harness/clipboard.js"></script>
 <script src="harness/harness.js"></script>
@@ -80,6 +87,7 @@ short-interval timestamp quantization; it reports total and per-draw GPU time.</
 <script src="harness/suite-backend.js"></script>
 <script src="harness/suite-terrain.js"></script>
 <script src="harness/suite-visual.js"></script>
+<script src="harness/suite-glass.js"></script>
 
 <script>
 'use strict';
@@ -89,7 +97,7 @@ short-interval timestamp quantization; it reports total and per-draw GPU time.</
 	var ORDER = ['device', 'sim', 'particles', 'cloth', 'backend', 'terrain', 'visual'];
 
 	async function run(kind, ctx) {
-		stageNote(kind === 'visual' || kind === 'all' ? ''
+		stageNote(kind === 'visual' || kind === 'glass' || kind === 'all' ? ''
 			: 'compute-only suite — nothing is drawn, so the stage canvas stays black by design · use ?run=visual for a rendered frame');
 		if (kind && window.SmokeSuites[kind]) {
 			await window.SmokeSuites[kind](ctx);
@@ -111,6 +119,7 @@ BrowserTest.mount({
 		{ id: 'backend', label: 'Run backend (CPU vs GPU)', desc: 'P3c 300-frame invariant comparison of cpu and gpu backends' },
 		{ id: 'terrain', label: 'Run terrain (GPU)', desc: 'P2 compute + carve/deposit brush oracles vs CPU' },
 		{ id: 'visual', label: 'Run visual', desc: 'production renderer offscreen readback' },
+		{ id: 'glass', label: 'Run glass (3D)', desc: 'experimental 3D glass/mercury isolation, geometry and material invariants' },
 	],
 	run: run,
 	controls: 'controls', out: 'out', status: 'status', banner: 'summary-banner', filmstrip: 'filmstrip',

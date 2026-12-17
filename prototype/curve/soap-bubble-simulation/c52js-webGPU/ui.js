@@ -420,7 +420,19 @@ const UI = {
 		UI.toggles.dots = UI.makeToggle('dots', handlers.onDots);
 		UI.toggles.fill = UI.makeToggle('cell tint', handlers.onFill);
 		viewGrid.append(UI.toggles.dots.btn, UI.toggles.fill.btn);
-		viewSec.appendChild(viewGrid);
+		const glassRow = UI.el('label', 'check-row mt-3');
+		const glassInput = document.createElement('input');
+		glassInput.type = 'checkbox';
+		glassInput.addEventListener('change', () => {
+			if (handlers.onGlass) handlers.onGlass(!!glassInput.checked);
+		});
+		glassRow.append(glassInput, UI.el('span', '', '3D glass (experimental)'));
+		const glassHost = UI.el('div', 'stack mt-3');
+		glassHost.id = 'glass-controls';
+		glassHost.hidden = true;
+		UI.refs.glassInput = glassInput;
+		UI.refs.glassHost = glassHost;
+		viewSec.append(viewGrid, glassRow, glassHost);
 
 		const keySec = UI.makeSection('Keys');
 		const dl = UI.el('dl', 'keys-list');
@@ -549,6 +561,10 @@ const UI = {
 		UI.setSegValue(UI.segs.primary, primary);
 		UI.toggles.dots.set(dots);
 		UI.toggles.fill.set(fill);
+	},
+
+	syncGlass(on) {
+		if (UI.refs.glassInput) UI.refs.glassInput.checked = !!on;
 	},
 
 	setCopied(kind) {

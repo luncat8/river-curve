@@ -43,12 +43,15 @@ const APP = {
 	fastFor: 0,
 	drops: 0,
 	alive: false,
+	glassWant: false,
+	glassOn: false,
 
 	view: { scale: 1, ox: 0, oy: 0, dpr: 1, w: 1, h: 1 },
 	cursor: { x: 0, y: 0, inside: false },
 	probe: { height: 0, ground: 0, delta: 0, gx: 0, gy: 0, mag: 0 },
 	viewOpts: { dots: true, fill: true, mapView: 'height' },
 	frameOpts: { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false },
+	glassFrameOpts: { mapView: 'height' },
 	hud: {
 		cells: 0, points: 0, junctions: 0, particles: 0, fps: 60,
 		paused: false, hover: false, p: 1, gas: 0,
@@ -175,6 +178,36 @@ const APP = {
 		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
 	},
 
+	onGlass(on) {
+		APP.glassWant = !!on;
+		if (!APP.glassWant) {
+			if (APP.glassOn && typeof GLASS !== 'undefined') GLASS.unmount();
+			APP.glassOn = false;
+			UI.syncGlass(false);
+			APP.drawFrame();
+			return;
+		}
+		APP.syncGlassMount();
+	},
+
+	syncGlassMount() {
+		if (!APP.glassWant || APP.glassOn || typeof GLASS === 'undefined') return;
+		if (!APP.gpu || APP.gpu.state !== 'ready') return;
+		APP.leave();
+		if (APP.sim) APP.sim.gasMode = 0;
+		APP.glassOn = GLASS.mount({
+			device: APP.gpu.device,
+			ctx: APP.gpu.ctx,
+			format: APP.gpu.format,
+			canvas: APP.canvas,
+			sim: APP.sim,
+			panelHost: UI.refs.glassHost || null,
+		});
+		if (!APP.glassOn) APP.glassWant = false;
+		UI.syncGlass(APP.glassOn);
+		if (APP.glassOn) APP.drawFrame();
+	},
+
 	flashCopy(kind, text) {
 		SNAPSHOT.copyText(text);
 		UI.setCopied(kind);
@@ -201,6 +234,11 @@ const APP = {
 	drawFrame() {
 		const sim = APP.sim;
 		if (!sim) return;
+		if (APP.glassOn && typeof GLASS !== 'undefined') {
+			APP.glassFrameOpts.mapView = APP.viewOpts.mapView;
+			GLASS.frame(sim, APP.glassFrameOpts);
+			return;
+		}
 		const c = APP.cursor;
 		const vo = APP.viewOpts;
 		const fo = APP.frameOpts;
@@ -318,17 +356,22 @@ const APP = {
 	wireInput() {
 		const canvas = APP.canvas;
 		canvas.addEventListener('wheel', e => {
+			if (APP.glassOn) return;
 			e.preventDefault();
 			APP.bumpBrush(e.deltaY > 0 ? -3 : 3);
 		}, { passive: false });
 		canvas.addEventListener('pointerenter', APP.releaseFocus);
-		canvas.addEventListener('pointermove', e => { APP.place(e); });
+		canvas.addEventListener('pointermove', e => {
+			if (APP.glassOn) return;
+			APP.place(e);
+		});
 		canvas.addEventListener('pointerdown', e => {
 			APP.releaseFocus();
+			APP.markTouched();
+			if (APP.glassOn) return;
 			const sim = APP.place(e);
 			if (!sim) return;
 			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(e.pointerId);
-			APP.markTouched();
 			if (SIM.isRiverScene(sim.scene) && sim.scene !== 'lab') return;
 			const c = APP.cursor;
 			if (e.button === 2 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
@@ -343,14 +386,19 @@ const APP = {
 			}
 		});
 		canvas.addEventListener('pointerup', e => {
+			if (APP.glassOn) return;
 			if (APP.sim && e.buttons === 0) APP.sim.gasMode = 0;
 			if (e.pointerType !== 'mouse') APP.leave();
 		});
 		canvas.addEventListener('pointercancel', () => {
+			if (APP.glassOn) return;
 			if (APP.sim) APP.sim.gasMode = 0;
 			APP.leave();
 		});
-		canvas.addEventListener('pointerleave', APP.leave);
+		canvas.addEventListener('pointerleave', () => {
+			if (APP.glassOn) return;
+			APP.leave();
+		});
 		canvas.addEventListener('contextmenu', e => e.preventDefault());
 		canvas.addEventListener('auxclick', e => e.preventDefault());
 
@@ -411,6 +459,7 @@ const APP = {
 			onMapView: APP.onMapView,
 			onDots: APP.onDots,
 			onFill: APP.onFill,
+			onGlass: APP.onGlass,
 			onCopyParams: APP.onCopyParams,
 			onCopyTopology: APP.onCopyTopology,
 		});
@@ -418,15 +467,22 @@ const APP = {
 		UI.syncParams(APP.params);
 		UI.syncScene(APP.scene, APP.viewOpts.mapView, APP.coarse);
 		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+		APP.glassWant = typeof GLASS !== 'undefined' && GLASS.wantFromLocation();
+		UI.syncGlass(false);
 		APP.refreshHud();
 
 		APP.alive = true;
 		APP.gpu = WEBGPU.create(APP.canvas);
 		APP.gpu.ready.then(ok => {
-			if (APP.alive && !ok) {
-				APP.ctx2d = APP.canvas.getContext('2d');
-				APP.drawFrame();
+			if (!APP.alive) return;
+			if (ok) {
+				if (APP.glassWant) APP.syncGlassMount();
+				return;
 			}
+			APP.glassWant = false;
+			UI.syncGlass(false);
+			APP.ctx2d = APP.canvas.getContext('2d');
+			APP.drawFrame();
 		});
 
 		if (typeof ResizeObserver === 'function') {
@@ -443,6 +499,9 @@ const APP = {
 
 	destroy() {
 		APP.alive = false;
+		if (APP.glassOn && typeof GLASS !== 'undefined') GLASS.unmount();
+		APP.glassOn = false;
+		APP.glassWant = false;
 		if (APP.gpu) APP.gpu.destroy();
 		if (APP.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(APP.raf);
 		if (APP.ro) APP.ro.disconnect();

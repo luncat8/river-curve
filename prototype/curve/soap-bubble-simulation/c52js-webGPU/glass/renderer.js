@@ -1,0 +1,601 @@
+// owns: WebGPU pipelines, glass-owned MSAA/scene/depth24plus targets, uniform packing and single-encoder multi-pass dispatch
+// edit for: render pass sequence, vertex buffer layouts, target resizing, timestamp hook, resource teardown
+
+const GLASS_RENDERER = {
+	SAMPLE_COUNT: 4,
+
+	create(opts) {
+		const device = opts.device;
+		const format = opts.format;
+		const r = {
+			device,
+			format,
+			ctx: opts.ctx || null,
+			getResolveView: opts.getResolveView || null,
+			cw: 0,
+			ch: 0,
+			destroyed: false,
+			u: new Float32Array(GLASS_SHADERS.UNIFORM_FLOATS),
+			uBuf: null,
+			terrainVBuf: null,
+			terrainIBuf: null,
+			terrainHBuf: null,
+			terrainH0Buf: null,
+			solidVBuf: null,
+			waterVBuf: null,
+			glassVBuf: null,
+			galleryBuf: null,
+			galleryDirty: true,
+			sampler: null,
+			msaaTex: null,
+			msaaView: null,
+			sceneTex: null,
+			sceneView: null,
+			depthTex: null,
+			depthView: null,
+			bglU: null,
+			bglTerrain: null,
+			bglScene: null,
+			bglGallery: null,
+			bgU: null,
+			bgTerrain: null,
+			bgScene: null,
+			bgGallery: null,
+			pipeSky: null,
+			pipeTerrain: null,
+			pipeSolid: null,
+			pipeWater: null,
+			pipeGlassOuterBack: null,
+			pipeGlassOuterFront: null,
+			pipeGallery: null,
+			opaqueColor: {
+				view: null,
+				resolveTarget: null,
+				clearValue: { r: 0.03, g: 0.04, b: 0.07, a: 1 },
+				loadOp: 'clear',
+				storeOp: 'store',
+			},
+			opaqueDepth: {
+				view: null,
+				depthClearValue: 1,
+				depthLoadOp: 'clear',
+				depthStoreOp: 'store',
+			},
+			opaquePass: null,
+			glassColor: {
+				view: null,
+				resolveTarget: null,
+				loadOp: 'load',
+				storeOp: 'store',
+			},
+			// depthReadOnly omits depthLoadOp/depthStoreOp per WebGPU spec so depthTex can also be read in WGSL
+			glassDepth: {
+				view: null,
+				depthReadOnly: true,
+			},
+			glassPass: null,
+			galleryColor: {
+				view: null,
+				clearValue: { r: 0.03, g: 0.04, b: 0.07, a: 1 },
+				loadOp: 'clear',
+				storeOp: 'store',
+			},
+			galleryPass: null,
+			lastPasses: 0,
+			lastDraws: 0,
+			lastSubmitMs: 0,
+		};
+		r.opaquePass = { colorAttachments: [r.opaqueColor], depthStencilAttachment: r.opaqueDepth };
+		r.glassPass = { colorAttachments: [r.glassColor], depthStencilAttachment: r.glassDepth };
+		r.galleryPass = { colorAttachments: [r.galleryColor] };
+		GLASS_RENDERER.init(r);
+		return r;
+	},
+
+	init(r) {
+		const device = r.device;
+		const format = r.format;
+		const VF = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT;
+		const F = GPUShaderStage.FRAGMENT;
+
+		r.bglU = device.createBindGroupLayout({
+			entries: [{ binding: 0, visibility: VF, buffer: { type: 'uniform' } }],
+		});
+		r.bglTerrain = device.createBindGroupLayout({
+			entries: [
+				{ binding: 0, visibility: VF, buffer: { type: 'uniform' } },
+				{ binding: 1, visibility: F, buffer: { type: 'read-only-storage' } },
+				{ binding: 2, visibility: F, buffer: { type: 'read-only-storage' } },
+			],
+		});
+		r.bglScene = device.createBindGroupLayout({
+			entries: [
+				{ binding: 0, visibility: F, texture: { sampleType: 'float', viewDimension: '2d', multisampled: false } },
+				{ binding: 1, visibility: F, sampler: { type: 'filtering' } },
+				{ binding: 2, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d', multisampled: true } },
+			],
+		});
+		r.bglGallery = device.createBindGroupLayout({
+			entries: [
+				{ binding: 0, visibility: VF, buffer: { type: 'uniform' } },
+				{ binding: 1, visibility: F, buffer: { type: 'read-only-storage' } },
+			],
+		});
+
+		const layU = device.createPipelineLayout({ bindGroupLayouts: [r.bglU] });
+		const layTerrain = device.createPipelineLayout({ bindGroupLayouts: [r.bglTerrain] });
+		const layGlass = device.createPipelineLayout({ bindGroupLayouts: [r.bglU, r.bglScene] });
+		const layGallery = device.createPipelineLayout({ bindGroupLayouts: [r.bglGallery] });
+
+		const modSky = device.createShaderModule({ label: 'glass-sky', code: GLASS_SHADERS.sky() });
+		const modTerrain = device.createShaderModule({ label: 'glass-terrain', code: GLASS_SHADERS.terrain() });
+		const modSolid = device.createShaderModule({ label: 'glass-solid', code: GLASS_SHADERS.solid() });
+		const modWater = device.createShaderModule({ label: 'glass-water', code: GLASS_SHADERS.water() });
+		const modGlass = device.createShaderModule({ label: 'glass-live', code: GLASS_SHADERS.liveGlass() });
+		const modGallery = device.createShaderModule({ label: 'glass-gallery', code: GLASS_SHADERS.gallery() });
+
+		const target = [{ format, writeMask: GPUColorWrite.ALL }];
+		const msaa = { count: GLASS_RENDERER.SAMPLE_COUNT };
+
+		const layout32 = [{
+			arrayStride: 32,
+			attributes: [
+				{ shaderLocation: 0, offset: 0, format: 'float32x3' },
+				{ shaderLocation: 1, offset: 12, format: 'float32x3' },
+				{ shaderLocation: 2, offset: 24, format: 'float32x2' },
+			],
+		}];
+		const layout40 = [{
+			arrayStride: 40,
+			attributes: [
+				{ shaderLocation: 0, offset: 0, format: 'float32x3' },
+				{ shaderLocation: 1, offset: 12, format: 'float32x3' },
+				{ shaderLocation: 2, offset: 24, format: 'float32x4' },
+			],
+		}];
+
+		r.pipeSky = device.createRenderPipeline({
+			label: 'glass-sky',
+			layout: layU,
+			vertex: { module: modSky, entryPoint: 'vs_sky' },
+			fragment: { module: modSky, entryPoint: 'fs_sky', targets: target },
+			primitive: { topology: 'triangle-list', cullMode: 'none' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
+			multisample: msaa,
+		});
+		r.pipeTerrain = device.createRenderPipeline({
+			label: 'glass-terrain',
+			layout: layTerrain,
+			vertex: { module: modTerrain, entryPoint: 'vs_terrain', buffers: layout32 },
+			fragment: { module: modTerrain, entryPoint: 'fs_terrain', targets: target },
+			primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+			multisample: msaa,
+		});
+		r.pipeSolid = device.createRenderPipeline({
+			label: 'glass-solid',
+			layout: layU,
+			vertex: { module: modSolid, entryPoint: 'vs_solid', buffers: layout32 },
+			fragment: { module: modSolid, entryPoint: 'fs_solid', targets: target },
+			primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+			multisample: msaa,
+		});
+		r.pipeWater = device.createRenderPipeline({
+			label: 'glass-water',
+			layout: layU,
+			vertex: { module: modWater, entryPoint: 'vs_water', buffers: layout40 },
+			fragment: { module: modWater, entryPoint: 'fs_water', targets: target },
+			primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+			multisample: msaa,
+		});
+		r.pipeGlassOuterBack = device.createRenderPipeline({
+			label: 'glass-live-far-inner',
+			layout: layGlass,
+			vertex: { module: modGlass, entryPoint: 'vs_glass_inner', buffers: layout40 },
+			fragment: { module: modGlass, entryPoint: 'fs_glass_inner', targets: target },
+			primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'front' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+			multisample: msaa,
+		});
+		r.pipeGlassOuterFront = device.createRenderPipeline({
+			label: 'glass-live-outer-front',
+			layout: layGlass,
+			vertex: { module: modGlass, entryPoint: 'vs_glass_outer', buffers: layout40 },
+			fragment: { module: modGlass, entryPoint: 'fs_glass_outer', targets: target },
+			primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
+			depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+			multisample: msaa,
+		});
+		r.pipeGallery = device.createRenderPipeline({
+			label: 'glass-gallery',
+			layout: layGallery,
+			vertex: { module: modGallery, entryPoint: 'vs_gallery' },
+			fragment: { module: modGallery, entryPoint: 'fs_gallery', targets: target },
+			primitive: { topology: 'triangle-list', cullMode: 'none' },
+			multisample: { count: 1 },
+		});
+
+		r.uBuf = device.createBuffer({
+			label: 'glass-uniforms',
+			size: GLASS_SHADERS.UNIFORM_BYTES,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+		});
+		r.galleryBuf = device.createBuffer({
+			label: 'glass-gallery-shells',
+			size: GLASS_GEOM.MAX_GALLERY * GLASS_GEOM.GALLERY_STRIDE * 4,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+		});
+		r.terrainHBuf = device.createBuffer({
+			label: 'glass-terrain-h',
+			size: 16,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+		});
+		r.terrainH0Buf = device.createBuffer({
+			label: 'glass-terrain-h0',
+			size: 16,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+		});
+		r.sampler = device.createSampler({
+			magFilter: 'linear',
+			minFilter: 'linear',
+			addressModeU: 'clamp-to-edge',
+			addressModeV: 'clamp-to-edge',
+		});
+
+		r.bgU = device.createBindGroup({
+			layout: r.bglU,
+			entries: [{ binding: 0, resource: { buffer: r.uBuf } }],
+		});
+		r.bgGallery = device.createBindGroup({
+			layout: r.bglGallery,
+			entries: [
+				{ binding: 0, resource: { buffer: r.uBuf } },
+				{ binding: 1, resource: { buffer: r.galleryBuf } },
+			],
+		});
+		GLASS_RENDERER.rebuildTerrainBindGroup(r);
+	},
+
+	rebuildTerrainBindGroup(r) {
+		r.bgTerrain = r.device.createBindGroup({
+			layout: r.bglTerrain,
+			entries: [
+				{ binding: 0, resource: { buffer: r.uBuf } },
+				{ binding: 1, resource: { buffer: r.terrainHBuf } },
+				{ binding: 2, resource: { buffer: r.terrainH0Buf } },
+			],
+		});
+	},
+
+	ensureTargets(r, cw, ch) {
+		if (r.cw === cw && r.ch === ch && r.msaaTex) return;
+		r.cw = cw;
+		r.ch = ch;
+		if (r.msaaTex) r.msaaTex.destroy();
+		if (r.sceneTex) r.sceneTex.destroy();
+		if (r.depthTex) r.depthTex.destroy();
+		const d = r.device;
+		const sc = GLASS_RENDERER.SAMPLE_COUNT;
+		r.msaaTex = d.createTexture({
+			label: 'glass-msaa',
+			size: [cw, ch],
+			sampleCount: sc,
+			format: r.format,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT,
+		});
+		r.sceneTex = d.createTexture({
+			label: 'glass-scene-resolve',
+			size: [cw, ch],
+			sampleCount: 1,
+			format: r.format,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+		});
+		r.depthTex = d.createTexture({
+			label: 'glass-depth',
+			size: [cw, ch],
+			sampleCount: sc,
+			format: 'depth24plus',
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+		});
+		r.msaaView = r.msaaTex.createView();
+		r.sceneView = r.sceneTex.createView();
+		r.depthView = r.depthTex.createView();
+		r.bgScene = d.createBindGroup({
+			layout: r.bglScene,
+			entries: [
+				{ binding: 0, resource: r.sceneView },
+				{ binding: 1, resource: r.sampler },
+				{ binding: 2, resource: r.depthView },
+			],
+		});
+	},
+
+	ensureBuffer(r, key, minBytes, usage, label) {
+		let buf = r[key];
+		if (!buf || buf.size < minBytes) {
+			if (buf) buf.destroy();
+			const size = Math.max(256, Math.ceil(minBytes / 4096) * 4096);
+			buf = r.device.createBuffer({ label, size, usage });
+			r[key] = buf;
+			return true;
+		}
+		return false;
+	},
+
+	uploadLive(r, geom) {
+		const q = r.device.queue;
+		if (geom.terrainDirty) {
+			if (geom.terrainV.n > 0) {
+				const bytes = geom.terrainV.n * 4;
+				GLASS_RENDERER.ensureBuffer(r, 'terrainVBuf', bytes, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-terrain-v');
+				q.writeBuffer(r.terrainVBuf, 0, geom.terrainV.data, 0, geom.terrainV.n);
+			}
+			if (geom.terrainI.n > 0) {
+				const bytes = geom.terrainI.n * 4;
+				GLASS_RENDERER.ensureBuffer(r, 'terrainIBuf', bytes, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST, 'glass-terrain-i');
+				q.writeBuffer(r.terrainIBuf, 0, geom.terrainI.data, 0, geom.terrainI.n);
+			}
+			geom.terrainDirty = false;
+		}
+		if (geom.terrainHeightDirty && geom.terrainH.length > 0) {
+			const bytes = geom.terrainH.length * 4;
+			const a = GLASS_RENDERER.ensureBuffer(r, 'terrainHBuf', bytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'glass-terrain-h');
+			const b = GLASS_RENDERER.ensureBuffer(r, 'terrainH0Buf', bytes, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'glass-terrain-h0');
+			if (a || b) GLASS_RENDERER.rebuildTerrainBindGroup(r);
+			q.writeBuffer(r.terrainHBuf, 0, geom.terrainH, 0, geom.terrainH.length);
+			q.writeBuffer(r.terrainH0Buf, 0, geom.terrainH0, 0, geom.terrainH0.length);
+			geom.terrainHeightDirty = false;
+		}
+		if (geom.solidV.n > 0) {
+			GLASS_RENDERER.ensureBuffer(r, 'solidVBuf', geom.solidV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-solid-v');
+			q.writeBuffer(r.solidVBuf, 0, geom.solidV.data, 0, geom.solidV.n);
+		}
+		if (geom.waterV.n > 0) {
+			GLASS_RENDERER.ensureBuffer(r, 'waterVBuf', geom.waterV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-water-v');
+			q.writeBuffer(r.waterVBuf, 0, geom.waterV.data, 0, geom.waterV.n);
+		}
+		if (geom.glassV.n > 0) {
+			GLASS_RENDERER.ensureBuffer(r, 'glassVBuf', geom.glassV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-live-v');
+			q.writeBuffer(r.glassVBuf, 0, geom.glassV.data, 0, geom.glassV.n);
+		}
+	},
+
+	packUniforms(r, cam, sim, geom, params, cw, ch, mapView) {
+		const u = r.u;
+		u.set(cam.viewProj, 0);
+		u.set(cam.invViewProj, 16);
+		u[32] = cam.eye[0];
+		u[33] = cam.eye[1];
+		u[34] = cam.eye[2];
+		u[35] = sim ? sim.time : 0;
+		u[36] = cw;
+		u[37] = ch;
+		u[38] = 1 / cw;
+		u[39] = 1 / ch;
+
+		const az = params.sunAzimuth;
+		const el = params.sunElevation;
+		const ce = Math.cos(el);
+		u[40] = Math.cos(az) * ce;
+		u[41] = Math.sin(el);
+		u[42] = Math.sin(az) * ce;
+		u[43] = params.sunIntensity;
+
+		u[44] = params.ior;
+		u[45] = params.wall;
+		u[46] = params.density;
+		u[47] = params.iridescence;
+
+		u[48] = params.dispersion;
+		u[49] = params.layers;
+		u[50] = geom.galleryCount;
+		u[51] = params.neutralTint ? 1 : 0;
+
+		u[52] = params.waterIor;
+		u[53] = params.mercuryF0;
+		u[54] = params.waterAbsorption;
+		u[55] = params.meniscusWidth;
+
+		const isRiver = !!sim && SIM.isRiverScene(sim.scene) && !!sim.map;
+		const isEro = isRiver && SIM.isErosionScene(sim.scene) && !!sim.erosion;
+		const mv = mapView || (isEro ? 'height' : 'total');
+		const modeId = mv === 'total' ? 1 : mv === 'delta' && isEro ? 2 : mv === 'gradient' ? 3 : 0;
+		u[56] = modeId;
+		u[57] = isRiver ? sim.map.nx : 2;
+		u[58] = isRiver ? sim.map.ny : 2;
+		u[59] = isRiver && sim.map.tilt > 0 ? sim.map.tilt : 0;
+
+		u[60] = isEro ? 1 : 0;
+		u[61] = geom.terrainIsDish ? 1 : 0;
+		u[62] = params.hScale;
+		u[63] = sim ? Math.hypot(sim.hx, sim.hy) : 1;
+
+		u[64] = sim ? sim.cx : 0;
+		u[65] = sim ? sim.cy : 0;
+		u[66] = sim ? sim.hx : 1;
+		u[67] = sim ? sim.hy : 1;
+
+		u[68] = params.backdropMode || 0;
+		u[69] = params.backdropParam !== undefined ? params.backdropParam : 0.5;
+		u[70] = params.floorY !== undefined ? params.floorY : -1.9;
+		u[71] = 0;
+
+		u[72] = 1;
+		u[73] = 0;
+		u[74] = 0;
+		u[75] = 0;
+		u[76] = 0;
+		u[77] = 0;
+		u[78] = 0;
+		u[79] = 0;
+	},
+
+	drawBucketRange(pass, geom, start, end) {
+		const order = geom.faceOrder;
+		const first = geom.faceFirst;
+		const count = geom.faceCount;
+		let draws = 0;
+		for (let i = start; i < end; i++) {
+			const slot = order[i];
+			const vc = count[slot];
+			if (vc > 0) {
+				pass.draw(vc, 1, first[slot], 0);
+				draws++;
+			}
+		}
+		return draws;
+	},
+
+	render(r, cam, sim, geom, params, cw, ch, mapView, timestampWrites) {
+		if (r.destroyed || !(cw > 0 && ch > 0)) return;
+		const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+		const finalView = r.getResolveView ? r.getResolveView() : r.ctx.getCurrentTexture().createView();
+		GLASS_CAMERA.update(cam, cw / ch);
+		GLASS_RENDERER.packUniforms(r, cam, sim, geom, params, cw, ch, mapView);
+		const device = r.device;
+		device.queue.writeBuffer(r.uBuf, 0, r.u);
+
+		const isGallery = params.mode !== 'live';
+		const tw = timestampWrites || null;
+		let passes = 0;
+		let draws = 0;
+
+		if (isGallery) {
+			if (r.galleryDirty) {
+				device.queue.writeBuffer(r.galleryBuf, 0, geom.gallery);
+				r.galleryDirty = false;
+			}
+			const encoder = device.createCommandEncoder({ label: 'glass-gallery-encoder' });
+			r.galleryColor.view = finalView;
+			r.galleryPass.timestampWrites = tw ? (tw.gallery || tw.glass || undefined) : undefined;
+			const pass = encoder.beginRenderPass(r.galleryPass);
+			pass.setPipeline(r.pipeGallery);
+			pass.setBindGroup(0, r.bgGallery);
+			pass.draw(3, 1, 0, 0);
+			pass.end();
+			passes = 1;
+			draws = 1;
+			device.queue.submit([encoder.finish()]);
+			r.lastPasses = passes;
+			r.lastDraws = draws;
+			r.lastSubmitMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
+			return;
+		}
+
+		GLASS_RENDERER.ensureTargets(r, cw, ch);
+		GLASS_RENDERER.uploadLive(r, geom);
+
+		const hasBubbles = geom.shellCount > 0 && params.wall > 1e-5 && params.layers >= 1;
+		const encoder = device.createCommandEncoder({ label: 'glass-live-encoder' });
+
+		r.opaqueColor.view = r.msaaView;
+		r.opaqueColor.resolveTarget = hasBubbles ? r.sceneView : finalView;
+		r.opaqueColor.storeOp = hasBubbles ? 'store' : 'discard';
+		r.opaqueDepth.view = r.depthView;
+		r.opaqueDepth.depthStoreOp = hasBubbles ? 'store' : 'discard';
+		r.opaquePass.timestampWrites = tw ? (tw.opaque || undefined) : undefined;
+
+		const op = encoder.beginRenderPass(r.opaquePass);
+		op.setPipeline(r.pipeSky);
+		op.setBindGroup(0, r.bgU);
+		op.draw(3, 1, 0, 0);
+		draws++;
+
+		if (geom.terrainI.n > 0 && r.terrainVBuf && r.terrainIBuf) {
+			op.setPipeline(r.pipeTerrain);
+			op.setBindGroup(0, r.bgTerrain);
+			op.setVertexBuffer(0, r.terrainVBuf);
+			op.setIndexBuffer(r.terrainIBuf, 'uint32');
+			op.drawIndexed(geom.terrainI.n, 1, 0, 0, 0);
+			draws++;
+		}
+		if (geom.waterV.n > 0 && r.waterVBuf) {
+			op.setPipeline(r.pipeWater);
+			op.setBindGroup(0, r.bgU);
+			op.setVertexBuffer(0, r.waterVBuf);
+			op.draw(geom.waterV.n / GLASS_GEOM.STRIDE_WATER, 1, 0, 0);
+			draws++;
+		}
+		if (geom.solidV.n > 0 && r.solidVBuf) {
+			op.setPipeline(r.pipeSolid);
+			op.setBindGroup(0, r.bgU);
+			op.setVertexBuffer(0, r.solidVBuf);
+			op.draw(geom.solidV.n / GLASS_GEOM.STRIDE_SOLID, 1, 0, 0);
+			draws++;
+		}
+		op.end();
+		passes++;
+
+		if (hasBubbles && r.glassVBuf) {
+			GLASS_GEOM.sortShellsBackToFront(geom, cam.eye);
+			const n = geom.shellCount;
+			const maxBuckets = Math.min(Math.max(Math.ceil(params.layers / 2), 1), 3);
+			const buckets = n < maxBuckets ? n : maxBuckets;
+			const drawInner = params.layers >= 2;
+			r.glassDepth.view = r.depthView;
+			for (let b = 0; b < buckets; b++) {
+				const start = Math.floor((b * n) / buckets);
+				const end = Math.floor(((b + 1) * n) / buckets);
+				if (start >= end) continue;
+				const isLast = b === buckets - 1;
+				if (drawInner) {
+					r.glassColor.view = r.msaaView;
+					r.glassColor.storeOp = 'store';
+					r.glassColor.resolveTarget = r.sceneView;
+					r.glassPass.timestampWrites = undefined;
+					const bp = encoder.beginRenderPass(r.glassPass);
+					bp.setBindGroup(0, r.bgU);
+					bp.setBindGroup(1, r.bgScene);
+					bp.setVertexBuffer(0, r.glassVBuf);
+					bp.setPipeline(r.pipeGlassOuterBack);
+					draws += GLASS_RENDERER.drawBucketRange(bp, geom, start, end);
+					bp.end();
+					passes++;
+				}
+				r.glassColor.view = r.msaaView;
+				r.glassColor.storeOp = isLast ? 'discard' : 'store';
+				r.glassColor.resolveTarget = isLast ? finalView : r.sceneView;
+				r.glassPass.timestampWrites = isLast && tw ? (tw.glass || undefined) : undefined;
+				const fp = encoder.beginRenderPass(r.glassPass);
+				fp.setBindGroup(0, r.bgU);
+				fp.setBindGroup(1, r.bgScene);
+				fp.setVertexBuffer(0, r.glassVBuf);
+				fp.setPipeline(r.pipeGlassOuterFront);
+				draws += GLASS_RENDERER.drawBucketRange(fp, geom, start, end);
+				fp.end();
+				passes++;
+			}
+		}
+
+		device.queue.submit([encoder.finish()]);
+		r.lastPasses = passes;
+		r.lastDraws = draws;
+		r.lastSubmitMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
+	},
+
+	destroy(r) {
+		if (!r || r.destroyed) return;
+		r.destroyed = true;
+		const destroyable = [
+			'uBuf', 'terrainVBuf', 'terrainIBuf', 'terrainHBuf', 'terrainH0Buf',
+			'solidVBuf', 'waterVBuf', 'glassVBuf', 'galleryBuf',
+			'msaaTex', 'sceneTex', 'depthTex',
+		];
+		for (let i = 0; i < destroyable.length; i++) {
+			const k = destroyable[i];
+			if (r[k]) {
+				r[k].destroy();
+				r[k] = null;
+			}
+		}
+		r.msaaView = r.sceneView = r.depthView = null;
+		r.bgU = r.bgTerrain = r.bgScene = r.bgGallery = null;
+		r.device = null;
+		r.ctx = null;
+	},
+};
+
+if (typeof window !== 'undefined') window.GLASS_RENDERER = GLASS_RENDERER;
+if (typeof module !== 'undefined') module.exports = GLASS_RENDERER;
