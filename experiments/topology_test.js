@@ -250,4 +250,92 @@ const assertSettled = (river, label) => {
 		`live shrink reaches absorb size before timeout: length=${finalLength}, samples=${river.remnants[0].samples.length}`);
 }
 
+// 8) stale joint & orphaned bond release, same-cell weld/crossing, and short-span guard
+{
+	// 8a) docked mouth keeps target joint alive; absorbing the ring clears it and folds stubs
+	const main = mkReach([[20, 40], [24, 40], [24.6, 40], [28, 40], [32, 40]]);
+	main.samples[1].joint = true;
+	main.samples[2].joint = true;
+	main.samples[1].load = 1.25;
+	main.samples[2].load = 0.75;
+	const ring = mkReach([[24, 40], [24, 52], [28, 52], [28, 44], [24.6, 40]]);
+	ring.closed = true;
+	ring.discharge = 0;
+	ring.samples[0].joint = true;
+	ring.samples[4].joint = true;
+	ring.dock = { to: 0, first: true, last: true };
+	const river = { reaches: [main, ring] };
+	RIVER.releaseStaleJoints(river);
+	assert.equal(main.samples[1].joint, true, 'docked target joint stays anchored');
+	assert.equal(main.samples[2].joint, true, 'docked target joint 2 stays anchored');
+	const m0 = mass(river.reaches);
+	RIVER.absorbReach(river, 1, 0);
+	RIVER.releaseStaleJoints(river);
+	assert.ok(main.samples.every(s => !s.joint), 'orphaned joints clear after dock target is absorbed');
+	assert.ok(Math.abs(mass(river.reaches) - m0) < 1e-9, 'releasing joints and folding preserves mass');
+	for (let i = 0; i + 1 < main.samples.length; i++) {
+		const ds = Math.hypot(main.samples[i + 1].x - main.samples[i].x, main.samples[i + 1].y - main.samples[i].y);
+		assert.ok(ds >= RIVER.SAMPLE_SPACING * 0.5 - 1e-9, `trapped short span folded after joint release (ds=${ds})`);
+	}
+
+	// 8b) lone and drifted bonds clear; live pair within BOND_R survives
+	const br = mkReach([[10, 10], [14, 10], [18, 10], [22, 10], [26, 10], [30, 10]]);
+	br.samples[1].joint = true; br.samples[1].bond = 701; // lone
+	br.samples[2].joint = true; br.samples[2].bond = 702; // drifted pair (4 > BOND_R)
+	br.samples[3].joint = true; br.samples[3].bond = 702;
+	br.samples[4].joint = true; br.samples[4].bond = 703; // live pair
+	br.samples[5].x = 26.5; br.samples[5].joint = true; br.samples[5].bond = 703;
+	RIVER.releaseStaleJoints({ reaches: [br] });
+	assert.equal(br.samples[1].joint, false); assert.equal(br.samples[1].bond, undefined);
+	assert.equal(br.samples[2].joint, false); assert.equal(br.samples[2].bond, undefined);
+	assert.equal(br.samples[3].joint, false); assert.equal(br.samples[3].bond, undefined);
+	assert.equal(br.samples.some(s => s.bond === 703 && s.joint), true, 'paired bond within BOND_R stays');
+
+	// 8c) stale joint on a crossing hairpin no longer blocks weld/cross resolution (step 23000 shape)
+	const pinch = mkReach([[60, 40], [60, 43], [57, 44.2], [56, 44.7], [58.2, 44.5], [59.95, 42.95], [61, 45]]);
+	pinch.samples[2].joint = true;
+	pinch.samples[3].joint = true;
+	pinch.samples[5].joint = true;
+	pinch.samples.forEach((s, i) => { s.load = i * 0.1; });
+	const rv = { reaches: [pinch] };
+	const pm0 = mass(rv.reaches);
+	RIVER.resolveTopology(map, rv);
+	assert.ok(Math.abs(mass(rv.reaches) - pm0) < 1e-9, 'stale-joint crossing conserves mass');
+	assert.ok(rv.reaches[0].samples.every(s => !s.joint), 'resolved crossing leaves no stale joints when undocked');
+	assertSettled(rv, 'stale-joint crossing');
+
+	// 8d) non-adjacent legs 1.25 cells apart (inside one heightmap-cell diagonal) weld cleanly
+	const diag = [];
+	for (let i = 0; i <= 8; i++) diag.push([50, 40 + i * 3]);
+	for (let i = 7; i >= 0; i--) diag.push([51.25, 40 + i * 3]);
+	const drv = { reaches: [mkReach(diag)] };
+	const w0 = RIVER.topoStats.weld;
+	RIVER.resolveTopology(map, drv);
+	assert.ok(RIVER.topoStats.weld > w0, 'legs within sqrt(2) cell diagonal trigger weld');
+	assertSettled(drv, 'diag-cell weld');
+
+	// 8e) gentle short middle span (iB = iA + 2, dot > 0) is NOT treated as a neck weld
+	const gentle = mkReach([[20, 20], [23, 20], [23.9, 20.1], [26.9, 20.2]]);
+	RIVER.buildTopoGrid(map, { reaches: [gentle] });
+	assert.equal(RIVER.findTopoWeld({ reaches: [gentle] }), null, 'non-reversing short edge skips findTopoWeld');
+
+	// 8f) preserveChannel drops coincident duplicates and sub-cell 2-point stubs
+	const pr = { reaches: [] };
+	RIVER.preserveChannel(pr, [
+		{ x: 10, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 10, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 10.8, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 10.8, y: 10, w: 2, speed: 0, kappa: 0 },
+	], 0, 3);
+	assert.equal((pr.remnants || []).length, 0, 'degenerate sub-cell 2-point duplicate crumb is skipped');
+
+	// 8g) straddling weld reports distinct tB = g1 / (g1 - g2)
+	const asym = mkReach([[20, 20], [30, 20], [28, 30], [28, 18]]);
+	RIVER.buildTopoGrid(map, { reaches: [asym] });
+	const hit = RIVER.findTopoWeld({ reaches: [asym] });
+	assert.ok(hit && hit.straddle, 'asymmetric crossing detected');
+	assert.ok(Math.abs(hit.tA - 0.8) < 1e-6, `tA=${hit.tA}`);
+	assert.ok(Math.abs(hit.tB - (10 / 12)) < 1e-6, `tB=${hit.tB}`);
+}
+
 console.log('topology_fixtures=pass');

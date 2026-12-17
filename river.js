@@ -146,6 +146,9 @@ const RIVER = {
 			fpOutR: null,
 			fpInL: null,
 			fpInR: null,
+			joint: false,
+			bond: undefined,
+			jKeep: 0,
 		};
 		sample.fpOutL = RIVER.footprint();
 		sample.fpOutR = RIVER.footprint();
@@ -224,12 +227,30 @@ const RIVER = {
 		return Math.abs(d);
 	},
 
+	// Remove interior station `drop`, transferring its suspended load to its two survivors in
+	// the arc ratio they keep (the exact overlap of the removed midpoint cell).
+	dropStation(samples, drop) {
+		const prev = samples[drop - 1];
+		const gone = samples[drop];
+		const next = samples[drop + 1];
+		const l1 = Math.hypot(gone.x - prev.x, gone.y - prev.y);
+		const l2 = Math.hypot(next.x - gone.x, next.y - gone.y);
+		const merged = l1 + l2;
+		if (merged > 0) {
+			prev.load += gone.load * (l2 / merged);
+			next.load += gone.load * (l1 / merged);
+		} else {
+			prev.load += gone.load * 0.5;
+			next.load += gone.load * 0.5;
+		}
+		samples.splice(drop, 1);
+		return true;
+	},
+
 	// Fold one station of a short span away: never an endpoint, never an anchored joint, and
 	// never when the merge would leave an over-long span (split and fold would then chase each
 	// other inside one pass). Of the two candidates the gentler merge wins — it keeps a corner
-	// vertex instead of cutting across it — and the folded station's cell passes to its two
-	// survivors in the arc ratio they keep, the exact overlap of the removed midpoint cell, so
-	// suspended concentration stays uniform across the change.
+	// vertex instead of cutting across it.
 	foldSpan(samples, i) {
 		const n = samples.length;
 		if (n < 3 || i + 1 >= n) return false;
@@ -241,7 +262,7 @@ const RIVER = {
 			const turn = RIVER.foldable(samples, k);
 			if (turn < 0) continue;
 			const merged = Math.hypot(samples[k + 1].x - samples[k - 1].x, samples[k + 1].y - samples[k - 1].y);
-			if (!(merged > 0) || merged > hi) continue;
+			if (!(merged >= 0) || merged > hi) continue;
 			if (merged < bestMerged - 1e-9 || (merged <= bestMerged + 1e-9 && turn < bestTurn)) {
 				drop = k;
 				bestMerged = merged;
@@ -249,17 +270,7 @@ const RIVER = {
 			}
 		}
 		if (drop < 0) return false;
-		const prev = samples[drop - 1];
-		const gone = samples[drop];
-		const next = samples[drop + 1];
-		const l1 = Math.hypot(gone.x - prev.x, gone.y - prev.y);
-		const l2 = Math.hypot(next.x - gone.x, next.y - gone.y);
-		const merged = l1 + l2;
-		if (!(merged > 0)) return false;
-		prev.load += gone.load * (l2 / merged);
-		next.load += gone.load * (l1 / merged);
-		samples.splice(drop, 1);
-		return true;
+		return RIVER.dropStation(samples, drop);
 	},
 
 	// A closed circuit that the channel has cut down to under COLLAPSE_LEN is detected by
@@ -302,7 +313,10 @@ const RIVER = {
 				s.y += dy / d * step;
 				moved = true;
 			}
-			if (moved) RIVER.refresh(map, reach);
+			if (moved) {
+				RIVER.remesh(samples);
+				RIVER.refresh(map, reach);
+			}
 		}
 		return river;
 	},
@@ -670,7 +684,7 @@ const RIVER = {
 	// +-WELD along the through line, so no cut ever draws an X.
 	TOPO_CELL: 4,      // pair-query grid cell in cells; segments span <= 1.5 spacing
 	TOPO_EXPAND: 1,    // bucket expansion so pairs within WELD share a bucket
-	WELD: 1,           // neck gap in cells that triggers a cut
+	WELD: Math.SQRT2,  // neck gap in cells (one heightmap-cell diagonal) that triggers a cut
 	TOUCH: 0.75,       // a crossing this close to either endpoint lands on it, not across it
 	TOUCH_SPAN: 6,     // stations either side of a touch looked at when testing the other line
 	JOINT_R: 0.25,     // a cut candidate this close to an existing joint is already cut; also
@@ -908,6 +922,11 @@ const RIVER = {
 						const g3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
 						const g4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
 						const straddle = g1 * g2 < 0 && g3 * g4 < 0;
+						if (iB === iA + 2 && !straddle && near.s >= 1 - 1e-6 && near.t <= 1e-6) {
+							// endpoint-to-endpoint across a single bridging segment is just a short
+							// consecutive edge unless the curve folds back (remesh owns short spans)
+							if ((bx - ax) * (dx - cx) + (by - ay) * (dy - cy) > 0) continue;
+						}
 						hit.kind = 1;
 						hit.straddle = straddle ? 1 : 0;
 						hit.rA = rA;
@@ -916,8 +935,9 @@ const RIVER = {
 						hit.iB = iB;
 						if (straddle) {
 							const tA = g3 / (g3 - g4);
+							const tB = g1 / (g1 - g2);
 							hit.tA = tA;
-							hit.tB = tA;
+							hit.tB = tB;
 							hit.ax = ax + (bx - ax) * tA;
 							hit.ay = ay + (by - ay) * tA;
 							hit.bx = hit.ax;
@@ -1292,12 +1312,20 @@ const RIVER = {
 	// speed and curvature it had, so an old water path never reads as deleted. load stays
 	// 0 so the mass ledger never counts a copy.
 	preserveChannel(river, samples, first, last) {
-		if (!river.remnants) river.remnants = [];
 		const copy = [];
+		let len = 0;
 		for (let i = first; i <= last; i++) {
 			const s = samples[i];
+			if (copy.length) {
+				const prev = copy[copy.length - 1];
+				const d = Math.hypot(s.x - prev.x, s.y - prev.y);
+				if (!(d > 1e-6)) continue;
+				len += d;
+			}
 			copy.push({ x: s.x, y: s.y, w: s.w, speed: s.speed, load: 0, kappa: s.kappa });
 		}
+		if (copy.length < 2 || (copy.length < 3 && len <= RIVER.WELD)) return;
+		if (!river.remnants) river.remnants = [];
 		river.remnants.push({ samples: copy });
 	},
 
@@ -1349,7 +1377,95 @@ const RIVER = {
 	// block every other operation. Fold them into their dock target eagerly. Runs at both
 	// ends of resolveTopology: a fragment born in the pass loop must not survive to be
 	// read as a fresh crossing by the next report.
+	jointStamp: 0,
+
+	// Clear joint flags (and orphaned bonds) no longer referenced by any live bonded pair
+	// or live docked reach mouth. Without this, absorbed loops leave permanent pinned kinks
+	// that disable anti-kink, block remesh folding, and blind findTopoWeld/findTopoCross.
+	releaseStaleJoints(river) {
+		const reaches = river.reaches;
+		const n = reaches.length;
+		let stamp = ++RIVER.jointStamp;
+		if (stamp > 0x7ffffff0) {
+			for (let r = 0; r < n; r++) {
+				const s = reaches[r].samples;
+				for (let i = 0; i < s.length; i++) s[i].jKeep = 0;
+			}
+			stamp = RIVER.jointStamp = 1;
+		}
+		const bondR2 = RIVER.BOND_R * RIVER.BOND_R;
+		const dockR2 = RIVER.DOCK_R * RIVER.DOCK_R;
+		// 1) live bonded pairs within BOND_R (clear orphaned/broken bond ids)
+		for (let r = 0; r < n; r++) {
+			const s = reaches[r].samples;
+			for (let i = 0; i < s.length; i++) {
+				const a = s[i];
+				if (!a.bond || a.jKeep === stamp) continue;
+				let paired = false;
+				for (let j = i + 1; j < s.length; j++) {
+					const b = s[j];
+					if (b.bond !== a.bond) continue;
+					const dx = b.x - a.x;
+					const dy = b.y - a.y;
+					if (dx * dx + dy * dy <= bondR2) {
+						a.jKeep = stamp;
+						b.jKeep = stamp;
+						paired = true;
+					} else {
+						b.bond = undefined;
+					}
+					break;
+				}
+				if (!paired) a.bond = undefined;
+			}
+		}
+		// 2) live docked mouths and their anchored joints on the target reach
+		for (let r = 0; r < n; r++) {
+			const reach = reaches[r];
+			const dock = reach.dock;
+			if (!dock) continue;
+			const ti = dock.to;
+			const target = ti >= 0 && ti < n && ti !== r ? reaches[ti] : null;
+			const list = reach.samples;
+			if (!target || !list.length) {
+				reach.dock = null;
+				continue;
+			}
+			const ts = target.samples;
+			const markMouth = m => {
+				if (m.joint) m.jKeep = stamp;
+				for (let i = 0; i < ts.length; i++) {
+					if (!ts[i].joint) continue;
+					const dx = ts[i].x - m.x;
+					const dy = ts[i].y - m.y;
+					if (dx * dx + dy * dy <= dockR2) ts[i].jKeep = stamp;
+				}
+			};
+			if (dock.first) markMouth(list[0]);
+			if (dock.last) markMouth(list[list.length - 1]);
+		}
+		// 3) release unreferenced joints and fold any trapped short span / hairpin
+		let any = false;
+		for (let r = 0; r < n; r++) {
+			const s = reaches[r].samples;
+			let released = false;
+			for (let i = 0; i < s.length; i++) {
+				if (s[i].joint && s[i].jKeep !== stamp) {
+					s[i].joint = false;
+					s[i].bond = undefined;
+					released = true;
+				}
+			}
+			if (released) {
+				RIVER.remesh(s);
+				any = true;
+			}
+		}
+		return any;
+	},
+
 	absorbDegenerate(river) {
+		let changed = false;
 		for (let r = river.reaches.length - 1; r > 0; r--) {
 			const reach = river.reaches[r];
 			if (!reach.closed) continue;
@@ -1359,8 +1475,9 @@ const RIVER = {
 			for (let i = 0; i < s.length; i++) if (s[i].joint) joints++;
 			if (joints < s.length - 1) continue;
 			const to = reach.dock && reach.dock.to !== r && reach.dock.to >= 0 ? reach.dock.to : 0;
-			RIVER.absorbReach(river, r, to === r ? 0 : to);
+			if (RIVER.absorbReach(river, r, to === r ? 0 : to)) changed = true;
 		}
+		return changed;
 	},
 
 	resolveTopology(map, river) {
@@ -1371,6 +1488,7 @@ const RIVER = {
 		RIVER.absorbDegenerate(river);
 		RIVER.bondSnap(river);
 		RIVER.dockFollow(river);
+		RIVER.releaseStaleJoints(river);
 		const stats = RIVER.topoStats;
 		for (let pass = 0; pass < RIVER.TOPO_PASS_CAP; pass++) {
 			RIVER.buildTopoGrid(map, river);
@@ -1378,21 +1496,27 @@ const RIVER = {
 			if (weld) {
 				stats.weld++;
 				if (!RIVER.applyCut(map, river, weld)) break;
+				RIVER.absorbDegenerate(river);
+				RIVER.releaseStaleJoints(river);
 				continue;
 			}
 			const cross = RIVER.findTopoCross(river, false);
 			if (cross) {
 				stats.cross++;
 				if (!RIVER.applyJunction(map, river, cross)) break;
+				RIVER.absorbDegenerate(river);
+				RIVER.releaseStaleJoints(river);
 				continue;
 			}
 			const bridge = RIVER.findTopoCross(river, true);
 			if (bridge) {
 				stats.crossReach++;
 				if (!RIVER.applyCrossReachCut(map, river, bridge)) break;
+				RIVER.absorbDegenerate(river);
+				RIVER.releaseStaleJoints(river);
 				continue;
 			}
-			RIVER.absorbDegenerate(river);
+			if (RIVER.absorbDegenerate(river) || RIVER.releaseStaleJoints(river)) continue;
 			// the grid is only valid for the reaches it was built from: rebuild it after
 			// the final absorb so an outside findTopoWeld/findTopoCross sees this state
 			RIVER.buildTopoGrid(map, river);
@@ -1401,6 +1525,7 @@ const RIVER = {
 		}
 		stats.cap++;
 		RIVER.absorbDegenerate(river);
+		RIVER.releaseStaleJoints(river);
 		RIVER.buildTopoGrid(map, river);
 		RIVER.finishRouting(map, river);
 		return river;

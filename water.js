@@ -493,6 +493,7 @@ const WATER = {
 			sample.x = RIVER.clamp(sample.x + dx, RIVER.MAP_NX - 1);
 			sample.y = RIVER.clamp(sample.y + dy, RIVER.MAP_NY - 1);
 		}
+		if (typeof RIVER !== 'undefined') RIVER.remesh(samples);
 		return reach;
 	},
 
