@@ -200,3 +200,19 @@ the probed spans showed `dH_span ~ 0.0000` while the loop beside them showed 0.0
 loop's own waterline is not the node head. That cancels out of the share today, but it
 means `dH` cannot yet drive the absolute flow — making `Q = C·√dH` at each node would need
 the mouth waterlines to agree first.
+
+### Design decision (user): the source is a vent, not a budget
+The absolute discharge stays vent-driven — a value on the top river segment that water
+takes down the canal — and the junction only divides what arrives, by conductance. A
+whole-river water amount was explicitly rejected: it would be global bookkeeping with
+unexpected failure modes and no profit. So `Q = C·√dH` as an absolute law is **not**
+wanted; `dH` stays where it is useful, in the resistance the split already uses (and it
+cancels between two branches of one node anyway).
+
+What exists today matches that and is unchanged by this pass:
+- water: `reach.discharge` on the source reach (`feedSources`/`refresh`), propagated
+  downstream, split locally at each node — the dip removes exactly the share the branch
+  took, so no node creates or loses water. That is per-junction bookkeeping, not a
+  global budget.
+- the only ledger is sediment/bed mass (`input/eroded/deposited/exported/recycled`),
+  which is what the bed needs and is not a water amount.
