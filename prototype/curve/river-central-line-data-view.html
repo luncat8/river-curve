@@ -1,192 +1,2407 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>River from simulation</title>
+<title>River data view</title>
 <style>
-  body { font-family: sans-serif; margin: 16px; }
-  textarea { width: 100%; height: 160px; font-family: monospace; font-size: 12px; }
-  label { margin-right: 14px; }
-  canvas { border: 1px solid #ccc; background: #fafafa; display: block; margin-top: 8px; max-width: 100%; }
+	* { box-sizing: border-box; }
+	body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 14px; background: #f5f7fa; color: #222; font-size: 13px; }
+	h1 { font-size: 1.25rem; margin: 0 0 8px; font-weight: 600; }
+	.panel { background: #fff; border: 1px solid #ccd3dc; border-radius: 4px; padding: 10px 12px; margin-bottom: 10px; }
+	textarea { width: 100%; height: 92px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; padding: 6px 8px; border: 1px solid #ccd3dc; border-radius: 3px; resize: vertical; }
+	.row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 7px; }
+	.row:first-child { margin-top: 0; }
+	.sep { width: 1px; height: 20px; background: #d6dce4; }
+	label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+	input[type=number] { width: 66px; padding: 2px 4px; border: 1px solid #c5cdd8; border-radius: 3px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+	select { padding: 3px 5px; border: 1px solid #c5cdd8; border-radius: 3px; font-size: 12.5px; background: #fff; }
+	button { padding: 4px 10px; cursor: pointer; border: 1px solid #c5cdd8; border-radius: 3px; background: #fff; color: #222; font-size: 12.5px; }
+	button:hover { background: #eef2f8; }
+	button.primary, button.active { background: #2f6fc4; color: #fff; border-color: #2f6fc4; }
+	button.primary:hover, button.active:hover { background: #255ba3; }
+	#c { border: 1px solid #c5cdd8; border-radius: 4px; background: #fafafa; display: block; width: 1000px; max-width: 100%; height: auto; touch-action: none; }
+	#legend { font-size: 12px; color: #556; }
+	.info { color: #1f5f8b; margin: 3px 0; font-size: 12.5px; }
+	.warn { color: #a63226; margin: 3px 0; font-size: 12.5px; }
+	.note { color: #586472; margin: 6px 0 0; font-size: 12px; }
+	.summary { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
+	table { border-collapse: collapse; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums; }
+	th, td { border: 1px solid #d5dbe3; padding: 3px 6px; text-align: center; font-size: 12px; }
+	th { background: #eef2f8; font-weight: 600; }
+	.tooltip { position: fixed; display: none; pointer-events: none; z-index: 100; min-width: 190px; max-width: 440px; background: rgba(15, 22, 30, 0.94); color: #e9f0f7; padding: 7px 10px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28); font: 11.5px/1.42 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+	.tip-head { font-weight: 700; color: #fff; margin-bottom: 3px; font-size: 12px; }
+	.tip-sub { color: #9db0c4; font-weight: 400; font-size: 11px; }
+	.tip-sec { margin-top: 5px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.14); }
+	.tip-row { display: flex; justify-content: space-between; gap: 14px; }
+	.tip-row > span:last-child { white-space: nowrap; text-align: right; }
+	.tip-k { color: #a7bacd; }
+	.badge { display: inline-block; padding: 0 4px; border-radius: 2px; font-size: 10px; font-weight: 700; margin-right: 4px; }
+	.b-in { background: #0d5e7a; color: #7ce3ff; }
+	.b-out { background: #7a420d; color: #ffd08a; }
+	.b-zero { background: #3b444f; color: #c4ced8; }
 </style>
 </head>
 <body>
-<h3>River from simulation output</h3>
-<textarea id="input" placeholder="Paste the whole Report: river reaches=..., reach r=0 ..., series x=/y=/w=/v= and every series#N block after it"></textarea>
-<p>
-  <label>Sample spacing ds <input id="ds" type="number" value="1" step="0.1" style="width:70px"></label>
-  <label>Width scale <input id="ws" type="number" value="1" step="0.1" style="width:70px"></label>
-  <button id="go">Build river</button>
-  <span id="legend" style="font-size:12px;color:#555"></span>
-</p>
-<canvas id="c" width="900" height="600"></canvas>
+<h1>River data view</h1>
+
+<div class="panel">
+	<textarea id="input" placeholder="Paste Report output (optional settings lines + river/reach/series blocks), or draw directly on the canvas below."></textarea>
+	<div class="row">
+		<button id="go" class="primary">Build report</button>
+		<span class="sep"></span>
+		<button class="modeBtn active" data-mode="draw">Draw</button>
+		<button class="modeBtn" data-mode="inspect">Inspect</button>
+		<button class="modeBtn" data-mode="inlet">Set inlet</button>
+		<button class="modeBtn" data-mode="outlet">Set outlet</button>
+		<span class="sep"></span>
+		<button id="autoBtn">Auto nodes</button>
+		<button id="fitBtn">Fit view</button>
+		<button id="undoBtn">Undo</button>
+		<button id="clearDrawnBtn">Clear drawn</button>
+		<button id="clearAllBtn">Clear all</button>
+		<button id="exportBtn">Export PNG</button>
+		<span id="legend"></span>
+	</div>
+	<div class="row">
+		<label>Q <input id="Qtot" type="number" value="120" step="any"></label>
+		<label>Brush W <input id="brushW" type="number" value="40" step="any"></label>
+		<label>Depth <input id="depth" type="number" value="2.5" step="any"></label>
+		<label>Manning n <input id="nBase" type="number" value="0.03" step="any"></label>
+		<label>Law
+			<select id="law">
+				<option value="draw">Manning (draw)</option>
+				<option value="repo">Repo (river.js)</option>
+			</select>
+		</label>
+		<label><input type="checkbox" id="compare"> Compare</label>
+		<label>k<sub>c</sub> <input id="kc" type="number" value="2" step="any"></label>
+		<label>Bend loss <input id="bendLoss" type="number" value="0.5" step="any"></label>
+		<label>Scale <input id="scale" type="number" value="2" step="any"></label>
+	</div>
+	<div class="row">
+		<label>Color by
+			<select id="cmode">
+				<option value="q">Q (solved)</option>
+				<option value="v">v (report)</option>
+				<option value="vs">v (solved)</option>
+				<option value="w">Width (w)</option>
+				<option value="k">Curvature (κ)</option>
+				<option value="ka">|Curvature|</option>
+				<option value="load">Sediment load</option>
+				<option value="saturation">Saturation</option>
+				<option value="slope">Slope</option>
+				<option value="dq">ΔQ (repo − draw)</option>
+			</select>
+		</label>
+		<label>ds <input id="ds" type="number" value="1" step="any"></label>
+		<label>Width × <input id="ws" type="number" value="1" step="any"></label>
+		<label>Subdiv <input id="sub" type="number" value="1" min="1" max="12" step="1"></label>
+		<label><input type="checkbox" id="showBanks" checked> Banks</label>
+		<label><input type="checkbox" id="showCenter" checked> Center</label>
+		<label><input type="checkbox" id="showArrows" checked> Arrows</label>
+		<label><input type="checkbox" id="showLabels" checked> Labels</label>
+		<label><input type="checkbox" id="showFlowWidth"> Flow width</label>
+		<label><input type="checkbox" id="showNodes" checked> Nodes</label>
+	</div>
+</div>
+
+<canvas id="c" width="1000" height="620"></canvas>
+<div id="res" class="panel"></div>
+<div id="tooltip" class="tooltip"></div>
 
 <script>
-// owns: offline centreline/bank reconstruction pasted from the app's Report button
-// edit for: report parsing and how each reach is drawn
+// owns: offline river report viewer, overlay channel sketcher, flow solver and hover tooltips
+// edit for: report parsing, graph splitting, conductance laws, rendering and inspection
+
+'use strict';
+
+const $ = id => document.getElementById(id);
+
+const CW = 1000;
+const CH = 620;
+const SNAP_PX = 48;
+const MERGE_DRAW_PX = 10;
+const MERGE_REPORT_PX = 4;
+const MERGE_REPORT_MIN = 0.6;
+const NODE_GRAB_PX = 20;
+const NODE_HIT_PX = 14;
+const TERMINAL_HIT_PX = 16;
+const SEG_HIT_MIN_PX = 22;
+const RESAMPLE_PX = 12;
+const MAX_SMOOTH_VERTS = 16000;
+const REPORT_ONLY_MODES = new Set(['v', 'k', 'ka', 'load', 'saturation', 'slope']);
+
+const TURBO = [
+	[0.00, [48, 18, 59]],
+	[0.13, [70, 107, 227]],
+	[0.25, [36, 172, 220]],
+	[0.38, [32, 208, 141]],
+	[0.50, [122, 234, 75]],
+	[0.63, [214, 197, 47]],
+	[0.75, [251, 145, 27]],
+	[0.88, [231, 69, 9]],
+	[1.00, [122, 4, 3]],
+];
+const BLUERED = [
+	[0.00, [34, 78, 140]],
+	[0.50, [235, 235, 235]],
+	[1.00, [170, 30, 30]],
+];
+const BLANK_DEFAULTS = { Qtot: 120, brushW: 40, depth: 2.5, nBase: 0.03, scale: 2 };
+
+const el = {};
+let viewCtx = null;
+let bufCanvas = null;
+let bufCtx = null;
+let dpr = 1;
+
+const app = {
+	mode: 'draw',
+	view: { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH },
+	reportPaths: [],
+	header: null,
+	depthFromReport: false,
+	lastText: '',
+	strokes: [],
+	current: null,
+	drawing: false,
+	dragNode: null,
+	inlet: null,
+	outlet: null,
+	graph: emptyGraph(),
+	solPrimary: null,
+	solAlt: null,
+	solDraw: null,
+	solRepo: null,
+	hover: null,
+	pointer: { active: false, sx: 0, sy: 0 },
+	messages: [],
+	pasteTimer: null,
+	switchedToFlowOnce: false,
+};
+
+function emptyGraph() {
+	return { ok: false, nodes: [], edges: [], adj: [], nIn: -1, nOut: -1, interCount: 0, junctionNames: new Map() };
+}
 
 function parseNums(str) {
-  return str.trim().split(/\s+/).map(Number);
+	const clean = str.replace(/[\[\]]/g, '').trim();
+	if (!clean) return [];
+	const parts = clean.split(/[\s,]+/);
+	const out = [];
+	for (let i = 0; i < parts.length; i++) {
+		const v = Number(parts[i]);
+		if (!Number.isFinite(v)) break;
+		out.push(v);
+	}
+	return out;
 }
 
-// One block per `reach r=N` line; unindexed `series name=` lines belong to the reach
-// announced last (reach 0 in every report), so reports saved before per-reach blocks
-// existed still load.
+function parseHeader(text) {
+	const header = { depth: null, q: null, n: null, wMean: null };
+	let q0 = null;
+	for (const raw of text.split('\n')) {
+		const line = raw.trim();
+		if (line.startsWith('world ')) {
+			const m = line.match(/\bdepth=([^\s]+)/);
+			if (m && Number.isFinite(Number(m[1]))) header.depth = Number(m[1]);
+			continue;
+		}
+		if (!line.startsWith('river ')) continue;
+		const mq = line.match(/\bq=([^\s]+)/);
+		if (mq && Number.isFinite(Number(mq[1]))) header.q = Number(mq[1]);
+		const mq0 = line.match(/\bq0=([^\s]+)/);
+		if (mq0 && Number.isFinite(Number(mq0[1]))) q0 = Number(mq0[1]);
+		const mn = line.match(/\bn=([^\s]+)/);
+		if (mn && Number.isFinite(Number(mn[1]))) header.n = Number(mn[1]);
+		const mw = line.match(/\bwMean=([^\s]+)/);
+		if (mw && Number.isFinite(Number(mw[1]))) header.wMean = Number(mw[1]);
+	}
+	if (header.q === null && q0 !== null) header.q = q0;
+	return header;
+}
+
+// One block per `reach r=N`; unindexed `series name=` belongs to the last announced reach.
 function parseReaches(text) {
-  const reaches = new Map();
-  const get = i => {
-    if (!reaches.has(i)) reaches.set(i, { closed: false, remnant: false, series: {} });
-    return reaches.get(i);
-  };
-  let current = null;
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    let m = line.match(/^reach r=(\d+)\s+(\w+)/);
-    if (m) {
-      const reach = get(+m[1]);
-      reach.closed = m[2] === 'closed';
-      reach.remnant = m[2] === 'remnant';
-      current = +m[1];
-      continue;
-    }
-    m = line.match(/^series#(\d+)\s+([A-Za-z]+)=(.*)$/);
-    if (m) { get(+m[1]).series[m[2]] = parseNums(m[3]); continue; }
-    m = line.match(/^series\s+([A-Za-z]+)=(.*)$/);
-    if (m) { get(current === null ? 0 : current).series[m[1]] = parseNums(m[2]); }
-  }
-  return [...reaches.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([index, v]) => ({ index, closed: v.closed, remnant: v.remnant, series: v.series }));
+	const reaches = new Map();
+	const get = i => {
+		if (!reaches.has(i)) reaches.set(i, { closed: false, remnant: false, dock: -1, q0: null, series: {} });
+		return reaches.get(i);
+	};
+	let current = null;
+	for (const raw of text.split('\n')) {
+		const line = raw.trim();
+		let m = line.match(/^reach r=(\d+)\s+(\w+)(.*)$/);
+		if (m) {
+			const reach = get(+m[1]);
+			reach.closed = m[2] === 'closed';
+			reach.remnant = m[2] === 'remnant';
+			const md = m[3].match(/\bdock=(\d+)/);
+			if (md) reach.dock = +md[1];
+			const mq = m[3].match(/\bq0=([^\s]+)/);
+			if (mq && Number.isFinite(Number(mq[1]))) reach.q0 = Number(mq[1]);
+			current = +m[1];
+			continue;
+		}
+		m = line.match(/^series#(\d+)\s+([A-Za-z]+)=(.*)$/);
+		if (m) { get(+m[1]).series[m[2]] = parseNums(m[3]); continue; }
+		m = line.match(/^series\s+([A-Za-z]+)=(.*)$/);
+		if (m) get(current === null ? 0 : current).series[m[1]] = parseNums(m[2]);
+	}
+	return [...reaches.entries()]
+		.sort((a, b) => a[0] - b[0])
+		.map(([index, v]) => ({
+			index,
+			closed: v.closed,
+			remnant: v.remnant,
+			dock: v.dock,
+			q0: v.q0,
+			series: v.series,
+		}));
 }
 
-// Centreline: exact station coordinates when the report carries them (integrated
-// curvature drifts, so x/y is what the copy should contain), otherwise the heading
-// integration the older reports needed.
 function centerline(series, ds) {
-  if (series.x && series.y) {
-    const n = Math.min(series.x.length, series.y.length);
-    if (n > 1) return series.x.slice(0, n).map((x, i) => [x, series.y[i]]);
-  }
-  const k = series.kappa;
-  const w = series.w;
-  if (!k || !w) return null;
-  const n = Math.min(k.length, w.length);
-  const pts = [];
-  let x = 0, y = 0, th = 0;
-  for (let i = 0; i < n; i++) {
-    pts.push([x, y]);
-    th += k[i] * ds;
-    x += Math.cos(th) * ds;
-    y += Math.sin(th) * ds;
-  }
-  return pts;
+	if (series.x && series.y) {
+		const n = Math.min(series.x.length, series.y.length);
+		if (n > 1) {
+			const pts = new Array(n);
+			for (let i = 0; i < n; i++) pts[i] = { x: series.x[i], y: series.y[i] };
+			return pts;
+		}
+	}
+	const k = series.kappa;
+	const w = series.w;
+	if (!k || !w) return null;
+	const n = Math.min(k.length, w.length);
+	if (n < 2) return null;
+	const pts = new Array(n);
+	let x = 0, y = 0, th = 0;
+	for (let i = 0; i < n; i++) {
+		pts[i] = { x, y };
+		th += k[i] * ds;
+		x += Math.cos(th) * ds;
+		y += Math.sin(th) * ds;
+	}
+	return pts;
 }
 
-function build() {
-  const text = document.getElementById('input').value;
-  const ds = parseFloat(document.getElementById('ds').value) || 1;
-  const wsc = parseFloat(document.getElementById('ws').value) || 1;
-  const reaches = parseReaches(text);
-
-  const paths = [];
-  for (const r of reaches) {
-    const center = centerline(r.series, ds);
-    if (!center || center.length < 2) continue;
-    const n = center.length;
-    const w = r.series.w || [];
-    const v = r.series.v || [];
-    const left = [], right = [];
-    for (let i = 0; i < n; i++) {
-      const a = center[Math.max(0, i - 1)];
-      const b = center[Math.min(n - 1, i + 1)];
-      let tx = b[0] - a[0], ty = b[1] - a[1];
-      const len = Math.hypot(tx, ty) || 1;
-      tx /= len; ty /= len;
-      const nx = -ty, ny = tx;
-      const hw = ((w[i] || 0) * wsc) / 2;
-      const [cx, cy] = center[i];
-      left.push([cx + nx * hw, cy + ny * hw]);
-      right.push([cx - nx * hw, cy - ny * hw]);
-    }
-    paths.push({ index: r.index, closed: r.closed, remnant: r.remnant, center, left, right, v });
-  }
-  if (!paths.length) {
-    alert('Paste the report lines: series x= and series y= (or series kappa= with series w=).');
-    return;
-  }
-
-  // Fit every path into the canvas together, so relative size and position stay true.
-  const all = [];
-  for (const p of paths) for (const pt of p.left.concat(p.right)) all.push(pt);
-  const minX = Math.min(...all.map(p => p[0])), maxX = Math.max(...all.map(p => p[0]));
-  const minY = Math.min(...all.map(p => p[1])), maxY = Math.max(...all.map(p => p[1]));
-  const canvas = document.getElementById('c');
-  const ctx = canvas.getContext('2d');
-  const pad = 30;
-  const scale = Math.min((canvas.width - 2 * pad) / (maxX - minX || 1),
-                         (canvas.height - 2 * pad) / (maxY - minY || 1));
-  const toScreen = p => [pad + (p[0] - minX) * scale, canvas.height - (pad + (p[1] - minY) * scale)];
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // One colour scale across every path, so a slow leftover does not read as fast.
-  let vmin = Infinity, vmax = -Infinity;
-  for (const p of paths) for (const s of p.v) {
-    if (Number.isFinite(s)) { if (s < vmin) vmin = s; if (s > vmax) vmax = s; }
-  }
-  if (!Number.isFinite(vmin)) { vmin = 0; vmax = 1; }
-
-  for (const p of paths) {
-    const n = p.center.length;
-    for (let i = 0; i < n - 1; i++) {
-      let fill = '#8ecae6';
-      const s = p.v[i];
-      if (Number.isFinite(s)) {
-        const t = (s - vmin) / ((vmax - vmin) || 1);
-        fill = `hsl(${210 - 150 * t}, 70%, ${70 - 30 * t}%)`;
-      }
-      const q = [p.left[i], p.left[i + 1], p.right[i + 1], p.right[i]].map(toScreen);
-      ctx.beginPath();
-      ctx.moveTo(q[0][0], q[0][1]);
-      for (let j = 1; j < q.length; j++) ctx.lineTo(q[j][0], q[j][1]);
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-    }
-  }
-
-  const drawLine = (pts, color, lw, dash) => {
-    ctx.beginPath();
-    pts.map(toScreen).forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
-    ctx.strokeStyle = color;
-    ctx.lineWidth = lw;
-    ctx.setLineDash(dash || []);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  };
-  for (const p of paths) {
-    drawLine(p.left, '#1d4e6b', 1);
-    drawLine(p.right, '#1d4e6b', 1);
-    // closed circuits are leftovers of a cut: dashed centreline marks them without
-    // hiding the path
-    const lineColor = p.remnant ? 'rgba(153, 103, 53, 0.8)' : 'rgba(0,0,0,0.5)';
-    drawLine(p.center, lineColor, 1, p.closed || p.remnant ? [4, 3] : []);
-    const at = toScreen(p.center[0]);
-    ctx.fillStyle = p.remnant ? '#8a572d' : p.closed ? '#a33' : '#333';
-    ctx.font = '11px sans-serif';
-    const tag = p.remnant ? ' remnant' : p.closed ? ' closed' : '';
-    ctx.fillText(`r${p.index}${tag}`, at[0] + 4, at[1] - 4);
-  }
-
-  ctx.fillStyle = '#333';
-  ctx.font = '12px sans-serif';
-  const remnantCount = paths.filter(p => p.remnant).length;
-  ctx.fillText(`Fill color: flow speed (blue = slow, cyan = fast) — ${paths.length} path(s), ${remnantCount} remnant(s)`, pad, 18);
-  document.getElementById('legend').textContent =
-    paths.some(p => p.closed || p.remnant) ? 'dashed centreline = closed leftover; brown = retired remnant' : '';
+function computeArc(pts) {
+	const arc = new Float64Array(pts.length);
+	for (let i = 1; i < pts.length; i++) {
+		arc[i] = arc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+	}
+	return arc;
 }
 
-document.getElementById('go').addEventListener('click', build);
+function discreteKappa(pts) {
+	const n = pts.length;
+	const out = new Float64Array(n);
+	if (n < 3) return out;
+	for (let i = 1; i < n - 1; i++) {
+		const ax = pts[i].x - pts[i - 1].x;
+		const ay = pts[i].y - pts[i - 1].y;
+		const bx = pts[i + 1].x - pts[i].x;
+		const by = pts[i + 1].y - pts[i].y;
+		const la = Math.hypot(ax, ay);
+		const lb = Math.hypot(bx, by);
+		if (!(la > 1e-12) || !(lb > 1e-12)) continue;
+		const cross = (ax * by - ay * bx) / (la * lb);
+		const dot = (ax * bx + ay * by) / (la * lb);
+		out[i] = Math.atan2(cross, dot) / (0.5 * (la + lb));
+	}
+	out[0] = out[1];
+	out[n - 1] = out[n - 2];
+	return out;
+}
+
+function buildReportPaths(reaches, ds) {
+	const paths = [];
+	for (const r of reaches) {
+		const center = centerline(r.series, ds);
+		if (!center || center.length < 2) continue;
+		const n = center.length;
+		const wRaw = r.series.w || [];
+		const wArr = new Float64Array(n);
+		for (let i = 0; i < n; i++) wArr[i] = Number.isFinite(wRaw[i]) ? wRaw[i] : 0;
+		const kappa = r.series.kappa && r.series.kappa.length >= n
+			? r.series.kappa.slice(0, n)
+			: discreteKappa(center);
+		paths.push({
+			index: r.index,
+			closed: r.closed,
+			remnant: r.remnant,
+			dock: r.dock,
+			q0: r.q0,
+			series: r.series,
+			center,
+			wArr,
+			kappa,
+			arc: computeArc(center),
+		});
+	}
+	return paths;
+}
+
+function dist(a, b) {
+	return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function toScreen(p, view) {
+	return { x: view.ox + p.x * view.pxPerUnit, y: view.oy + p.y * view.pxPerUnit };
+}
+
+function toWorld(sx, sy, view) {
+	return { x: (sx - view.ox) / view.pxPerUnit, y: (sy - view.oy) / view.pxPerUnit };
+}
+
+function fitBounds(paths, strokes, wScale, cw, ch) {
+	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+	const include = (x, y, pad) => {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		if (x - pad < minX) minX = x - pad;
+		if (x + pad > maxX) maxX = x + pad;
+		if (y - pad < minY) minY = y - pad;
+		if (y + pad > maxY) maxY = y + pad;
+	};
+	for (const rp of paths) {
+		for (let i = 0; i < rp.center.length; i++) include(rp.center[i].x, rp.center[i].y, rp.wArr[i] * wScale * 0.5);
+	}
+	for (const s of strokes) {
+		for (let i = 0; i < s.pts.length; i++) include(s.pts[i].x, s.pts[i].y, 0);
+	}
+	if (!Number.isFinite(minX)) return { ox: 0, oy: 0, pxPerUnit: 1, w: cw, h: ch };
+	const padL = 48, padR = 92, padT = 40, padB = 48;
+	const spanX = maxX - minX || 1;
+	const spanY = maxY - minY || 1;
+	const pxPerUnit = Math.min((cw - padL - padR) / spanX, (ch - padT - padB) / spanY);
+	const ox = padL + (cw - padL - padR - spanX * pxPerUnit) * 0.5 - minX * pxPerUnit;
+	const oy = padT + (ch - padT - padB - spanY * pxPerUnit) * 0.5 - minY * pxPerUnit;
+	return { ox, oy, pxPerUnit, w: cw, h: ch };
+}
+
+function resamplePts(pts, step) {
+	if (pts.length < 2) return pts.slice();
+	const out = [{ x: pts[0].x, y: pts[0].y }];
+	for (let i = 1; i < pts.length; i++) {
+		if (dist(pts[i], out[out.length - 1]) >= step) out.push({ x: pts[i].x, y: pts[i].y });
+	}
+	const last = pts[pts.length - 1];
+	if (out.length < 2 || dist(last, out[out.length - 1]) > step * 0.25) out.push({ x: last.x, y: last.y });
+	return out;
+}
+
+function closestOnSeg(p, a, b) {
+	const vx = b.x - a.x;
+	const vy = b.y - a.y;
+	const l2 = vx * vx + vy * vy;
+	if (l2 < 1e-12) return { t: 0, d: dist(p, a), x: a.x, y: a.y };
+	let t = ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2;
+	if (t < 0) t = 0;
+	else if (t > 1) t = 1;
+	const x = a.x + t * vx;
+	const y = a.y + t * vy;
+	return { t, d: Math.hypot(p.x - x, p.y - y), x, y };
+}
+
+function segInt(p1, p2, p3, p4) {
+	const rx = p2.x - p1.x, ry = p2.y - p1.y;
+	const sx = p4.x - p3.x, sy = p4.y - p3.y;
+	const den = rx * sy - ry * sx;
+	if (Math.abs(den) < 1e-12) return null;
+	const qx = p3.x - p1.x, qy = p3.y - p1.y;
+	const t = (qx * sy - qy * sx) / den;
+	const u = (qx * ry - qy * rx) / den;
+	if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+	return { t, u, x: p1.x + t * rx, y: p1.y + t * ry };
+}
+
+function arcAt(arc, k) {
+	const last = arc.length - 1;
+	if (k <= 0) return 0;
+	if (k >= last) return arc[last];
+	const j = Math.floor(k);
+	return arc[j] + (arc[j + 1] - arc[j]) * (k - j);
+}
+
+function sampleLinear(arr, k) {
+	if (!arr || !arr.length) return 0;
+	const last = arr.length - 1;
+	if (k <= 0) return arr[0];
+	if (k >= last) return arr[last];
+	const j = Math.floor(k);
+	return arr[j] + (arr[j + 1] - arr[j]) * (k - j);
+}
+
+function computeConductance(L, W, turn, opts) {
+	const d = opts.depth;
+	const n = opts.nBase;
+	const Rc = turn < 0.15 ? 0 : L / turn;
+	const nEff = n * (Rc > 0 ? 1 + opts.kc * (W / Rc) : 1);
+	if (!(W > 0) || !(d > 0) || !(n > 0) || !(L > 0)) {
+		return { Rc, nEff, K_draw: 0, K_repo: 0 };
+	}
+	const area = W * d;
+	const R = area / (W + 2 * d);
+	const K_draw = nEff > 0 ? area * Math.pow(R, 2 / 3) / (nEff * Math.sqrt(L)) : 0;
+	const lEff = Math.max(L, 1e-6) + opts.bendLoss * turn * W;
+	const K_repo = lEff > 0 ? W * Math.pow(d, 5 / 3) / (n * Math.sqrt(lEff)) : 0;
+	return { Rc, nEff, K_draw, K_repo };
+}
+
+function addNode(nodes, p, radius, pinned) {
+	let best = -1, bestD = radius;
+	for (let i = 0; i < nodes.length; i++) {
+		const d = dist(nodes[i], p);
+		if (d < bestD) { bestD = d; best = i; }
+	}
+	if (best >= 0) {
+		if (pinned) nodes[best].pinned = true;
+		return best;
+	}
+	nodes.push({ x: p.x, y: p.y, pinned: !!pinned });
+	return nodes.length - 1;
+}
+
+function mergeRadiusFor(a, b, opts) {
+	return a.origin === 'report' && b.origin === 'report' ? opts.mergeReport : opts.mergeDraw;
+}
+
+function resolveEndpoint(nodes, p, isReport, nIn, nOut, opts) {
+	const snapR = isReport ? Math.max(opts.mergeReport, opts.mergeDraw) : opts.snap;
+	const dIn = nIn >= 0 ? dist(p, nodes[nIn]) : Infinity;
+	const dOut = nOut >= 0 ? dist(p, nodes[nOut]) : Infinity;
+	if (dIn < snapR || dOut < snapR) return dIn <= dOut ? nIn : nOut;
+	return addNode(nodes, p, isReport ? opts.mergeReport : opts.mergeDraw, isReport);
+}
+
+function pushTJunctionCuts(cutsK, Q, p, id, radius, allowPin, node) {
+	let best = null;
+	const flush = () => {
+		if (!best) return;
+		cutsK.push({ k: best.k, id });
+		if (allowPin && !node.pinned) {
+			node.x = best.x;
+			node.y = best.y;
+			node.pinned = true;
+		}
+		best = null;
+	};
+	for (let j = 0; j < Q.length - 1; j++) {
+		const pr = closestOnSeg(p, Q[j], Q[j + 1]);
+		if (pr.d < radius) {
+			if (!best || pr.d < best.d) best = { k: j + pr.t, d: pr.d, x: pr.x, y: pr.y };
+		} else {
+			flush();
+		}
+	}
+	flush();
+}
+
+function reportEdgeMetrics(path, k0, k1, depth) {
+	const v = path.series.v;
+	if (!v || !v.length) {
+		return { vRep: null, qRep: path.q0, qRepSource: path.q0 !== null ? 'q0' : null };
+	}
+	const lo = Math.max(0, Math.ceil(k0));
+	const hi = Math.min(path.center.length - 1, Math.ceil(k1) - 1);
+	const useLo = lo <= hi ? lo : Math.max(0, Math.floor(0.5 * (k0 + k1)));
+	const useHi = lo <= hi ? hi : useLo;
+	let vSum = 0, qSum = 0, count = 0;
+	for (let j = useLo; j <= useHi; j++) {
+		const vj = v[j];
+		if (!Number.isFinite(vj)) continue;
+		vSum += vj;
+		if (depth > 0) qSum += vj * path.wArr[j] * depth;
+		count++;
+	}
+	if (!count) return { vRep: null, qRep: path.q0, qRepSource: path.q0 !== null ? 'q0' : null };
+	const vRep = vSum / count;
+	if (depth > 0) return { vRep, qRep: qSum / count, qRepSource: 'v·w·d' };
+	return { vRep, qRep: path.q0, qRepSource: path.q0 !== null ? 'q0' : null };
+}
+
+function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
+	const pts = [{ x: nodes[A.id].x, y: nodes[A.id].y }];
+	const wPts = item.origin === 'report' ? [sampleLinear(item.wPts, A.k)] : null;
+	if (A.k > 0 && A.k < P.length - 1 && Math.floor(A.k) !== A.k) {
+		const j = Math.floor(A.k), t = A.k - j;
+		const px = P[j].x + t * (P[j + 1].x - P[j].x);
+		const py = P[j].y + t * (P[j + 1].y - P[j].y);
+		if (Math.hypot(px - pts[0].x, py - pts[0].y) > 1e-4) {
+			pts.push({ x: px, y: py });
+			if (wPts) wPts.push(sampleLinear(item.wPts, A.k));
+		}
+	}
+	for (let j = Math.floor(A.k) + 1; j < B.k; j++) {
+		if (j <= 0 || j >= P.length) continue;
+		pts.push({ x: P[j].x, y: P[j].y });
+		if (wPts) wPts.push(item.wPts[j]);
+	}
+	const endNode = nodes[B.id];
+	if (B.k > 0 && B.k < P.length - 1 && Math.floor(B.k) !== B.k) {
+		const j = Math.floor(B.k), t = B.k - j;
+		const px = P[j].x + t * (P[j + 1].x - P[j].x);
+		const py = P[j].y + t * (P[j + 1].y - P[j].y);
+		if (Math.hypot(px - endNode.x, py - endNode.y) > 1e-4) {
+			pts.push({ x: px, y: py });
+			if (wPts) wPts.push(sampleLinear(item.wPts, B.k));
+		}
+	}
+	pts.push({ x: endNode.x, y: endNode.y });
+	if (wPts) wPts.push(sampleLinear(item.wPts, B.k));
+
+	let lenWorld = 0, turn = 0, prevH = null, wLenSum = 0;
+	for (let q = 1; q < pts.length; q++) {
+		const seg = dist(pts[q], pts[q - 1]);
+		if (seg < 1e-9) continue;
+		lenWorld += seg;
+		if (wPts) wLenSum += 0.5 * (wPts[q - 1] + wPts[q]) * seg;
+		const h = Math.atan2(pts[q].y - pts[q - 1].y, pts[q].x - pts[q - 1].x);
+		if (prevH !== null) {
+			let dh = h - prevH;
+			while (dh > Math.PI) dh -= 2 * Math.PI;
+			while (dh < -Math.PI) dh += 2 * Math.PI;
+			turn += Math.abs(dh);
+		}
+		prevH = h;
+	}
+	if (lenWorld < 1e-4) return null;
+	const L = lenWorld * opts.scale;
+	const W = item.origin === 'report' ? (wLenSum / lenWorld) * opts.scale : item.constW;
+	const cond = computeConductance(L, W, turn, opts);
+	const rep = item.origin === 'report'
+		? reportEdgeMetrics(item.path, A.k, B.k, opts.depth)
+		: { vRep: null, qRep: null, qRepSource: null };
+	return {
+		a: A.id,
+		b: B.id,
+		selfLoop,
+		origin: item.origin,
+		sourceIndex: item.sourceIndex,
+		label: item.label,
+		closed: item.closed,
+		path: item.path || null,
+		k0: A.k,
+		k1: B.k,
+		s0: arcAt(arc, A.k),
+		pts,
+		arc: computeArc(pts),
+		wPts,
+		L,
+		W,
+		turn,
+		Rc: cond.Rc,
+		nEff: cond.nEff,
+		K_draw: cond.K_draw,
+		K_repo: cond.K_repo,
+		vRep: rep.vRep,
+		qRep: rep.qRep,
+		qRepSource: rep.qRepSource,
+		active: false,
+		name: null,
+		cache: null,
+	};
+}
+
+function buildGraph(items, inlet, outlet, opts) {
+	const g = emptyGraph();
+	const nodes = g.nodes;
+	const nIn = inlet ? addNode(nodes, inlet, 1e-6, true) : -1;
+	const nOut = outlet ? addNode(nodes, outlet, 1e-6, true) : -1;
+	g.nIn = nIn;
+	g.nOut = nOut;
+	if (!items.length) return g;
+
+	const ps = items.map(it => it.origin === 'drawn' ? resamplePts(it.pts, opts.resample) : it.pts);
+	const arcs = ps.map(computeArc);
+	const cuts = ps.map(() => []);
+	const endIds = ps.map((P, i) => [
+		resolveEndpoint(nodes, P[0], items[i].origin === 'report', nIn, nOut, opts),
+		resolveEndpoint(nodes, P[P.length - 1], items[i].origin === 'report', nIn, nOut, opts),
+	]);
+	for (let i = 0; i < ps.length; i++) {
+		cuts[i].push({ k: 0, id: endIds[i][0] });
+		cuts[i].push({ k: ps[i].length - 1, id: endIds[i][1] });
+	}
+
+	// Attach a terminal dropped onto a polyline interior without snapping it across a near endpoint.
+	for (const tid of [nIn, nOut]) {
+		if (tid < 0) continue;
+		const tp = nodes[tid];
+		for (let i = 0; i < ps.length; i++) {
+			if (endIds[i][0] === tid || endIds[i][1] === tid) continue;
+			const P = ps[i];
+			const rad = items[i].origin === 'report' ? Math.max(opts.mergeReport, opts.mergeDraw) : opts.mergeDraw;
+			let best = null;
+			for (let j = 0; j < P.length - 1; j++) {
+				const pr = closestOnSeg(tp, P[j], P[j + 1]);
+				if (pr.d < rad && (!best || pr.d < best.d)) best = { k: j + pr.t, d: pr.d };
+			}
+			if (best && best.k > 0 && best.k < P.length - 1) cuts[i].push({ k: best.k, id: tid });
+		}
+	}
+
+	for (let i = 0; i < ps.length; i++) {
+		for (let e = 0; e < 2; e++) {
+			const id = endIds[i][e];
+			if (id === nIn || id === nOut) continue;
+			const p = e === 0 ? ps[i][0] : ps[i][ps[i].length - 1];
+			for (let k = 0; k < ps.length; k++) {
+				if (k === i) continue;
+				const rad = mergeRadiusFor(items[i], items[k], opts);
+				const allowPin = items[i].origin === 'drawn' && items[k].origin === 'report';
+				pushTJunctionCuts(cuts[k], ps[k], p, id, rad, allowPin, nodes[id]);
+			}
+		}
+	}
+
+	const interNodes = new Set();
+	for (let i = 0; i < ps.length; i++) {
+		const A = ps[i];
+		for (let k = i; k < ps.length; k++) {
+			const B = ps[k];
+			const self = i === k;
+			const rad = mergeRadiusFor(items[i], items[k], opts);
+			for (let j = 0; j < A.length - 1; j++) {
+				const a0 = A[j], a1 = A[j + 1];
+				const minAx = a0.x < a1.x ? a0.x : a1.x;
+				const maxAx = a0.x > a1.x ? a0.x : a1.x;
+				const minAy = a0.y < a1.y ? a0.y : a1.y;
+				const maxAy = a0.y > a1.y ? a0.y : a1.y;
+				const lStart = self ? j + 2 : 0;
+				for (let l = lStart; l < B.length - 1; l++) {
+					const b0 = B[l], b1 = B[l + 1];
+					if (maxAx < (b0.x < b1.x ? b0.x : b1.x) || minAx > (b0.x > b1.x ? b0.x : b1.x)) continue;
+					if (maxAy < (b0.y < b1.y ? b0.y : b1.y) || minAy > (b0.y > b1.y ? b0.y : b1.y)) continue;
+					const hit = segInt(a0, a1, b0, b1);
+					if (!hit) continue;
+					if (self && Math.abs(arcAt(arcs[i], l + hit.u) - arcAt(arcs[i], j + hit.t)) < 2 * rad) continue;
+					const id = addNode(nodes, hit, rad, true);
+					cuts[i].push({ k: j + hit.t, id });
+					cuts[k].push({ k: l + hit.u, id });
+					interNodes.add(id);
+				}
+			}
+		}
+	}
+	g.interCount = interNodes.size;
+
+	for (let i = 0; i < ps.length; i++) {
+		const rad = items[i].origin === 'report' ? opts.mergeReport : opts.mergeDraw;
+		const cs = cuts[i].slice().sort((a, b) => a.k - b.k);
+		for (let c = 0; c < cs.length - 1; c++) {
+			const A = cs[c], B = cs[c + 1];
+			const selfLoop = A.id === B.id;
+			if (selfLoop && Math.abs(arcAt(arcs[i], B.k) - arcAt(arcs[i], A.k)) <= 2 * rad) continue;
+			const edge = sliceEdge(items[i], ps[i], arcs[i], nodes, A, B, selfLoop, opts);
+			if (edge) g.edges.push(edge);
+		}
+	}
+
+	g.adj = nodes.map(() => []);
+	for (let ei = 0; ei < g.edges.length; ei++) {
+		const e = g.edges[ei];
+		if (e.selfLoop) continue;
+		g.adj[e.a].push(ei);
+		g.adj[e.b].push(ei);
+	}
+
+	if (nIn < 0 || nOut < 0 || nIn === nOut) return g;
+	const seen = new Uint8Array(nodes.length);
+	const queue = [nIn];
+	seen[nIn] = 1;
+	for (let qi = 0; qi < queue.length; qi++) {
+		const v = queue[qi];
+		for (const ei of g.adj[v]) {
+			const e = g.edges[ei];
+			const w = e.a === v ? e.b : e.a;
+			if (!seen[w]) { seen[w] = 1; queue.push(w); }
+		}
+	}
+	if (!seen[nOut]) return g;
+
+	let cc = 0;
+	for (const e of g.edges) {
+		e.active = !!(seen[e.a] && seen[e.b]);
+		if (e.active) e.name = 'C' + (++cc);
+	}
+	let jc = 0;
+	for (let v = 0; v < nodes.length; v++) {
+		if (v === nIn || v === nOut) continue;
+		if (seen[v] && (g.adj[v].some(ei => g.edges[ei].active) || hasSelfLoopAt(g, v))) {
+			g.junctionNames.set(v, 'J' + (++jc));
+		}
+	}
+	g.ok = true;
+	return g;
+}
+
+function hasSelfLoopAt(g, v) {
+	for (const e of g.edges) {
+		if (e.selfLoop && e.active && e.a === v) return true;
+	}
+	return false;
+}
+
+function nodeName(g, v) {
+	if (v === g.nIn) return 'Inlet';
+	if (v === g.nOut) return 'Outlet';
+	return g.junctionNames.get(v) || ('N' + v);
+}
+
+// Q = sign(dh)*K*sqrt(|dh|) is homogeneous of degree 1/2 in h, so one unit-head solve scales exactly to any Qt.
+function solveNetwork(g, law, Qt, depth) {
+	if (!g.ok) return null;
+	const n = g.nodes.length;
+	const m = g.edges.length;
+	const ks = new Float64Array(m);
+	const removedEdge = new Uint8Array(m);
+	const deg = new Int32Array(n);
+	for (let ei = 0; ei < m; ei++) {
+		const e = g.edges[ei];
+		const k = law === 'repo' ? e.K_repo : e.K_draw;
+		ks[ei] = k;
+		if (!e.active || e.selfLoop || !(k > 0)) {
+			removedEdge[ei] = 1;
+			continue;
+		}
+		deg[e.a]++;
+		deg[e.b]++;
+	}
+
+	// Peel degree-1 dead-end trees so they settle to exact zero flow without dragging Gauss-Seidel sweeps.
+	const removedNode = new Uint8Array(n);
+	const peel = [];
+	const queue = [];
+	for (let v = 0; v < n; v++) {
+		if (v !== g.nIn && v !== g.nOut && deg[v] === 1) queue.push(v);
+	}
+	for (let qi = 0; qi < queue.length; qi++) {
+		const v = queue[qi];
+		if (removedNode[v] || deg[v] !== 1) continue;
+		for (const ei of g.adj[v]) {
+			if (removedEdge[ei]) continue;
+			const e = g.edges[ei];
+			const other = e.a === v ? e.b : e.a;
+			removedEdge[ei] = 1;
+			removedNode[v] = 1;
+			deg[v] = 0;
+			deg[other]--;
+			peel.push({ v, other });
+			if (other !== g.nIn && other !== g.nOut && deg[other] === 1) queue.push(other);
+			break;
+		}
+	}
+
+	const core = [];
+	for (let v = 0; v < n; v++) {
+		if (v !== g.nIn && v !== g.nOut && !removedNode[v] && deg[v] > 0) core.push(v);
+	}
+	const h = new Float64Array(n);
+	h[g.nIn] = 1;
+	h[g.nOut] = 0;
+	for (const v of core) h[v] = 0.5;
+
+	const netIn = v => {
+		let s = 0;
+		for (const ei of g.adj[v]) {
+			if (removedEdge[ei]) continue;
+			const e = g.edges[ei];
+			const dh = h[e.a] - h[e.b];
+			const q = Math.sign(dh) * ks[ei] * Math.sqrt(Math.abs(dh));
+			s += e.b === v ? q : -q;
+		}
+		return s;
+	};
+
+	let maxd = 0;
+	for (let sweep = 0; sweep < 1600; sweep++) {
+		maxd = 0;
+		for (const v of core) {
+			const old = h[v];
+			let lo = 1, hi = 0;
+			let cCount = 0, e0 = -1, e1 = -1;
+			for (const ei of g.adj[v]) {
+				if (removedEdge[ei]) continue;
+				const e = g.edges[ei];
+				const hn = h[e.a === v ? e.b : e.a];
+				if (hn < lo) lo = hn;
+				if (hn > hi) hi = hn;
+				if (cCount === 0) e0 = ei;
+				else if (cCount === 1) e1 = ei;
+				cCount++;
+			}
+			if (hi - lo <= 1e-15) {
+				h[v] = lo;
+			} else if (cCount === 2) {
+				const ea = g.edges[e0], eb = g.edges[e1];
+				const ha = h[ea.a === v ? ea.b : ea.a];
+				const hb = h[eb.a === v ? eb.b : eb.a];
+				const w0 = ks[e0] * ks[e0];
+				const w1 = ks[e1] * ks[e1];
+				h[v] = (w0 * ha + w1 * hb) / (w0 + w1);
+			} else {
+				for (let it = 0; it < 42; it++) {
+					const mid = 0.5 * (lo + hi);
+					h[v] = mid;
+					if (netIn(v) > 0) lo = mid; else hi = mid;
+				}
+				h[v] = 0.5 * (lo + hi);
+			}
+			const diff = Math.abs(h[v] - old);
+			if (diff > maxd) maxd = diff;
+		}
+		if (maxd < 1e-11) break;
+	}
+
+	for (let i = peel.length - 1; i >= 0; i--) h[peel[i].v] = h[peel[i].other];
+
+	let Q1 = 0;
+	for (const ei of g.adj[g.nIn]) {
+		if (removedEdge[ei]) continue;
+		const e = g.edges[ei];
+		const dh = h[e.a] - h[e.b];
+		const q = Math.sign(dh) * ks[ei] * Math.sqrt(Math.abs(dh));
+		Q1 += e.a === g.nIn ? q : -q;
+	}
+	const qScale = Q1 > 0 && Qt > 0 ? Qt / Q1 : 0;
+	const hScale = qScale * qScale;
+	for (let v = 0; v < n; v++) h[v] *= hScale;
+
+	const qSigned = new Float64Array(m);
+	const Q = new Float64Array(m);
+	const share = new Float64Array(m);
+	const vel = new Float64Array(m);
+	const dhArr = new Float64Array(m);
+	const dir = new Array(m).fill(null);
+	let Qmax = 0;
+	for (let ei = 0; ei < m; ei++) {
+		if (removedEdge[ei]) continue;
+		const e = g.edges[ei];
+		const dh = h[e.a] - h[e.b];
+		const qs = Math.sign(dh) * ks[ei] * Math.sqrt(Math.abs(dh));
+		const qAbs = Math.abs(qs);
+		qSigned[ei] = qs;
+		Q[ei] = qAbs;
+		dhArr[ei] = Math.abs(dh);
+		share[ei] = Qt > 0 ? qAbs / Qt : 0;
+		vel[ei] = e.W * depth > 0 ? qAbs / (e.W * depth) : 0;
+		dir[ei] = qs >= 0 ? [e.a, e.b] : [e.b, e.a];
+		if (qAbs > Qmax) Qmax = qAbs;
+	}
+	return { law, Qt, Hin: hScale, Q1, Qmax, heads: h, qSigned, Q, share, v: vel, dh: dhArr, dir, converged: maxd < 1e-8 };
+}
+
+function visibleNodes(g) {
+	const out = [];
+	if (!g.nodes.length) return out;
+	const loopAt = new Uint8Array(g.nodes.length);
+	for (const e of g.edges) if (e.selfLoop && e.active) loopAt[e.a] = 1;
+	for (let v = 0; v < g.nodes.length; v++) {
+		if (v === g.nIn || v === g.nOut) { out.push(v); continue; }
+		const active = g.adj[v].filter(ei => g.edges[ei].active);
+		if (active.length === 1 || active.length >= 3 || loopAt[v]) { out.push(v); continue; }
+		if (active.length === 2) {
+			const a = g.edges[active[0]], b = g.edges[active[1]];
+			if (a.origin !== b.origin || a.sourceIndex !== b.sourceIndex) out.push(v);
+		}
+	}
+	return out;
+}
+
+function nodeCurrents(g, sol, solAlt, v) {
+	const zeroQ = Math.max(1e-12, (sol ? sol.Qt : 0) * 1e-7);
+	const incoming = [];
+	const outgoing = [];
+	const stagnant = [];
+	const repIn = [];
+	const repOut = [];
+	let sumIn = 0, sumOut = 0, sumInAlt = 0, sumOutAlt = 0, repSumIn = 0, repSumOut = 0;
+	let activeCount = 0;
+	let allReport = true;
+
+	for (const ei of g.adj[v]) {
+		const e = g.edges[ei];
+		if (!e.active) continue;
+		activeCount++;
+		const other = e.a === v ? e.b : e.a;
+		const qs = sol ? sol.qSigned[ei] : 0;
+		const into = e.b === v ? qs : -qs;
+		const qsAlt = solAlt ? solAlt.qSigned[ei] : 0;
+		const intoAlt = e.b === v ? qsAlt : -qsAlt;
+		if (solAlt) {
+			if (intoAlt > 0) sumInAlt += intoAlt; else sumOutAlt += -intoAlt;
+		}
+		const item = {
+			ei,
+			edge: e,
+			other,
+			otherName: nodeName(g, other),
+			q: Math.abs(into),
+			v: sol ? sol.v[ei] : 0,
+			share: 0,
+			qAlt: solAlt ? Math.abs(intoAlt) : null,
+			reversedAlt: solAlt ? (into * intoAlt < -zeroQ * zeroQ) : false,
+			selfLoop: false,
+		};
+		if (into > zeroQ) { incoming.push(item); sumIn += into; }
+		else if (into < -zeroQ) { outgoing.push(item); sumOut += -into; }
+		else stagnant.push(item);
+
+		if (e.origin === 'report' && e.qRep !== null) {
+			if (e.b === v) { repIn.push({ edge: e, q: e.qRep, src: e.qRepSource }); repSumIn += e.qRep; }
+			else { repOut.push({ edge: e, q: e.qRep, src: e.qRepSource }); repSumOut += e.qRep; }
+		} else {
+			allReport = false;
+		}
+	}
+	for (let ei = 0; ei < g.edges.length; ei++) {
+		const e = g.edges[ei];
+		if (!e.selfLoop || !e.active || e.a !== v) continue;
+		activeCount++;
+		stagnant.push({ ei, edge: e, other: v, otherName: nodeName(g, v), q: 0, v: 0, share: 0, qAlt: solAlt ? 0 : null, reversedAlt: false, selfLoop: true });
+		if (e.origin !== 'report' || e.qRep === null) allReport = false;
+	}
+
+	incoming.sort((a, b) => b.q - a.q);
+	outgoing.sort((a, b) => b.q - a.q);
+	for (const it of incoming) it.share = sumIn > 0 ? it.q / sumIn : 0;
+	for (const it of outgoing) it.share = sumOut > 0 ? it.q / sumOut : 0;
+
+	const kind = v === g.nIn ? 'Inlet' : v === g.nOut ? 'Outlet' : activeCount <= 1 ? 'Dead end' : 'Junction';
+	return {
+		v,
+		name: nodeName(g, v),
+		kind,
+		pos: g.nodes[v],
+		deg: activeCount,
+		head: sol ? sol.heads[v] : null,
+		headAlt: solAlt ? solAlt.heads[v] : null,
+		incoming,
+		outgoing,
+		stagnant,
+		sumIn,
+		sumOut,
+		balance: sumIn - sumOut,
+		sumInAlt,
+		sumOutAlt,
+		hasReport: allReport && activeCount > 0 && (repIn.length + repOut.length) > 0,
+		repIn,
+		repOut,
+		repSumIn,
+		repSumOut,
+	};
+}
+
+function findReportMatch(reportPaths, pw) {
+	let best = null;
+	for (const rp of reportPaths) {
+		const pts = rp.center;
+		for (let i = 0; i < pts.length - 1; i++) {
+			const pr = closestOnSeg(pw, pts[i], pts[i + 1]);
+			if (!best || pr.d < best.d) best = { rp, segIdx: i, t: pr.t, x: pr.x, y: pr.y, d: pr.d };
+		}
+	}
+	return best;
+}
+
+function hitTest(sx, sy, state, params) {
+	const view = state.view;
+	const g = state.graph;
+	const pw = toWorld(sx, sy, view);
+	const ppu = view.pxPerUnit;
+
+	if (params.showNodes && g.ok) {
+		let bestV = -1, bestD = Infinity;
+		for (const v of visibleNodes(g)) {
+			const sp = toScreen(g.nodes[v], view);
+			const d = Math.hypot(sp.x - sx, sp.y - sy);
+			const lim = v === g.nIn || v === g.nOut ? TERMINAL_HIT_PX : NODE_HIT_PX;
+			if (d <= lim && d < bestD) { bestD = d; bestV = v; }
+		}
+		if (bestV >= 0) {
+			const sp = toScreen(g.nodes[bestV], view);
+			return { kind: 'node', v: bestV, dPx: bestD, sx: sp.x, sy: sp.y };
+		}
+	} else {
+		for (const [label, pt] of [['Inlet', state.inlet], ['Outlet', state.outlet]]) {
+			if (!pt) continue;
+			const sp = toScreen(pt, view);
+			const d = Math.hypot(sp.x - sx, sp.y - sy);
+			if (d <= TERMINAL_HIT_PX) return { kind: 'looseTerminal', label, pt, dPx: d, sx: sp.x, sy: sp.y };
+		}
+	}
+
+	let best = null;
+	const consider = cand => {
+		if (!best || cand.dPx < best.dPx - 1e-6) best = cand;
+	};
+
+	const sol = state.solPrimary;
+	for (let ei = 0; ei < g.edges.length; ei++) {
+		const e = g.edges[ei];
+		const pts = e.pts;
+		for (let i = 0; i < pts.length - 1; i++) {
+			const pr = closestOnSeg(pw, pts[i], pts[i + 1]);
+			const dPx = pr.d * ppu;
+			if (best && dPx >= best.dPx) continue;
+			const hw = params.showFlowWidth && sol && e.active
+				? 0.5 * (3 + 14 * (sol.Q[ei] / (sol.Qmax || 1)))
+				: 0.5 * (e.W / (params.scale || 1)) * params.ws * ppu;
+			consider({ kind: 'edgeSeg', ei, segIdx: i, t: pr.t, proj: { x: pr.x, y: pr.y }, dWorld: pr.d, dPx, hitPx: Math.max(SEG_HIT_MIN_PX, hw + 10), reportMatch: null });
+		}
+	}
+
+	for (const rp of state.reportPaths) {
+		const pts = rp.center;
+		for (let i = 0; i < pts.length - 1; i++) {
+			const pr = closestOnSeg(pw, pts[i], pts[i + 1]);
+			const dPx = pr.d * ppu;
+			// Prefer a matching graph edge when a report reach is already represented in the solved graph.
+			if (best && best.kind === 'edgeSeg' && dPx > best.dPx - 0.5) continue;
+			if (best && dPx >= best.dPx) continue;
+			const hw = 0.5 * rp.wArr[i] * params.ws * ppu;
+			consider({ kind: 'reportSeg', rp, segIdx: i, t: pr.t, proj: { x: pr.x, y: pr.y }, dWorld: pr.d, dPx, hitPx: Math.max(SEG_HIT_MIN_PX, hw + 10) });
+		}
+	}
+
+	if (!g.edges.length) {
+		for (let si = 0; si < state.strokes.length; si++) {
+			const s = state.strokes[si];
+			for (let i = 0; i < s.pts.length - 1; i++) {
+				const pr = closestOnSeg(pw, s.pts[i], s.pts[i + 1]);
+				const dPx = pr.d * ppu;
+				if (best && dPx >= best.dPx) continue;
+				const hw = 0.5 * (s.W / (params.scale || 1)) * params.ws * ppu;
+				consider({ kind: 'strokeSeg', si, segIdx: i, t: pr.t, proj: { x: pr.x, y: pr.y }, dWorld: pr.d, dPx, hitPx: Math.max(SEG_HIT_MIN_PX, hw + 10) });
+			}
+		}
+	}
+
+	if (!best) return null;
+	if (state.mode !== 'inspect' && best.dPx > best.hitPx) return null;
+	if (best.kind === 'edgeSeg' && g.edges[best.ei].origin === 'report' && g.edges[best.ei].path) {
+		const rp = g.edges[best.ei].path;
+		best.reportMatch = findReportMatch([rp], best.proj);
+	}
+	return best;
+}
+
+function colorAt(t, stops) {
+	const u = t < 0 ? 0 : t > 1 ? 1 : t;
+	for (let i = 0; i < stops.length - 1; i++) {
+		const [t0, c0] = stops[i];
+		const [t1, c1] = stops[i + 1];
+		if (u <= t1) {
+			const f = (u - t0) / (t1 - t0 || 1);
+			return [c0[0] + (c1[0] - c0[0]) * f, c0[1] + (c1[1] - c0[1]) * f, c0[2] + (c1[2] - c0[2]) * f];
+		}
+	}
+	return stops[stops.length - 1][1];
+}
+
+function rgb(c) {
+	return `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
+}
+
+function fmtNum(v) {
+	if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+	const a = Math.abs(v);
+	if (a === 0) return '0';
+	if (a >= 1000) return v.toFixed(1);
+	if (a >= 10) return v.toFixed(2);
+	if (a >= 0.1) return v.toFixed(3);
+	if (a >= 1e-3) return v.toFixed(4);
+	return v.toExponential(2);
+}
+
+function fmtSigned(v) {
+	if (!Number.isFinite(v)) return '—';
+	return (v > 0 ? '+' : '') + fmtNum(v);
+}
+
+function unitInfo(hasReport, scale) {
+	if (hasReport && Math.abs(scale - 1) < 1e-9) return { len: ' u', q: '', v: ' u/s', scaleBar: 'units' };
+	return { len: ' m', q: ' m³/s', v: ' m/s', scaleBar: 'm' };
+}
+
+function niceRound(v) {
+	if (!Number.isFinite(v) || v <= 0) return 1;
+	const base = Math.pow(10, Math.floor(Math.log10(v)));
+	const m = v / base;
+	return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * base;
+}
+
+function catmullRom(p0, p1, p2, p3, t) {
+	const t2 = t * t, t3 = t2 * t;
+	return {
+		x: 0.5 * (2 * p1.x + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
+		y: 0.5 * (2 * p1.y + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+	};
+}
+
+function smoothPts(pts, sub) {
+	if (sub <= 1 || pts.length < 2) return pts;
+	const n = pts.length;
+	const out = new Array((n - 1) * sub + 1);
+	let o = 0;
+	for (let i = 0; i < n - 1; i++) {
+		const p0 = pts[i > 0 ? i - 1 : 0];
+		const p1 = pts[i];
+		const p2 = pts[i + 1];
+		const p3 = pts[i + 2 < n ? i + 2 : n - 1];
+		for (let j = 0; j < sub; j++) out[o++] = catmullRom(p0, p1, p2, p3, j / sub);
+	}
+	out[o] = pts[n - 1];
+	return out;
+}
+
+function resampleLinear(arr, sub) {
+	if (!arr || sub <= 1 || arr.length < 2) return arr;
+	const n = arr.length;
+	const out = new Float64Array((n - 1) * sub + 1);
+	let o = 0;
+	for (let i = 0; i < n - 1; i++) {
+		const a = arr[i], b = arr[i + 1] - a;
+		for (let j = 0; j < sub; j++) out[o++] = a + b * (j / sub);
+	}
+	out[o] = arr[n - 1];
+	return out;
+}
+
+function offsetBanks(pts, wArr, wScale) {
+	const n = pts.length;
+	const left = new Array(n);
+	const right = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const a = pts[i > 0 ? i - 1 : 0];
+		const b = pts[i + 1 < n ? i + 1 : n - 1];
+		let tx = b.x - a.x, ty = b.y - a.y;
+		const len = Math.hypot(tx, ty) || 1;
+		tx /= len; ty /= len;
+		const nx = -ty, ny = tx;
+		const hw = (wArr[i] || 0) * wScale * 0.5;
+		left[i] = { x: pts[i].x + nx * hw, y: pts[i].y + ny * hw };
+		right[i] = { x: pts[i].x - nx * hw, y: pts[i].y - ny * hw };
+	}
+	return { left, right };
+}
+
+function safeSubdiv(totalPts, requested) {
+	if (requested <= 1 || totalPts <= 1) return 1;
+	return Math.max(1, Math.min(requested, Math.floor(MAX_SMOOTH_VERTS / totalPts)));
+}
+
+function readParams() {
+	const num = (node, fb) => {
+		const v = parseFloat(node.value);
+		return Number.isFinite(v) ? v : fb;
+	};
+	return {
+		Qtot: Math.max(0, num(el.Qtot, 0)),
+		brushW: Math.max(0, num(el.brushW, 1)),
+		depth: Math.max(0, num(el.depth, 0)),
+		nBase: Math.max(0, num(el.nBase, 0.03)),
+		law: el.law.value,
+		compare: el.compare.checked,
+		kc: Math.max(0, num(el.kc, 0)),
+		bendLoss: Math.max(0, num(el.bendLoss, 0)),
+		scale: Math.max(1e-6, num(el.scale, 1)),
+		cmode: el.cmode.value,
+		ds: Math.max(1e-6, num(el.ds, 1)),
+		ws: Math.max(0, num(el.ws, 1)),
+		sub: Math.max(1, Math.min(12, parseInt(el.sub.value, 10) || 1)),
+		showBanks: el.showBanks.checked,
+		showCenter: el.showCenter.checked,
+		showArrows: el.showArrows.checked,
+		showLabels: el.showLabels.checked,
+		showFlowWidth: el.showFlowWidth.checked,
+		showNodes: el.showNodes.checked,
+	};
+}
+
+function reportFieldSeries(rp, field) {
+	if (field === 'w') return rp.wArr;
+	if (field === 'k') return rp.kappa;
+	if (field === 'ka') {
+		const out = new Float64Array(rp.kappa.length);
+		for (let i = 0; i < rp.kappa.length; i++) out[i] = Math.abs(rp.kappa[i]);
+		return out;
+	}
+	const s = rp.series[field];
+	return s && s.length >= rp.center.length ? s : null;
+}
+
+function tracePolyline(ctx, pts, view) {
+	ctx.beginPath();
+	for (let i = 0; i < pts.length; i++) {
+		const x = view.ox + pts[i].x * view.pxPerUnit;
+		const y = view.oy + pts[i].y * view.pxPerUnit;
+		if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+	}
+}
+
+function drawGrid(ctx) {
+	ctx.strokeStyle = '#eef1f5';
+	ctx.lineWidth = 1;
+	ctx.beginPath();
+	for (let x = 0; x <= CW; x += 40) { ctx.moveTo(x, 0); ctx.lineTo(x, CH); }
+	for (let y = 0; y <= CH; y += 40) { ctx.moveTo(0, y); ctx.lineTo(CW, y); }
+	ctx.stroke();
+}
+
+function drawArrow(ctx, x, y, ang, size, color) {
+	ctx.save();
+	ctx.translate(x, y);
+	ctx.rotate(ang);
+	ctx.fillStyle = color;
+	ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+	ctx.lineWidth = 1;
+	ctx.beginPath();
+	ctx.moveTo(size, 0);
+	ctx.lineTo(-size * 0.72, -size * 0.58);
+	ctx.lineTo(-size * 0.72, size * 0.58);
+	ctx.closePath();
+	ctx.fill();
+	ctx.stroke();
+	ctx.restore();
+}
+
+function drawArrowsAlong(ctx, pts, view, reversed, spacingPx, size, color) {
+	if (pts.length < 2) return;
+	const arc = computeArc(pts);
+	const totalPx = arc[arc.length - 1] * view.pxPerUnit;
+	if (totalPx < 10) return;
+	const count = Math.max(1, Math.floor(totalPx / spacingPx));
+	for (let k = 1; k <= count; k++) {
+		const target = (k / (count + 1)) * arc[arc.length - 1];
+		let i = 0;
+		while (i < arc.length - 2 && arc[i + 1] < target) i++;
+		const span = arc[i + 1] - arc[i] || 1;
+		const f = (target - arc[i]) / span;
+		const px = pts[i].x + (pts[i + 1].x - pts[i].x) * f;
+		const py = pts[i].y + (pts[i + 1].y - pts[i].y) * f;
+		const ang = Math.atan2(pts[i + 1].y - pts[i].y, pts[i + 1].x - pts[i].x) + (reversed ? Math.PI : 0);
+		drawArrow(ctx, view.ox + px * view.pxPerUnit, view.oy + py * view.pxPerUnit, ang, size, color);
+	}
+}
+
+function drawMarker(ctx, p, view, txt, col) {
+	if (!p) return;
+	const sp = toScreen(p, view);
+	ctx.fillStyle = col;
+	ctx.beginPath();
+	ctx.arc(sp.x, sp.y, 9, 0, 2 * Math.PI);
+	ctx.fill();
+	ctx.strokeStyle = '#fff';
+	ctx.lineWidth = 2;
+	ctx.stroke();
+	ctx.font = 'bold 11.5px system-ui, sans-serif';
+	ctx.textAlign = 'left';
+	ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+	ctx.lineWidth = 3;
+	ctx.strokeText(txt, sp.x + 12, sp.y + 4);
+	ctx.fillStyle = '#111';
+	ctx.fillText(txt, sp.x + 12, sp.y + 4);
+}
+
+function drawHaloText(ctx, txt, x, y, font, fill) {
+	ctx.font = font;
+	ctx.textAlign = 'left';
+	ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+	ctx.lineWidth = 3;
+	ctx.strokeText(txt, x, y);
+	ctx.fillStyle = fill;
+	ctx.fillText(txt, x, y);
+}
+
+function drawColorbar(ctx, stops, cmin, cmax, title) {
+	const x = CW - 38, y = 26, w = 16, h = 160;
+	const grad = ctx.createLinearGradient(0, y + h, 0, y);
+	for (let i = 0; i <= 20; i++) grad.addColorStop(i / 20, rgb(colorAt(i / 20, stops)));
+	ctx.fillStyle = grad;
+	ctx.fillRect(x, y, w, h);
+	ctx.strokeStyle = '#666';
+	ctx.lineWidth = 1;
+	ctx.strokeRect(x, y, w, h);
+	ctx.fillStyle = '#222';
+	ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+	ctx.textAlign = 'right';
+	const ys = [y, y + h * 0.5, y + h];
+	const vals = [cmax, 0.5 * (cmin + cmax), cmin];
+	for (let i = 0; i < 3; i++) ctx.fillText(fmtNum(vals[i]), x - 5, ys[i] + 3.5);
+	ctx.textAlign = 'right';
+	ctx.font = 'bold 11px system-ui, sans-serif';
+	ctx.fillStyle = '#111';
+	ctx.fillText(title, x + w, y - 9);
+	ctx.textAlign = 'left';
+}
+
+function drawScaleBar(ctx, view, scale, hasReport) {
+	const physPerPx = scale / view.pxPerUnit;
+	const nice = niceRound(120 * physPerPx);
+	const px = nice / physPerPx;
+	const x = 20, y = CH - 18;
+	ctx.strokeStyle = '#111';
+	ctx.lineWidth = 2;
+	ctx.beginPath();
+	ctx.moveTo(x, y); ctx.lineTo(x + px, y);
+	ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 5);
+	ctx.moveTo(x + px, y - 5); ctx.lineTo(x + px, y + 5);
+	ctx.stroke();
+	ctx.fillStyle = '#111';
+	ctx.font = 'bold 11.5px system-ui, sans-serif';
+	ctx.textAlign = 'center';
+	ctx.fillText(`${fmtNum(nice)} ${unitInfo(hasReport, scale).scaleBar}`, x + px * 0.5, y - 8);
+	ctx.textAlign = 'left';
+}
+
+function drawBankQuads(ctx, pts, left, right, vals, norm, stops, view, fallback) {
+	for (let i = 0; i < pts.length - 1; i++) {
+		const l0 = toScreen(left[i], view), l1 = toScreen(left[i + 1], view);
+		const r1 = toScreen(right[i + 1], view), r0 = toScreen(right[i], view);
+		let fill = fallback, seam = fallback;
+		if (vals && Number.isFinite(vals[i]) && Number.isFinite(vals[i + 1])) {
+			const t0 = norm(vals[i]), t1 = norm(vals[i + 1]);
+			const c0 = rgb(colorAt(t0, stops)), c1 = rgb(colorAt(t1, stops));
+			const g0 = toScreen(pts[i], view), g1 = toScreen(pts[i + 1], view);
+			if (Math.hypot(g1.x - g0.x, g1.y - g0.y) < 0.05) {
+				fill = c0;
+			} else {
+				const grad = ctx.createLinearGradient(g0.x, g0.y, g1.x, g1.y);
+				grad.addColorStop(0, c0);
+				grad.addColorStop(1, c1);
+				fill = grad;
+			}
+			seam = rgb(colorAt(0.5 * (t0 + t1), stops));
+		}
+		ctx.beginPath();
+		ctx.moveTo(l0.x, l0.y);
+		ctx.lineTo(l1.x, l1.y);
+		ctx.lineTo(r1.x, r1.y);
+		ctx.lineTo(r0.x, r0.y);
+		ctx.closePath();
+		ctx.fillStyle = fill;
+		ctx.fill();
+		ctx.strokeStyle = seam;
+		ctx.lineWidth = 0.75;
+		ctx.stroke();
+	}
+}
+
+function effectiveColorMode(params) {
+	const m = params.cmode;
+	if (m === 'v' && !app.reportPaths.some(rp => rp.series.v && rp.series.v.length >= rp.center.length)) {
+		return app.solPrimary ? 'vs' : 'v';
+	}
+	return m;
+}
+
+function computeColorSpec(mode, params) {
+	const labels = {
+		q: `Q (${params.law})`,
+		v: 'v (report)',
+		vs: `v (${params.law})`,
+		w: 'Width (w)',
+		k: 'Curvature κ',
+		ka: '|κ|',
+		load: 'Load',
+		saturation: 'Saturation',
+		slope: 'Slope',
+		dq: 'ΔQ (repo−draw)',
+	};
+	const diverging = mode === 'k' || mode === 'dq';
+	const stops = diverging ? BLUERED : TURBO;
+	let cmin = Infinity, cmax = -Infinity;
+	const push = x => { if (Number.isFinite(x)) { if (x < cmin) cmin = x; if (x > cmax) cmax = x; } };
+
+	if (mode === 'q' || mode === 'vs') {
+		const sol = app.solPrimary;
+		if (sol) {
+			const arr = mode === 'q' ? sol.Q : sol.v;
+			for (let ei = 0; ei < app.graph.edges.length; ei++) {
+				if (app.graph.edges[ei].active) push(arr[ei]);
+			}
+			if (cmin > 0 && Number.isFinite(cmin)) cmin = 0;
+		}
+	} else if (mode === 'dq') {
+		if (app.solDraw && app.solRepo) {
+			for (let ei = 0; ei < app.graph.edges.length; ei++) {
+				if (app.graph.edges[ei].active) push(app.solRepo.Q[ei] - app.solDraw.Q[ei]);
+			}
+		}
+	} else {
+		for (const rp of app.reportPaths) {
+			if (rp.remnant) continue;
+			const arr = reportFieldSeries(rp, mode);
+			if (!arr) continue;
+			for (let i = 0; i < rp.center.length; i++) push(arr[i]);
+		}
+		if (mode === 'w') for (const s of app.strokes) push(s.W);
+	}
+
+	if (!Number.isFinite(cmin)) return null;
+	if (diverging) {
+		const a = Math.max(Math.abs(cmin), Math.abs(cmax));
+		cmin = -a;
+		cmax = a;
+	}
+	const norm = x => cmax > cmin ? (x - cmin) / (cmax - cmin) : 0.5;
+	return { mode, title: labels[mode] || mode, stops, cmin, cmax, norm };
+}
+
+function renderRemnants(ctx, view, params, sub) {
+	for (const rp of app.reportPaths) {
+		if (!rp.remnant) continue;
+		const pts = smoothPts(rp.center, sub);
+		const wArr = resampleLinear(rp.wArr, sub);
+		const banks = offsetBanks(pts, wArr, params.ws);
+		drawBankQuads(ctx, pts, banks.left, banks.right, null, null, null, view, 'rgba(182, 152, 122, 0.32)');
+		if (params.showBanks) {
+			ctx.strokeStyle = 'rgba(138, 87, 45, 0.65)';
+			ctx.lineWidth = 1;
+			tracePolyline(ctx, banks.left, view); ctx.stroke();
+			tracePolyline(ctx, banks.right, view); ctx.stroke();
+		}
+		if (params.showCenter) {
+			ctx.save();
+			ctx.setLineDash([4, 3]);
+			ctx.strokeStyle = 'rgba(138, 87, 45, 0.85)';
+			ctx.lineWidth = 1;
+			tracePolyline(ctx, pts, view); ctx.stroke();
+			ctx.restore();
+		}
+		if (params.showLabels) {
+			const sp = toScreen(rp.center[0], view);
+			drawHaloText(ctx, `r${rp.index} remnant`, sp.x + 5, sp.y - 5, '11px system-ui, sans-serif', '#7d4d24');
+		}
+	}
+}
+
+function getCachedEdgeGeom(e, sub) {
+	if (e.cache && e.cache.sub === sub) return e.cache;
+	const pts = smoothPts(e.pts, sub);
+	const wPts = e.wPts ? resampleLinear(e.wPts, sub) : null;
+	e.cache = { sub, pts, wPts };
+	return e.cache;
+}
+
+function renderStatic() {
+	if (!bufCtx) return;
+	const ctx = bufCtx;
+	const view = app.view;
+	const params = readParams();
+	const mode = effectiveColorMode(params);
+	const isSolvedMode = mode === 'q' || mode === 'vs' || mode === 'dq';
+	const cspec = computeColorSpec(mode, params);
+
+	let totalPts = 0;
+	for (const rp of app.reportPaths) totalPts += rp.center.length;
+	for (const e of app.graph.edges) totalPts += e.pts.length;
+	const sub = safeSubdiv(totalPts, params.sub);
+
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.clearRect(0, 0, CW, CH);
+	ctx.fillStyle = '#fafafa';
+	ctx.fillRect(0, 0, CW, CH);
+	drawGrid(ctx);
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+
+	if (app.mode === 'draw' || app.mode === 'inlet' || app.mode === 'outlet') {
+		ctx.save();
+		ctx.setLineDash([4, 4]);
+		ctx.strokeStyle = '#c4cdd8';
+		ctx.lineWidth = 1;
+		for (const p of [app.inlet, app.outlet]) {
+			if (!p) continue;
+			const sp = toScreen(p, view);
+			ctx.beginPath();
+			ctx.arc(sp.x, sp.y, SNAP_PX, 0, 2 * Math.PI);
+			ctx.stroke();
+		}
+		ctx.restore();
+	}
+
+	renderRemnants(ctx, view, params, sub);
+
+	// Base layer for raw drawn strokes so disconnected strokes stay visible in muted grey.
+	for (const s of app.strokes) {
+		ctx.strokeStyle = mode === 'w' && cspec ? rgb(colorAt(cspec.norm(s.W), cspec.stops)) : '#c4ccd6';
+		ctx.lineWidth = Math.max(2, (s.W / params.scale) * view.pxPerUnit * params.ws);
+		tracePolyline(ctx, s.pts, view);
+		ctx.stroke();
+	}
+
+	const sol = app.solPrimary;
+	const zeroQ = Math.max(1e-12, params.Qtot * 1e-7);
+
+	if (isSolvedMode && app.graph.ok && sol && cspec) {
+		for (let ei = 0; ei < app.graph.edges.length; ei++) {
+			const e = app.graph.edges[ei];
+			if (!e.active) continue;
+			const geom = getCachedEdgeGeom(e, sub);
+			let val = 0;
+			if (mode === 'q') val = sol.Q[ei];
+			else if (mode === 'vs') val = sol.v[ei];
+			else if (app.solDraw && app.solRepo) val = app.solRepo.Q[ei] - app.solDraw.Q[ei];
+			const col = rgb(colorAt(cspec.norm(val), cspec.stops));
+
+			if (params.showFlowWidth) {
+				ctx.strokeStyle = col;
+				ctx.lineWidth = 3 + 14 * (sol.Q[ei] / (sol.Qmax || 1));
+				tracePolyline(ctx, geom.pts, view);
+				ctx.stroke();
+			} else if (e.origin === 'report' && geom.wPts) {
+				const banks = offsetBanks(geom.pts, geom.wPts, params.ws);
+				drawBankQuads(ctx, geom.pts, banks.left, banks.right, null, null, null, view, col);
+				if (params.showBanks) {
+					ctx.strokeStyle = '#1d4e6b';
+					ctx.lineWidth = 1.2;
+					tracePolyline(ctx, banks.left, view); ctx.stroke();
+					tracePolyline(ctx, banks.right, view); ctx.stroke();
+				}
+			} else {
+				const lw = Math.max(2.5, (e.W / params.scale) * view.pxPerUnit * params.ws);
+				if (params.showBanks) {
+					ctx.strokeStyle = '#1d4e6b';
+					ctx.lineWidth = lw + 2;
+					tracePolyline(ctx, geom.pts, view); ctx.stroke();
+				}
+				ctx.strokeStyle = col;
+				ctx.lineWidth = lw;
+				tracePolyline(ctx, geom.pts, view); ctx.stroke();
+			}
+
+			if (params.showCenter) {
+				ctx.save();
+				if (e.closed || e.selfLoop) ctx.setLineDash([4, 3]);
+				ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+				ctx.lineWidth = 1;
+				tracePolyline(ctx, geom.pts, view);
+				ctx.stroke();
+				ctx.restore();
+			}
+			if (params.showArrows && !e.selfLoop && sol.Q[ei] > zeroQ && sol.dir[ei]) {
+				drawArrowsAlong(ctx, geom.pts, view, sol.dir[ei][0] === e.b, 95, 6.5, '#0d2b45');
+			}
+			if (params.showLabels && geom.pts.length >= 2) {
+				const mp = geom.pts[geom.pts.length >> 1];
+				const sp = toScreen(mp, view);
+				const txt = mode === 'dq' ? `${e.name}: ${fmtSigned(val)}` : `${e.name}: ${fmtNum(sol.Q[ei])}`;
+				drawHaloText(ctx, txt, sp.x + 7, sp.y - 7, 'bold 11px system-ui, sans-serif', '#111');
+			}
+		}
+	} else {
+		for (const rp of app.reportPaths) {
+			if (rp.remnant) continue;
+			const pts = smoothPts(rp.center, sub);
+			const wArr = resampleLinear(rp.wArr, sub);
+			const banks = offsetBanks(pts, wArr, params.ws);
+			const rawVals = !isSolvedMode ? reportFieldSeries(rp, mode) : null;
+			const vals = rawVals ? resampleLinear(rawVals, sub) : null;
+			drawBankQuads(ctx, pts, banks.left, banks.right, vals, cspec ? cspec.norm : null, cspec ? cspec.stops : TURBO, view, '#b8c8d8');
+			if (params.showBanks) {
+				ctx.strokeStyle = '#1d4e6b';
+				ctx.lineWidth = 1.25;
+				tracePolyline(ctx, banks.left, view); ctx.stroke();
+				tracePolyline(ctx, banks.right, view); ctx.stroke();
+			}
+			if (params.showCenter) {
+				ctx.save();
+				if (rp.closed) ctx.setLineDash([4, 3]);
+				ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+				ctx.lineWidth = 1;
+				tracePolyline(ctx, pts, view); ctx.stroke();
+				ctx.restore();
+			}
+			if (params.showArrows) drawArrowsAlong(ctx, pts, view, false, 95, 6, '#0d2b45');
+			if (params.showLabels) {
+				const sp = toScreen(rp.center[0], view);
+				drawHaloText(ctx, `r${rp.index}${rp.closed ? ' closed' : ''}`, sp.x + 5, sp.y - 5, 'bold 11px system-ui, sans-serif', rp.closed ? '#9e2a2b' : '#222');
+			}
+		}
+		// Keep solved arrows visible on drawn strokes when inspecting a report field.
+		if (app.graph.ok && sol && params.showArrows) {
+			for (let ei = 0; ei < app.graph.edges.length; ei++) {
+				const e = app.graph.edges[ei];
+				if (e.active && e.origin === 'drawn' && sol.Q[ei] > zeroQ && sol.dir[ei]) {
+					drawArrowsAlong(ctx, e.pts, view, sol.dir[ei][0] === e.b, 95, 6, '#234');
+				}
+			}
+		}
+	}
+
+	if (params.showNodes && app.graph.ok) {
+		for (const v of visibleNodes(app.graph)) {
+			if (v === app.graph.nIn || v === app.graph.nOut) continue;
+			const sp = toScreen(app.graph.nodes[v], view);
+			ctx.fillStyle = '#fff';
+			ctx.strokeStyle = '#111';
+			ctx.lineWidth = 1.6;
+			ctx.beginPath();
+			ctx.arc(sp.x, sp.y, 5, 0, 2 * Math.PI);
+			ctx.fill();
+			ctx.stroke();
+			drawHaloText(ctx, nodeName(app.graph, v), sp.x + 8, sp.y - 6, 'bold 10.5px system-ui, sans-serif', '#111');
+		}
+	}
+
+	drawMarker(ctx, app.inlet, view, 'INLET', '#1e8449');
+	drawMarker(ctx, app.outlet, view, 'OUTLET', '#922b21');
+	if (cspec) drawColorbar(ctx, cspec.stops, cspec.cmin, cspec.cmax, cspec.title);
+	drawScaleBar(ctx, view, params.scale, app.reportPaths.length > 0);
+}
+
+function renderFrame() {
+	if (!viewCtx || !bufCanvas) return;
+	const ctx = viewCtx;
+	const view = app.view;
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	ctx.drawImage(bufCanvas, 0, 0, CW, CH);
+
+	if (app.current && app.current.pts.length) {
+		const params = readParams();
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.strokeStyle = 'rgba(47, 111, 196, 0.85)';
+		ctx.lineWidth = Math.max(2, (app.current.W / params.scale) * view.pxPerUnit * params.ws);
+		tracePolyline(ctx, app.current.pts, view);
+		ctx.stroke();
+	}
+
+	const h = app.hover;
+	if (!h || app.drawing || app.dragNode) return;
+	ctx.save();
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+
+	if (h.kind === 'node') {
+		const info = nodeCurrents(app.graph, app.solPrimary, app.solAlt, h.v);
+		const glow = (list, color) => {
+			ctx.strokeStyle = color;
+			ctx.lineWidth = 5;
+			for (const it of list) {
+				tracePolyline(ctx, it.edge.pts, view);
+				ctx.stroke();
+			}
+		};
+		glow(info.incoming, 'rgba(28, 179, 224, 0.85)');
+		glow(info.outgoing, 'rgba(245, 148, 35, 0.85)');
+		glow(info.stagnant, 'rgba(130, 140, 150, 0.7)');
+		ctx.strokeStyle = '#111';
+		ctx.lineWidth = 2.5;
+		ctx.beginPath();
+		ctx.arc(h.sx, h.sy, 11, 0, 2 * Math.PI);
+		ctx.stroke();
+	} else if (h.kind === 'looseTerminal') {
+		ctx.strokeStyle = '#111';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.arc(h.sx, h.sy, 12, 0, 2 * Math.PI);
+		ctx.stroke();
+	} else {
+		let pts = null, a = null, b = null;
+		if (h.kind === 'edgeSeg') {
+			pts = app.graph.edges[h.ei].pts;
+			a = pts[h.segIdx]; b = pts[h.segIdx + 1];
+		} else if (h.kind === 'reportSeg') {
+			pts = h.rp.center;
+			a = pts[h.segIdx]; b = pts[h.segIdx + 1];
+		} else if (h.kind === 'strokeSeg') {
+			pts = app.strokes[h.si].pts;
+			a = pts[h.segIdx]; b = pts[h.segIdx + 1];
+		}
+		if (pts) {
+			ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+			ctx.lineWidth = 6;
+			tracePolyline(ctx, pts, view);
+			ctx.stroke();
+		}
+		if (a && b) {
+			const sa = toScreen(a, view), sb = toScreen(b, view);
+			ctx.strokeStyle = '#ff2d55';
+			ctx.lineWidth = 4;
+			ctx.beginPath();
+			ctx.moveTo(sa.x, sa.y);
+			ctx.lineTo(sb.x, sb.y);
+			ctx.stroke();
+		}
+		const sp = toScreen(h.proj, view);
+		if (app.pointer.active && h.dPx > 6) {
+			ctx.setLineDash([3, 3]);
+			ctx.strokeStyle = 'rgba(20, 30, 40, 0.55)';
+			ctx.lineWidth = 1;
+			ctx.beginPath();
+			ctx.moveTo(app.pointer.sx, app.pointer.sy);
+			ctx.lineTo(sp.x, sp.y);
+			ctx.stroke();
+			ctx.setLineDash([]);
+		}
+		ctx.fillStyle = '#ff2d55';
+		ctx.strokeStyle = '#fff';
+		ctx.lineWidth = 2;
+		ctx.beginPath();
+		ctx.arc(sp.x, sp.y, 4.5, 0, 2 * Math.PI);
+		ctx.fill();
+		ctx.stroke();
+	}
+	ctx.restore();
+}
+
+function tipRow(k, v) {
+	return `<div class="tip-row"><span class="tip-k">${k}</span><span>${v}</span></div>`;
+}
+
+function formatNodeTooltip(v, params) {
+	const g = app.graph;
+	const u = unitInfo(app.reportPaths.length > 0, params.scale);
+	const info = nodeCurrents(g, app.solPrimary, app.solAlt, v);
+	const altLabel = params.law === 'repo' ? 'draw' : 'repo';
+	let html = `<div class="tip-head">${info.name} <span class="tip-sub">${info.kind} · deg ${info.deg}</span></div>`;
+	html += tipRow('pos', `(${fmtNum(info.pos.x)}, ${fmtNum(info.pos.y)})`);
+	if (info.head !== null) {
+		const hTxt = info.headAlt !== null
+			? `${fmtNum(info.head)}${u.len} (${altLabel}: ${fmtNum(info.headAlt)})`
+			: `${fmtNum(info.head)}${u.len}`;
+		html += tipRow('head h', hTxt);
+	}
+
+	const renderList = (list, cls, tag, arrow) => {
+		if (!list.length) return '';
+		let s = '<div class="tip-sec">';
+		for (const it of list) {
+			const e = it.edge;
+			const pct = `${(100 * it.share).toFixed(1)}%`;
+			const alt = it.qAlt !== null ? ` [${altLabel} ${fmtNum(it.qAlt)}${it.reversedAlt ? ' ⇄' : ''}]` : '';
+			const left = `<span class="badge ${cls}">${tag}</span>${e.name} ${arrow} ${it.otherName} <span class="tip-sub">${e.label}</span>`;
+			const right = `${fmtNum(it.q)}${u.q} (${pct}) · v=${fmtNum(it.v)}${alt}`;
+			s += `<div class="tip-row"><span>${left}</span><span>${right}</span></div>`;
+		}
+		return s + '</div>';
+	};
+	html += renderList(info.incoming, 'b-in', 'IN', '←');
+	html += renderList(info.outgoing, 'b-out', 'OUT', '→');
+	if (info.stagnant.length) {
+		html += '<div class="tip-sec">';
+		for (const it of info.stagnant) {
+			const lbl = it.selfLoop ? `${it.edge.name} loop` : `${it.edge.name} — ${it.otherName}`;
+			html += `<div class="tip-row"><span><span class="badge b-zero">0</span>${lbl} <span class="tip-sub">${it.edge.label}</span></span><span>0${u.q}</span></div>`;
+		}
+		html += '</div>';
+	}
+
+	const balTag = v === g.nIn ? ' (source)' : v === g.nOut ? ' (sink)' : '';
+	html += '<div class="tip-sec">';
+	html += tipRow('ΣQ_in / ΣQ_out', `${fmtNum(info.sumIn)} / ${fmtNum(info.sumOut)}${u.q}`);
+	html += tipRow('ΔQ = in − out', `${fmtSigned(info.balance)}${u.q}${balTag}`);
+	if (app.solAlt) html += tipRow(`ΣQ (${altLabel})`, `${fmtNum(info.sumInAlt)} / ${fmtNum(info.sumOutAlt)}${u.q}`);
+	html += '</div>';
+
+	if (info.hasReport) {
+		html += '<div class="tip-sec"><div class="tip-sub" style="margin-bottom:2px">Reported (by reach direction)</div>';
+		for (const it of info.repIn) html += tipRow(`IN ${it.edge.label}`, `${fmtNum(it.q)} (${it.src})`);
+		for (const it of info.repOut) html += tipRow(`OUT ${it.edge.label}`, `${fmtNum(it.q)} (${it.src})`);
+		html += tipRow('ΣQ_rep in/out', `${fmtNum(info.repSumIn)} / ${fmtNum(info.repSumOut)}`);
+		html += '</div>';
+	}
+	return html;
+}
+
+function appendReportSeriesRows(rp, segIdx, t, params, u) {
+	const k = segIdx + t;
+	const s = arcAt(rp.arc, k);
+	const w = sampleLinear(rp.wArr, k);
+	const vSeries = rp.series.v;
+	const v = vSeries && vSeries.length > segIdx ? sampleLinear(vSeries, k) : null;
+	let html = tipRow('s / seg', `${fmtNum(s)}${u.len} · ${segIdx}→${segIdx + 1}`);
+	html += tipRow('w', `${fmtNum(w)}${u.len}`);
+	if (v !== null) {
+		html += tipRow('v (rep)', `${fmtNum(v)}${u.v}`);
+		if (params.depth > 0) html += tipRow('Q (rep v·w·d)', `${fmtNum(v * w * params.depth)}${u.q}`);
+	} else if (rp.q0 !== null) {
+		html += tipRow('Q (rep q0)', `${fmtNum(rp.q0)}${u.q}`);
+	}
+	const extra = [
+		['kappa', 'κ'],
+		['load', 'load'],
+		['saturation', 'sat'],
+		['slope', 'slope'],
+		['kappaLag', 'κ_lag'],
+		['migration', 'mig'],
+	];
+	for (const [key, label] of extra) {
+		const arr = rp.series[key];
+		if (arr && arr.length > segIdx) html += tipRow(label, fmtNum(sampleLinear(arr, k)));
+	}
+	if (!rp.series.kappa) html += tipRow('κ (geom)', fmtNum(sampleLinear(rp.kappa, k)));
+	return html;
+}
+
+function formatSegmentTooltip(h, params) {
+	const u = unitInfo(app.reportPaths.length > 0, params.scale);
+	const offTxt = h.dPx > 1 ? ` · Δ${h.dPx.toFixed(0)}px` : '';
+
+	if (h.kind === 'reportSeg') {
+		const tag = h.rp.remnant ? 'remnant' : h.rp.closed ? 'closed' : 'open';
+		let html = `<div class="tip-head">r${h.rp.index} <span class="tip-sub">${tag}${offTxt}</span></div>`;
+		html += appendReportSeriesRows(h.rp, h.segIdx, h.t, params, u);
+		return html;
+	}
+	if (h.kind === 'strokeSeg') {
+		const s = app.strokes[h.si];
+		const a = s.pts[h.segIdx], b = s.pts[h.segIdx + 1];
+		return `<div class="tip-head">Stroke S${h.si + 1} <span class="tip-sub">unsolved · seg ${h.segIdx}→${h.segIdx + 1}${offTxt}</span></div>` +
+			tipRow('W', `${fmtNum(s.W)}${u.len}`) +
+			tipRow('seg ds', `${fmtNum(dist(a, b) * params.scale)}${u.len}`);
+	}
+
+	const g = app.graph;
+	const e = g.edges[h.ei];
+	const sol = app.solPrimary;
+	const active = e.active && sol;
+	const dirTxt = e.selfLoop ? 'closed loop (0 flow)' : active && sol.dir[h.ei]
+		? `${nodeName(g, sol.dir[h.ei][0])} → ${nodeName(g, sol.dir[h.ei][1])}`
+		: 'unconnected';
+	const orig = e.origin === 'report' ? `${e.label}${e.closed ? ' closed' : ''}` : `drawn ${e.label}`;
+	let html = `<div class="tip-head">${e.name || e.label} <span class="tip-sub">${dirTxt} · ${orig}${offTxt}</span></div>`;
+
+	if (h.reportMatch) {
+		html += appendReportSeriesRows(h.reportMatch.rp, h.reportMatch.segIdx, h.reportMatch.t, params, u);
+		html += '<div class="tip-sec">';
+	} else {
+		const a = e.pts[h.segIdx], b = e.pts[h.segIdx + 1];
+		const sLocal = arcAt(e.arc, h.segIdx + h.t) * params.scale;
+		html += tipRow('s / seg', `${fmtNum(sLocal)}${u.len} · ${h.segIdx}→${h.segIdx + 1} (ds=${fmtNum(dist(a, b) * params.scale)})`);
+	}
+
+	if (active) {
+		const altLabel = params.law === 'repo' ? 'draw' : 'repo';
+		html += tipRow(`Q (${params.law})`, `${fmtNum(sol.Q[h.ei])}${u.q} (${(100 * sol.share[h.ei]).toFixed(1)}%)`);
+		if (app.solAlt && app.solDraw && app.solRepo) {
+			const dq = app.solRepo.Q[h.ei] - app.solDraw.Q[h.ei];
+			html += tipRow(`Q (${altLabel}) / ΔQ`, `${fmtNum(app.solAlt.Q[h.ei])} / ${fmtSigned(dq)}${u.q}`);
+		}
+		html += tipRow('v (solved)', `${fmtNum(sol.v[h.ei])}${u.v}`);
+		html += tipRow('Δh', `${fmtNum(sol.dh[h.ei])}${u.len}`);
+	} else {
+		html += tipRow('Q', 'unconnected');
+	}
+	const K = params.law === 'repo' ? e.K_repo : e.K_draw;
+	html += tipRow('L / W', `${fmtNum(e.L)} / ${fmtNum(e.W)}${u.len}`);
+	html += tipRow('R_c / turn', `${e.Rc > 0 ? fmtNum(e.Rc) + u.len : 'straight'} / ${e.turn.toFixed(2)} rad`);
+	html += tipRow('n_eff / K', `${fmtNum(e.nEff)} / ${fmtNum(K)}`);
+	if (h.reportMatch) html += '</div>';
+	return html;
+}
+
+function updateTooltip(clientX, clientY) {
+	const tip = el.tooltip;
+	const h = app.hover;
+	if (!h || app.drawing || app.dragNode) {
+		tip.style.display = 'none';
+		return;
+	}
+	const params = readParams();
+	if (h.kind === 'node') tip.innerHTML = formatNodeTooltip(h.v, params);
+	else if (h.kind === 'looseTerminal') tip.innerHTML = `<div class="tip-head">${h.label}</div>${tipRow('pos', `(${fmtNum(h.pt.x)}, ${fmtNum(h.pt.y)})`)}${tipRow('status', 'not connected')}`;
+	else tip.innerHTML = formatSegmentTooltip(h, params);
+
+	tip.style.display = 'block';
+	const rect = tip.getBoundingClientRect();
+	const pad = 10;
+	let left = clientX + 14;
+	let top = clientY + 14;
+	if (left + rect.width + pad > window.innerWidth) left = clientX - rect.width - 14;
+	if (top + rect.height + pad > window.innerHeight) top = clientY - rect.height - 14;
+	tip.style.left = Math.max(pad, left) + 'px';
+	tip.style.top = Math.max(pad, top) + 'px';
+}
+
+function renderResults() {
+	const params = readParams();
+	const hasReport = app.reportPaths.length > 0;
+	const u = unitInfo(hasReport, params.scale);
+	const g = app.graph;
+	const sol = app.solPrimary;
+	const alt = app.solAlt;
+	const altLabel = params.law === 'repo' ? 'draw' : 'repo';
+	let html = '';
+
+	for (const msg of app.messages) html += `<p class="info">${msg}</p>`;
+
+	if (hasReport) {
+		let activeCount = 0, closedCount = 0, remnantCount = 0, totalLen = 0, samples = 0;
+		let wMin = Infinity, wMax = -Infinity, wSum = 0, wCnt = 0;
+		let vMin = Infinity, vMax = -Infinity, vSum = 0, vCnt = 0, kMax = 0;
+		for (const rp of app.reportPaths) {
+			if (rp.remnant) { remnantCount++; continue; }
+			activeCount++;
+			if (rp.closed) closedCount++;
+			totalLen += rp.arc[rp.arc.length - 1];
+			samples += rp.center.length;
+			for (let i = 0; i < rp.center.length; i++) {
+				const wi = rp.wArr[i];
+				if (wi < wMin) wMin = wi;
+				if (wi > wMax) wMax = wi;
+				wSum += wi; wCnt++;
+				const ki = Math.abs(rp.kappa[i]);
+				if (ki > kMax) kMax = ki;
+				const vi = rp.series.v && rp.series.v[i];
+				if (Number.isFinite(vi)) {
+					if (vi < vMin) vMin = vi;
+					if (vi > vMax) vMax = vi;
+					vSum += vi; vCnt++;
+				}
+			}
+		}
+		html += '<div class="summary">';
+		html += `<span><b>Report paths</b>: ${activeCount} active (${closedCount} closed), ${remnantCount} remnant</span>`;
+		html += `<span><b>Samples</b>: ${samples}</span>`;
+		html += `<span><b>Length</b>: ${fmtNum(totalLen)}${u.len}</span>`;
+		if (wCnt) html += `<span><b>Width</b>: ${fmtNum(wMin)}–${fmtNum(wMax)} (avg ${fmtNum(wSum / wCnt)})</span>`;
+		if (vCnt) html += `<span><b>v (rep)</b>: ${fmtNum(vMin)}–${fmtNum(vMax)} (avg ${fmtNum(vSum / vCnt)})</span>`;
+		if (kMax > 0) html += `<span><b>Max |κ|</b>: ${fmtNum(kMax)} (R_min ${fmtNum(1 / kMax)})</span>`;
+		html += '</div>';
+		el.legend.textContent = closedCount || remnantCount ? 'dashed = closed; brown = remnant' : '';
+	} else {
+		el.legend.textContent = '';
+	}
+
+	if (sol) {
+		const active = [];
+		for (let ei = 0; ei < g.edges.length; ei++) if (g.edges[ei].active) active.push(ei);
+		const inInfo = nodeCurrents(g, sol, alt, g.nIn);
+		const outInfo = nodeCurrents(g, sol, alt, g.nOut);
+		let maxDq = 0;
+		if (app.solDraw && app.solRepo) {
+			for (const ei of active) {
+				const d = Math.abs(app.solRepo.Q[ei] - app.solDraw.Q[ei]);
+				if (d > maxDq) maxDq = d;
+			}
+		}
+		html += '<div class="summary">';
+		html += `<span><b>Head drop H (${params.law})</b>: ${fmtNum(sol.Hin)}${u.len}</span>`;
+		if (alt) {
+			html += `<span><b>H (${altLabel})</b>: ${fmtNum(alt.Hin)}${u.len}</span>`;
+			html += `<span><b>Max |ΔQ|</b>: ${fmtNum(maxDq)}${u.q}</span>`;
+		}
+		html += `<span><b>Crossings</b>: ${g.interCount}</span>`;
+		html += `<span><b>Junctions</b>: ${g.junctionNames.size}</span>`;
+		html += `<span><b>Q in</b>: ${fmtNum(inInfo.sumOut)}${u.q}</span>`;
+		html += `<span><b>Q out</b>: ${fmtNum(outInfo.sumIn)}${u.q}</span>`;
+		html += '</div>';
+
+		const anyRep = active.some(ei => g.edges[ei].qRep !== null);
+		html += '<table><thead><tr><th>Channel</th><th>Origin</th><th>Direction</th><th>L</th><th>W</th><th>R<sub>c</sub></th><th>n<sub>eff</sub></th>' +
+			`<th>Q (${params.law})</th><th>Share</th><th>v</th>` +
+			(alt ? `<th>Q (${altLabel})</th><th>ΔQ (r−d)</th>` : '') +
+			(anyRep ? '<th>Q (rep)</th>' : '') + '</tr></thead><tbody>';
+
+		for (const ei of active) {
+			const e = g.edges[ei];
+			const dirTxt = e.selfLoop ? `${nodeName(g, e.a)} (loop)` : sol.dir[ei]
+				? `${nodeName(g, sol.dir[ei][0])} → ${nodeName(g, sol.dir[ei][1])}`
+				: `${nodeName(g, e.a)} — ${nodeName(g, e.b)}`;
+			html += `<tr><td><b>${e.name}</b></td><td>${e.label}</td><td>${dirTxt}</td>` +
+				`<td>${fmtNum(e.L)}</td><td>${fmtNum(e.W)}</td><td>${e.Rc > 0 ? fmtNum(e.Rc) : 'straight'}</td>` +
+				`<td>${fmtNum(e.nEff)}</td><td><b>${fmtNum(sol.Q[ei])}</b></td>` +
+				`<td>${(100 * sol.share[ei]).toFixed(1)}%</td><td>${fmtNum(sol.v[ei])}</td>`;
+			if (alt && app.solDraw && app.solRepo) {
+				const dq = app.solRepo.Q[ei] - app.solDraw.Q[ei];
+				html += `<td>${fmtNum(alt.Q[ei])}</td><td>${fmtSigned(dq)}</td>`;
+			}
+			if (anyRep) html += `<td>${e.qRep !== null ? fmtNum(e.qRep) : '—'}</td>`;
+			html += '</tr>';
+		}
+		html += '</tbody></table>';
+
+		const deadStrokes = [];
+		for (let si = 0; si < app.strokes.length; si++) {
+			if (!active.some(ei => g.edges[ei].origin === 'drawn' && g.edges[ei].sourceIndex === si)) deadStrokes.push('S' + (si + 1));
+		}
+		if (deadStrokes.length) html += `<p class="warn">Disconnected stroke(s): ${deadStrokes.join(', ')}.</p>`;
+		const zeroQ = Math.max(1e-12, params.Qtot * 1e-7);
+		const zeroCount = active.filter(ei => sol.Q[ei] <= zeroQ).length;
+		if (zeroCount) html += `<p class="note">${zeroCount} active edge(s) carry zero flow (dead ends or pinched loops).</p>`;
+	}
+
+	if (!hasReport && !app.strokes.length) {
+		html += '<p class="note">Paste a simulation report above, or drag on the canvas to draw channels. Drag INLET/OUTLET markers to move them; hover any node for in/out currents or any segment for details.</p>';
+	} else {
+		const dNote = hasReport ? (app.depthFromReport ? ' (depth from report header)' : ' (depth from input)') : '';
+		html += `<p class="note">Drawn strokes intersect pasted reaches and create junctions. In Inspect mode the tooltip snaps to the nearest segment anywhere on the canvas.${dNote}</p>`;
+	}
+	el.res.innerHTML = html;
+}
+
+function collectActiveItems() {
+	const items = [];
+	for (const rp of app.reportPaths) {
+		if (rp.remnant) continue;
+		items.push({ origin: 'report', sourceIndex: rp.index, label: 'r' + rp.index, closed: rp.closed, pts: rp.center, wPts: rp.wArr, path: rp });
+	}
+	for (let si = 0; si < app.strokes.length; si++) {
+		const s = app.strokes[si];
+		if (s.pts.length < 2) continue;
+		items.push({ origin: 'drawn', sourceIndex: si, label: 'S' + (si + 1), closed: false, pts: s.pts, wPts: null, constW: s.W });
+	}
+	return items;
+}
+
+function autoPlaceNodes() {
+	const open = app.reportPaths.find(rp => !rp.remnant && !rp.closed) || app.reportPaths.find(rp => !rp.remnant);
+	if (open) {
+		const a = open.center[0], b = open.center[open.center.length - 1];
+		app.inlet = { x: a.x, y: a.y };
+		app.outlet = { x: b.x, y: b.y };
+		return true;
+	}
+	const ends = [];
+	for (const s of app.strokes) {
+		if (s.pts.length < 2) continue;
+		ends.push(s.pts[0], s.pts[s.pts.length - 1]);
+	}
+	if (ends.length < 2) return false;
+	const snapW = SNAP_PX / app.view.pxPerUnit;
+	const clusters = [];
+	for (const p of ends) {
+		const c = clusters.find(cl => dist(p, cl) < snapW);
+		if (c) { c.n++; c.x += (p.x - c.x) / c.n; c.y += (p.y - c.y) / c.n; }
+		else clusters.push({ x: p.x, y: p.y, n: 1 });
+	}
+	clusters.sort((a, b) => b.n - a.n);
+	if (clusters.length < 2) return false;
+	const [a, b] = clusters;
+	if (a.x <= b.x) { app.inlet = { x: a.x, y: a.y }; app.outlet = { x: b.x, y: b.y }; }
+	else { app.inlet = { x: b.x, y: b.y }; app.outlet = { x: a.x, y: a.y }; }
+	return true;
+}
+
+function graphOpts(params) {
+	const ppu = app.view.pxPerUnit;
+	return {
+		snap: SNAP_PX / ppu,
+		mergeDraw: MERGE_DRAW_PX / ppu,
+		mergeReport: Math.max(MERGE_REPORT_MIN, MERGE_REPORT_PX / ppu),
+		resample: RESAMPLE_PX / ppu,
+		scale: params.scale,
+		depth: params.depth,
+		nBase: params.nBase,
+		kc: params.kc,
+		bendLoss: params.bendLoss,
+	};
+}
+
+function recompute(noFallback) {
+	const params = readParams();
+	if (!noFallback) app.messages = [];
+	const items = collectActiveItems();
+
+	if (!noFallback && (!app.inlet || !app.outlet) && items.length && autoPlaceNodes()) {
+		if (!app.reportPaths.some(rp => !rp.remnant)) {
+			app.messages.push('Inlet and outlet placed automatically. Drag either marker to adjust.');
+		}
+	}
+
+	app.graph = buildGraph(items, app.inlet, app.outlet, graphOpts(params));
+	if (!app.inlet || !app.outlet) {
+		if (items.length) app.messages.push('Set both inlet and outlet, or click Auto nodes.');
+	} else if (!app.graph.ok && items.length) {
+		app.messages.push('No connected path joins the inlet and outlet yet.');
+	}
+
+	if (app.graph.ok) {
+		const needBoth = params.compare || params.cmode === 'dq';
+		app.solPrimary = solveNetwork(app.graph, params.law, params.Qtot, params.depth);
+		const altLaw = params.law === 'repo' ? 'draw' : 'repo';
+		app.solAlt = needBoth ? solveNetwork(app.graph, altLaw, params.Qtot, params.depth) : null;
+		app.solDraw = params.law === 'draw' ? app.solPrimary : app.solAlt;
+		app.solRepo = params.law === 'repo' ? app.solPrimary : app.solAlt;
+	} else {
+		app.solPrimary = app.solAlt = app.solDraw = app.solRepo = null;
+	}
+
+	app.hover = null;
+	renderStatic();
+	renderFrame();
+	renderResults();
+	if (el.tooltip) el.tooltip.style.display = 'none';
+}
+
+function applyHeaderDefaults(header, paths) {
+	app.depthFromReport = header.depth !== null;
+	if (header.depth !== null) el.depth.value = header.depth;
+	if (header.q !== null) el.Qtot.value = header.q;
+	if (header.n !== null) el.nBase.value = header.n;
+	let wMean = header.wMean;
+	if (wMean === null) {
+		let sum = 0, cnt = 0;
+		for (const rp of paths) {
+			if (rp.remnant) continue;
+			for (let i = 0; i < rp.wArr.length; i++) { sum += rp.wArr[i]; cnt++; }
+		}
+		if (cnt) wMean = sum / cnt;
+	}
+	if (wMean !== null && wMean > 0) el.brushW.value = Number(wMean.toFixed(2));
+	el.scale.value = 1;
+}
+
+function buildReport(silent, seedHeader) {
+	const text = el.input.value;
+	const params = readParams();
+	if (!text.trim()) {
+		app.reportPaths = [];
+		app.header = null;
+		app.depthFromReport = false;
+		app.lastText = '';
+		if (!app.strokes.length) {
+			app.view = { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH };
+			app.inlet = app.outlet = null;
+			for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
+			el.cmode.value = 'q';
+		}
+		recompute(false);
+		return;
+	}
+	const reaches = parseReaches(text);
+	const paths = buildReportPaths(reaches, params.ds);
+	if (!paths.length) {
+		if (!silent) alert('Paste report lines: series x= and series y= (or series kappa= with series w=).');
+		return;
+	}
+	const isNew = seedHeader && text !== app.lastText;
+	app.reportPaths = paths;
+	app.lastText = text;
+	if (isNew) {
+		app.header = parseHeader(text);
+		applyHeaderDefaults(app.header, paths);
+		app.view = fitBounds(paths, app.strokes, params.ws, CW, CH);
+		app.inlet = app.outlet = null;
+		app.switchedToFlowOnce = false;
+		if (!app.strokes.length && paths.some(rp => !rp.remnant && rp.series.v && rp.series.v.length)) {
+			el.cmode.value = 'v';
+		}
+	}
+	recompute(false);
+}
+
+function setMode(mode) {
+	app.mode = mode;
+	for (const btn of document.querySelectorAll('.modeBtn')) {
+		btn.classList.toggle('active', btn.dataset.mode === mode);
+	}
+	el.c.style.cursor = mode === 'inspect' ? 'default' : 'crosshair';
+	renderStatic();
+	renderFrame();
+}
+
+function pointerScreen(e) {
+	const r = el.c.getBoundingClientRect();
+	return { sx: (e.clientX - r.left) * CW / r.width, sy: (e.clientY - r.top) * CH / r.height };
+}
+
+function init() {
+	const ids = ['input', 'go', 'autoBtn', 'fitBtn', 'undoBtn', 'clearDrawnBtn', 'clearAllBtn', 'exportBtn',
+		'legend', 'Qtot', 'brushW', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale',
+		'cmode', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
+		'showFlowWidth', 'showNodes', 'c', 'res', 'tooltip'];
+	for (const id of ids) el[id] = $(id);
+	if (!el.c || typeof el.c.getContext !== 'function') return;
+
+	dpr = Math.min(window.devicePixelRatio || 1, 2);
+	el.c.width = CW * dpr;
+	el.c.height = CH * dpr;
+	viewCtx = el.c.getContext('2d');
+	bufCanvas = document.createElement('canvas');
+	bufCanvas.width = CW * dpr;
+	bufCanvas.height = CH * dpr;
+	bufCtx = bufCanvas.getContext('2d');
+
+	for (const btn of document.querySelectorAll('.modeBtn')) {
+		btn.addEventListener('click', () => setMode(btn.dataset.mode));
+	}
+	el.go.addEventListener('click', () => buildReport(false, true));
+	el.autoBtn.addEventListener('click', () => {
+		if (autoPlaceNodes()) {
+			app.messages = ['Inlet and outlet placed automatically. Drag markers to adjust.'];
+			recompute(true);
+		} else {
+			app.messages = ['Automatic placement needs an active reach or two separate stroke ends.'];
+			recompute(true);
+		}
+	});
+	el.fitBtn.addEventListener('click', () => {
+		app.view = fitBounds(app.reportPaths, app.strokes, readParams().ws, CW, CH);
+		renderStatic();
+		renderFrame();
+	});
+	el.undoBtn.addEventListener('click', () => {
+		if (!app.strokes.length) return;
+		app.strokes.pop();
+		recompute(false);
+	});
+	el.clearDrawnBtn.addEventListener('click', () => {
+		app.strokes = [];
+		app.current = null;
+		app.switchedToFlowOnce = false;
+		if (app.reportPaths.length) { app.inlet = app.outlet = null; }
+		recompute(false);
+	});
+	el.clearAllBtn.addEventListener('click', () => {
+		el.input.value = '';
+		app.reportPaths = [];
+		app.header = null;
+		app.depthFromReport = false;
+		app.lastText = '';
+		app.strokes = [];
+		app.current = null;
+		app.inlet = app.outlet = null;
+		app.switchedToFlowOnce = false;
+		app.view = { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH };
+		for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
+		el.cmode.value = 'q';
+		recompute(false);
+	});
+	el.exportBtn.addEventListener('click', () => {
+		const a = document.createElement('a');
+		a.download = 'river-data-view.png';
+		a.href = bufCanvas.toDataURL('image/png');
+		a.click();
+	});
+
+	for (const id of ['Qtot', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale']) {
+		el[id].addEventListener('change', () => {
+			if (id === 'depth') app.depthFromReport = false;
+			recompute(false);
+		});
+	}
+	el.cmode.addEventListener('change', () => {
+		if (el.cmode.value === 'dq' && !el.compare.checked) {
+			el.compare.checked = true;
+			recompute(false);
+			return;
+		}
+		renderStatic();
+		renderFrame();
+	});
+	el.ds.addEventListener('change', () => { if (app.reportPaths.length) buildReport(true, false); });
+	for (const id of ['ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels', 'showFlowWidth', 'showNodes']) {
+		el[id].addEventListener('change', () => { renderStatic(); renderFrame(); });
+	}
+	el.input.addEventListener('input', () => {
+		clearTimeout(app.pasteTimer);
+		app.pasteTimer = setTimeout(() => {
+			const t = el.input.value;
+			if (!t.trim() || t.includes('series ') || t.includes('series#')) buildReport(true, true);
+		}, 350);
+	});
+
+	el.c.addEventListener('pointerdown', e => {
+		if (e.button !== 0) return;
+		const { sx, sy } = pointerScreen(e);
+		const pw = toWorld(sx, sy, app.view);
+		if (app.inlet && dist(toScreen(app.inlet, app.view), { x: sx, y: sy }) < NODE_GRAB_PX) {
+			app.dragNode = 'inlet';
+			el.c.setPointerCapture(e.pointerId);
+			el.tooltip.style.display = 'none';
+			return;
+		}
+		if (app.outlet && dist(toScreen(app.outlet, app.view), { x: sx, y: sy }) < NODE_GRAB_PX) {
+			app.dragNode = 'outlet';
+			el.c.setPointerCapture(e.pointerId);
+			el.tooltip.style.display = 'none';
+			return;
+		}
+		if (app.mode === 'inlet') { app.inlet = pw; recompute(true); return; }
+		if (app.mode === 'outlet') { app.outlet = pw; recompute(true); return; }
+		if (app.mode !== 'draw') return;
+		app.drawing = true;
+		app.current = { pts: [pw], W: readParams().brushW };
+		el.c.setPointerCapture(e.pointerId);
+		el.tooltip.style.display = 'none';
+		renderFrame();
+	});
+
+	el.c.addEventListener('pointermove', e => {
+		const { sx, sy } = pointerScreen(e);
+		app.pointer.active = true;
+		app.pointer.sx = sx;
+		app.pointer.sy = sy;
+		const pw = toWorld(sx, sy, app.view);
+		if (app.dragNode) {
+			if (app.dragNode === 'inlet') app.inlet = pw; else app.outlet = pw;
+			renderStatic();
+			renderFrame();
+			return;
+		}
+		if (app.drawing && app.current) {
+			const last = toScreen(app.current.pts[app.current.pts.length - 1], app.view);
+			if (Math.hypot(sx - last.x, sy - last.y) >= 2) {
+				app.current.pts.push(pw);
+				renderFrame();
+			}
+			return;
+		}
+		const onMarker = (app.inlet && dist(toScreen(app.inlet, app.view), { x: sx, y: sy }) < NODE_GRAB_PX) ||
+			(app.outlet && dist(toScreen(app.outlet, app.view), { x: sx, y: sy }) < NODE_GRAB_PX);
+		el.c.style.cursor = onMarker ? 'grab' : app.mode === 'inspect' ? 'default' : 'crosshair';
+		app.hover = hitTest(sx, sy, app, readParams());
+		renderFrame();
+		updateTooltip(e.clientX, e.clientY);
+	});
+
+	const finishPointer = cancel => {
+		if (app.dragNode) {
+			app.dragNode = null;
+			recompute(true);
+			return;
+		}
+		if (!app.drawing) return;
+		app.drawing = false;
+		const cur = app.current;
+		app.current = null;
+		if (cancel || !cur || cur.pts.length < 2) { renderFrame(); return; }
+		let lenPx = 0;
+		for (let i = 1; i < cur.pts.length; i++) lenPx += dist(cur.pts[i], cur.pts[i - 1]) * app.view.pxPerUnit;
+		if (lenPx < 6) { renderFrame(); return; }
+		app.strokes.push(cur);
+		const note = [];
+		if (app.reportPaths.length && !app.switchedToFlowOnce && REPORT_ONLY_MODES.has(el.cmode.value)) {
+			el.cmode.value = 'q';
+			app.switchedToFlowOnce = true;
+			note.push('Switched Color by to Q (solved) so the drawn channel split is visible.');
+		}
+		app.messages = note;
+		recompute(note.length > 0 && !!app.inlet && !!app.outlet);
+	};
+	el.c.addEventListener('pointerup', () => finishPointer(false));
+	el.c.addEventListener('pointercancel', () => finishPointer(true));
+	el.c.addEventListener('pointerleave', () => {
+		app.pointer.active = false;
+		if (!app.drawing && !app.dragNode) {
+			app.hover = null;
+			renderFrame();
+			el.tooltip.style.display = 'none';
+		}
+	});
+
+	window.addEventListener('keydown', e => {
+		const tag = document.activeElement && document.activeElement.tagName;
+		if (e.key === 'Escape' && app.drawing) { finishPointer(true); return; }
+		if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
+		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && app.strokes.length) {
+			e.preventDefault();
+			app.strokes.pop();
+			recompute(false);
+		}
+	});
+
+	setMode('draw');
+	recompute(false);
+}
+
+if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') init();
 </script>
 </body>
 </html>
