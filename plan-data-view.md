@@ -2,7 +2,7 @@
 
 ## Scope
 
-`prototype/curve/river-central-line-data-view.html` is a single-file, offline (`file://`), build-free viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). It keeps the main simulation (`index.html` and root scripts) unchanged and preserves the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
+`prototype/curve/river-central-line-data-view.html` is a single-file viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). It works offline (`file://`) and build-free by loading the repository's own classic scripts (`../../map.js`, `../../law.js`, `../../curve.js`, `../../river.js`, `../../water.js`) ahead of its single inline `<script>` tag — reusing `LAW`, `CURVE`, `RIVER`, and `WATER` directly with no duplicated formulas. It keeps the main simulation (`index.html` and root scripts) unchanged and preserves the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
 
 Design elements adopted from the companion prototypes:
 
@@ -24,8 +24,8 @@ Omitted or replaced from those prototypes: single-reach-only parsing, `kappa`-on
 ## Report parsing and defaults
 
 - `parseReaches(text)` returns an array sorted by reach index: `{ index, closed, remnant, dock, q0, series }`. `parseNums` ignores empty strings, optional brackets/commas, and truncates at the first non-finite value.
-- `parseHeader(text)` extracts optional metadata from `REPORT.settings` and `REPORT.river` lines: `depth`, `q` (from `river q=` or `q0=`), `n` (roughness), `wMean`, `ds` (when present).
-- When a new report is built, hydraulic inputs (`Total Q`, `Brush width`, `Depth`, `Manning n`, `Scale = 1`) seed from the parsed header values when present. On a blank canvas, defaults match `draw.html` (`Q = 120`, `W = 40`, `depth = 2.5`, `n = 0.03`, `scale = 2`).
+- `parseHeader(text)` extracts optional metadata from `REPORT.settings` (`sim dt=`, `world depth=`, `river q= n= erode= bendX= depositTurn= curvKnee= curvScale= source= cap= deposit=`) and `REPORT.river` (`q0=`, `wMean=`).
+- When a new report is built, hydraulic inputs (`Total Q`, `Brush width`, `Depth`, `Manning n`, `Scale = 1`) and the collapsible `Sim law` inputs (`dt`, `erode`, `bendX`, `κ knee`, `κ scale`, `deposit`, `dep turn`, `v_min`, `cap`, `source sat`) seed from the parsed header values when present. On a blank canvas, hydraulic defaults match `draw.html` (`Q = 120`, `W = 40`, `depth = 2.5`, `n = 0.03`, `scale = 2`), and `Sim law` + `Bend loss` initialize from the loaded `LAW` / `RIVER` defaults.
 - Reported per-station discharge is derived as `Q_rep = v * w * depth` when `depth > 0` and `v`, `w` are finite (matching `LAW.speed = q / (w * d)`), otherwise falling back to the reach's `q0` when finite.
 - Retired `remnant` reaches remain visible and hoverable as report segments, and are excluded from the hydraulic graph so they neither create spurious junctions nor divert flow.
 - Top-level DOM setup runs only when a real browser document (`document.querySelectorAll`) is present, keeping `vm`-based parser checks working with a minimal `getElementById` stub.
@@ -51,9 +51,9 @@ Two conductance laws are supported, selected by the `Law` control, with an optio
   - `A = W * d`, `R = A / (W + 2 * d)`
   - `nEff = n * (Rc > 0 ? 1 + kc * (W / Rc) : 1)` (default `kc = 2`)
   - `K = A * R^(2/3) / (nEff * sqrt(L))`
-- **Wide-channel bend loss (`repo`, matching `RIVER.channelConductance`)**:
-  - `L_eff = max(L, 1e-6) + bendLoss * turn * W` (default `bendLoss = 0.5`)
-  - `K = W * d^(5/3) / (n * sqrt(L_eff))`
+- **Wide-channel bend loss (`repo`, via `RIVER.channelConductance`)**:
+  - Evaluates `RIVER.channelConductance(samples, 0, n - 1, n, 1e-6)` with `RIVER.BEND_LOSS` temporarily bound to `Bend loss` (default `RIVER.BEND_LOSS = 0.5`), matching `W * d^(5/3) / (n * sqrt(max(L, 1e-6) + bendLoss * turn * W))`.
+- Edge velocities call `LAW.speed(Q, W, d)`. Temporary overrides to `LAW` and `RIVER.BEND_LOSS` execute inside a save/restore wrapper so globals are never leaked across evaluations.
 
 Zero or non-positive `W`, `d`, `n`, or `L` yield `K = 0` without `NaN`.
 
@@ -68,6 +68,31 @@ Edge discharge is `Q = sign(h_a - h_b) * K * sqrt(|h_a - h_b|)`, which is positi
 5. Per active edge store `Q = |q|`, `dir = q >= 0 ? [a, b] : [b, a]`, `share = Qt > 0 ? Q / Qt : 0`, `v = Q / (W * d)` (0 if `W * d <= 0`), and `dh = |h[a] - h[b]|`. Self-loops get `Q = 0`.
 
 When `Compare` is enabled, both laws run and store per-edge primary and alternate `Q`, `v`, `K`, and `ΔQ = Q_repo − Q_draw`, plus summary `H_draw`, `H_repo`, and `max |ΔQ|`. Adaptive number formatting (`fmtNum`) prevents small simulation values (such as `0.020`) from rounding to `0.0`.
+
+## Erosion–deposition balance debug views
+
+All balance-factor view modes share a single fixed RGB scale: **`0` = red (erosion), `1` = green (neutral / no effect), `2` = blue (deposition)**. Modes whose domain is `0…1` or `1…2` use the matching half of the same ramp so `0`, `1`, and `2` keep identical colors across every mode.
+
+Evaluation runs the exact main-simulation pipeline (`CURVE.measureSpacing`, `CURVE.updateCurvature`, `CURVE.lagCurvature`, `CURVE.bendGains`, `WATER.sectionLength`, `LAW.saturation`, `LAW.balanceFactor`, `LAW.depositionFactor`, `LAW.bendCurvature`, `LAW.erosionDrive`, `LAW.bendResponse`, `LAW.depositionBudget`, `WATER.elasticActivity`) in physical units (`x * scale`, `y * scale`, physical `w`, `d`). Because the offline viewer has no terrain heightmap, `E` and `D` are pre-terrain per-step budgets (excluding `MAP.advanceCost` and `MAP.fillCost`).
+
+- **Continuity and direction**: for report reaches at `scale = 1`, `series kappa=` and `series kappaLag=` are reused when present and `CURVE` fills missing curves/gains on the full continuous reach so splitting a reach at a drawn-stroke junction does not zero `κ` or reset `κ_lag` at the junction (unless solved flow reverses on that edge, in which case `CURVE` evaluates downstream along the reversed edge). Drawn edges evaluate downstream along their solved flow direction `dir[0] → dir[1]` and map scores back to `pts` order.
+- **Velocity source (`v src`)**: `Auto` (default) uses `series v=` when viewing a report with no drawn strokes and solved `v` once strokes are drawn (or on a blank canvas); `Report` and `Solved` force the respective source when available.
+- **Sediment source**: uses `series load=` (evaluated live against `cap`) or `series saturation=` when present on the reach, otherwise seeds `source sat * cap * span` matching `WATER.seedSediment`.
+
+Modes (under `Color by`):
+
+- `bal_net` (**Net balance, `0…2`**): `E = (straightDrive + bendDrive) * capScale`, `D = LAW.depositionBudget(load, v, dt, depositRate * depFactor, minSpeed)`; `E + D > 0 ? 2 * D / (E + D) : 1`.
+- `bal_curv` (**Curvature erode `κ_eff`, `0…1`**): `1 - clamp(LAW.bendCurvature(κ_eff) / curvScale, 0, 1)` (`0` optimal/max bend erosion, `1` zero bend erosion; `0` at open reach endpoints).
+- `bal_curv_raw` (**Curvature erode raw `κ`, `0…1`**): same normalization applied to `κ` before lag, turn-run gain, and local share.
+- `bal_speed` (**Water speed, `0…2`**): compares the pure speed coefficients `k_e * v` and `k_d / max(v, minSpeed)` where `v_eq² = depositRate / erodeRate`; `2 * v_eq² / (v * v_eff + v_eq²)` (`1` at `v = v_eq` where `k_e * v = k_d / v_eff`, `2` at `v = 0`, `0` as `v → ∞`).
+- `bal_sat` (**Dissolved material, `0…2`**): `2 * sat` (`0` clear water, `1` neutral `sat = 0.5`, `2` saturated `sat = 1`).
+- `bal_bend_dep` (**Bend deposit `r³`, `1…2`**): `1 + r³` where `r = LAW.bendResponse(|κ_eff| * w)`.
+- `bal_gain` (**Turn-run gain, `0…1`**): `1 - gain` from `CURVE.bendGains`.
+- `bal_local` (**Local curvature share, `0…1`**): `1 - (|κ| > 0 ? |κ| / (|κ| + 0.1 * |κ_lag|) : 0)`.
+- `bal_cap` (**Capacity clamp, `0…1`**): `1 - capScale` (`0` unclamped, `1` blocked at capacity).
+- `bal_elastic` (**Elastic activity, `0…1`**): `1 - WATER.elasticActivity(samples, i)`.
+
+In any `bal_*` mode, report reaches render as per-station gradient bank quads, drawn edges render as per-segment gradient strokes (with optional bank outline and flow width), and the nearest-segment tooltip displays a full color-coded factor breakdown (active factor bolded, `v`/`load` source, `v_eq`, `E` straight/bend split, `D` with load-cap notice, `κ_eff`, `r`, and inner-bank weight). Non-balance modes show a single compact `balance` summary row.
 
 ## Rendering
 
@@ -109,13 +134,14 @@ Below the canvas:
 ## Acceptance and validation
 
 - `node experiments/report_test.js` passes without modification.
-- `experiments/data_view_test.js` loads the viewer script in `node:vm` and verifies:
-  1. `parseReaches` and `parseHeader` handle `dock`, `q0`, empty series, brackets/commas, trailing `NaN`, and `REPORT.settings` lines.
+- `experiments/data_view_test.js` loads the root simulation scripts (`map.js`, `law.js`, `curve.js`, `river.js`, `water.js`) and the viewer script in `node:vm` and verifies:
+  1. `parseReaches` and `parseHeader` handle `dock`, `q0`, empty series, brackets/commas, trailing `NaN`, and all `REPORT.settings` law fields.
   2. T-junctions, X-crossings, and single-stroke self-intersections split into expected nodes and edges.
   3. Overlay combining a real `REPORT.river` reach + closed docked loop + drawn bypass stroke creates junctions and connects to inlet/outlet; retired remnants stay excluded from the active graph.
-  4. Both `draw` and `repo` conductance laws match hand-computed `K` and solve accurately at both large (`Q = 120`) and small (`Q = 0.02`) scales with `|ΣQ_in − ΣQ_out| < 1e-8 * Q` at every internal junction and `Q_in ≈ Q_out ≈ Q_tot`.
+  4. Both `draw` and `repo` conductance laws match hand-computed `K` and `RIVER.channelConductance`, solving accurately at both large (`Q = 120`) and small (`Q = 0.02`) scales with `|ΣQ_in − ΣQ_out| < 1e-8 * Q` at every internal junction and `Q_in ≈ Q_out ≈ Q_tot`.
   5. Peeled dead-end chains carry exact `Q = 0`.
   6. `nodeCurrents` reports exact incoming, outgoing, zero-flow, and balance entries; `hitTest` prioritizes nodes over segments and finds exact closest projected point on the nearest segment.
+  7. Balance-factor evaluation matches `LAW`, `CURVE`, and `WATER` directly (including `bal_sat` at `0 / 0.5 / 1 → 0 / 1 / 2`, `bal_speed` at `0 / v_eq / high → 2 / 1 / →0`, `bal_curv` straight → `1` and tight bend → `→0`, `bal_net` neutral at `sat = 0.5` straight, global `LAW` restoration after `withSimLaw`, and continuous `κ_lag` across a junction split on a report reach).
 - `node --check` passes on the extracted viewer script and test script.
 
 ### Manual pass list
