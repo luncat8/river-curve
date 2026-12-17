@@ -14,6 +14,8 @@ const GLASS_PANEL = {
 		{ key: 'layers', label: 'Crossings', min: 0, max: 8, step: 1, format: v => String(Math.round(v)) },
 		{ key: 'mercuryF0', label: 'Mercury F0', min: 0.55, max: 0.85, step: 0.01, format: v => v.toFixed(2) },
 		{ key: 'waterAbsorption', label: 'Water absorb', min: 0, max: 8.0, step: 0.1, format: v => v.toFixed(1) },
+		{ key: 'channelDepth', label: 'Channel depth', min: 0, max: 0.12, step: 0.005, format: v => v.toFixed(3) },
+		{ key: 'freeboard', label: 'Freeboard', min: 0, max: 0.04, step: 0.002, format: v => v.toFixed(3) },
 	],
 
 	el(tag, cls, text) {

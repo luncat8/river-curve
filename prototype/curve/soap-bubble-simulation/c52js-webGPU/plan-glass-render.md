@@ -6,8 +6,9 @@ The default view renders the simulation top-down: a terrain raster, film lines
 and gas fills (`render.js` builds a 2D draw list, `webgpu.js` runs it through
 six 2D pipelines). How do we render the gas figures as glass soap bubbles — gas
 amount → pressure → a membrane that rises, tallest away from its pinned edges —
-and the water figures as a thick, mercury-like liquid layer, without touching
-the default renderer, the simulation, the 2D interaction or the terrain?
+and the water figures as a mercury pool lying in a channel that is carved below
+the surrounding ground, without touching the default renderer, the simulation,
+the 2D interaction or the terrain?
 
 ## Why the material needs a camera and a light
 
@@ -209,19 +210,26 @@ CCW triangles swap `(i1, i2)` so upward faces stay CCW in world space.
   meshes. Both outer (`h`) and inner (`(1 - wall) * h`) layers are emitted,
   with `wall` applied in the vertex shader so tuning `wall` (including `0`)
   requires no geometry rebuild.
-- **Water → a thick mercury sheet.** Because `map.js` holds no per-cell water
-  amount, `sim.erosion.wetMask` is refreshed only on smoothing steps, and
-  `sim.erosion` is `null` in the `river` scene, `glass/relief.js` calls
-  `EROSION.updateWetMask` into its own preallocated `wetScratch` (zero mutation
-  of `sim`, exact match to `EROSION.measure` and `suite-terrain.js`). On wet
-  cells, compute the integer/chamfer distance `dist` to the nearest dry cell
-  and a locally smoothed bank-rim elevation (respecting the downhill `±tilt`
-  slope so the sheet stays level locally instead of pooling at the bottom edge).
-  Set `depth = max(baseDepth, localBank - bed) + meniscusAmp * exp(-dist / meniscusWidth)`
-  for `wet === 1` and `depth === 0` strictly for `wet === 0`, closing the
-  wet-cell ledger exactly (`count(depth > 0) === count(wet === 1)` and interior
-  4-neighbor wet count equals `EROSION.measure().wetCells`). Extrude the sheet
-  over wet grid quads with vertical rim skirts at wet/dry transitions.
+- **Water → a mercury pool inside a carved channel.** Because `map.js` holds no
+  per-cell water amount, `sim.erosion.wetMask` is refreshed only on smoothing
+  steps, and `sim.erosion` is `null` in the `river` scene, `glass/relief.js`
+  calls `EROSION.updateWetMask` into its own preallocated `wetScratch` (zero
+  mutation of `sim`, exact match to `EROSION.measure` and `suite-terrain.js`).
+  On wet cells, compute the chamfer distance `dist` to the nearest dry cell and
+  a U-shaped cross-section from it: with `u = clamp((dist - 1) / poolWidth, 0, 1)`
+  and `poolWidth = 0.8 * maxDist`, the carve is
+  `freeboard + channelDepth * (1 - (1 - u)^2)` — steep at the shore, zero slope
+  at the thalweg. The terrain mesh subtracts that carve on wet vertices only, so
+  the bed drops below the banks, the dry ground keeps its height, and the
+  wet/dry triangle becomes the visible cut wall. The water surface is
+  `bed + tilt - freeboard`, i.e. below the surrounding ground, and the pool
+  depth is `carve - freeboard` plus `meniscusAmp * exp(-dist / meniscusWidth)`
+  at the contact line, floored by `baseDepth`; `depth === 0` strictly for
+  `wet === 0`, closing the wet-cell ledger exactly (`count(depth > 0) ===
+  count(wet === 1)` and interior 4-neighbor wet count equal to
+  `EROSION.measure().wetCells`). The carve is versioned so the terrain cache
+  rebuilds only when the wet mask or the channel dials change. Extruded quads
+  carry the surface, with short rim skirts at wet/dry transitions.
 - **Film lines and walls → ribbons.** Narrow bevelled 3D strips along live film
   and vessel wall edges sitting just above the local bed (or `y = 0` on
   non-river scenes) so junctions, pins and the rounded-rect wall stay crisp
@@ -274,6 +282,16 @@ liquid-metal constants: `waterIor = 1.33`, metallic-weighted `mercuryF0 = 0.72`
 derived `depth`, zero iridescence, a darkened Fresnel/grazing rim, and a bright
 highlighted meniscus band within `meniscusWidth` of the wet/dry contact line.
 
+The surface is **still**: no wave or ripple animation, because the shape has to
+come from the carving rather than from noise. Mercury reads from the
+combination of a flat near-black body where the pool is deep (absorption over
+`depth`), the sky reflection rising at grazing angles, one narrow sun lobe, and
+a damp-earth tint on the cut itself — `terrain()` compares the interpolated
+vertex height against `groundAt(cell)` and darkens wherever the vertex sits
+below the uncarved ground, so the channel walls and floor read as wet soil
+instead of a hole. `channelDepth` and `freeboard` are panel dials, so the
+recess can be tuned live.
+
 ### Gallery mode
 
 Renders the same material on hand-placed hollow shells — `1`, `4` and `32`
@@ -303,11 +321,14 @@ invariant tests without simulation state in the way.
   absorption is monotone in chord length / density; `dispersion === 0` (with
   `iridescence === 0` and neutral tint) collapses R/G/B channel differences to
   zero; every pixel finite; two runs byte-identical.
-- **V3 — mercury water.** Depth → thickness, per-metre absorption, metallic
-  `f0`, dark rim, meniscus band.
-  Gate: absorption monotone in depth, dry cells untouched, meniscus band width
-  within 1 cell/pixel of its declared `meniscusWidth`, and the depth field
-  closes against the wet-cell mask and `EROSION.measure().wetCells`.
+- **V3 — mercury water in a carved channel.** Depth → thickness, per-metre
+  absorption, metallic `f0`, dark rim, meniscus band, concave carve on wet
+  vertices only.
+  Gate: absorption monotone in depth, dry cells untouched in height and colour,
+  carve zero on dry cells and monotone/concave along the cross-section, water
+  surface never above the bank, meniscus band width within 1 cell/pixel of its
+  declared `meniscusWidth`, and the depth field closes against the wet-cell mask
+  and `EROSION.measure().wetCells`.
 - **V4 — live view and interaction.** Orbit, dolly, reset, sun/material/layers
   controls, live read-only snapshot each frame, split timing readout.
   Gate: orbiting leaves `simStateHash` unchanged; repeated frames at fixed sim,

@@ -119,21 +119,75 @@ test('V3 water solver matches EROSION.measure ledger, respects meniscus width, a
 		if (!relief.wetScratch.wetMask[i]) assert.equal(relief.waterDepth[i], 0);
 	}
 
-	// Custom wet mask: meniscus peak sits on shore cell and decays to 0 beyond meniscusWidth
+	// Custom wet mask: a recessed U-shaped channel with a freeboard step at the bank
 	const nx = 24, ny = 24;
 	const h = new Float32Array(nx * ny).fill(0.2);
 	const wet = new Uint8Array(nx * ny);
 	for (let y = 6; y < 18; y++) for (let x = 6; x < 18; x++) wet[y * nx + x] = 1;
-	GLASS_RELIEF.solveWaterFromMask(relief, nx, ny, h, wet, 0, { baseWaterDepth: 0.02, meniscusAmp: 0.01, meniscusWidth: 3 });
-	assert.equal(relief.waterDist[12 * nx + 6], 1);
-	assert.ok(relief.waterDist[12 * nx + 12] >= 6);
-	assert.ok(relief.waterDepth[12 * nx + 6] > relief.waterDepth[12 * nx + 12], 'shore meniscus raises rim above interior');
-	assert.ok(Math.abs(relief.waterDepth[12 * nx + 6] - 0.03) < 1e-6, 'shore meniscus equals mAmp');
-	assert.ok(Math.abs(relief.waterDepth[12 * nx + 9] - (0.02 + 0.01 * Math.exp(-1))) < 1e-6, 'meniscus decays by 1/e at mW');
+	const wp = { baseWaterDepth: 0.02, meniscusAmp: 0.01, meniscusWidth: 3, channelDepth: 0.045, freeboard: 0.012 };
+	GLASS_RELIEF.solveWaterFromMask(relief, nx, ny, h, wet, 0, wp);
+	const shore = 12 * nx + 6;
+	const centre = 12 * nx + 12;
+	assert.equal(relief.waterDist[shore], 1);
+	assert.ok(relief.waterDist[centre] >= 6);
+	assert.ok(Math.abs(relief.waterCarve[shore] - wp.freeboard) < 1e-6, 'shore carve equals the freeboard step');
+	assert.ok(Math.abs(relief.waterCarve[centre] - (wp.freeboard + wp.channelDepth)) < 1e-6, 'channel floor reaches freeboard + channelDepth');
+	for (let x = 7; x <= 12; x++) {
+		const a = 12 * nx + x - 1;
+		const b = 12 * nx + x;
+		const c = 12 * nx + x + 1;
+		assert.ok(relief.waterCarve[b] >= relief.waterCarve[a] - 1e-9, 'carve deepens inward');
+		if (x < 12) assert.ok(relief.waterCarve[c] - relief.waterCarve[b] <= relief.waterCarve[b] - relief.waterCarve[a] + 1e-9, 'cross-section is concave (wall steep, floor flat)');
+	}
+	assert.ok(relief.waterDepth[centre] > relief.waterDepth[shore], 'channel floor is deeper than the bank');
+	assert.ok(relief.waterSurface[centre] < h[centre] - 1e-4, 'water surface sits below the surrounding ground');
+	for (let i = 0; i < h.length; i++) {
+		if (wet[i]) {
+			assert.ok(relief.waterSurface[i] <= h[i] + 1e-9, 'water never rises above the bank');
+			assert.ok(Math.abs(relief.waterDepth[i] - (relief.waterSurface[i] - (h[i] - relief.waterCarve[i]))) < 1e-6, 'depth closes against surface and carved bed');
+		} else {
+			assert.equal(relief.waterCarve[i], 0, 'dry ground is never carved');
+		}
+	}
+	GLASS_RELIEF.update(relief, sim, sim.getFaceLoops(), GLASS.defaultParams());
+	assert.ok(relief.carveVer > 0, 'carve version advances for the terrain cache');
 	GLASS_GEOM.buildWater(geom, {
 		cx: 100, cy: 100, hx: 100, hy: 100, map: { heights: h, tilt: 0 },
 	}, relief, 100);
-	assert.equal(geom.waterCellQuads, 12 * 12);
+	assert.equal(geom.waterCellQuads, relief.wetCount);
+});
+
+test('terrain mesh carves only wet cells, so the pool sits below the banks', () => {
+	const { SIM, GLASS_RELIEF, GLASS_GEOM, GLASS } = loadGlassSandbox();
+	const sim = SIM.create(536, 900, Object.assign(SIM.defaultParams(), SIM.erosionDefaults()), 99);
+	sim.reset('lab');
+	for (let i = 0; i < 10; i++) sim.frame(1 / 60);
+	const params = GLASS.defaultParams();
+	const relief = GLASS_RELIEF.create(32);
+	const geom = GLASS_GEOM.create();
+	GLASS_RELIEF.update(relief, sim, sim.getFaceLoops(), params);
+	GLASS_GEOM.buildTerrain(geom, sim, params.hScale, relief);
+	assert.equal(geom.terrainV.n, sim.map.nx * sim.map.ny * GLASS_GEOM.STRIDE_TERRAIN, 'one vertex per map cell');
+	const wet = relief.wetScratch.wetMask;
+	const vd = geom.terrainV.data;
+	const hScale = params.hScale;
+	const nx = sim.map.nx;
+	const ny = sim.map.ny;
+	const tilt = sim.map.tilt > 0 ? sim.map.tilt : 0;
+	const lastY = Math.max(ny - 1, 1);
+	let wetDropped = 0;
+	let dryMoved = 0;
+	for (let i = 0; i < wet.length; i++) {
+		const tiltY = tilt * (1 - (2 * Math.floor(i / nx)) / lastY);
+		const expected = (sim.map.heights[i] + tiltY) * hScale - (wet[i] ? relief.waterCarve[i] * hScale : 0);
+		const got = vd[i * GLASS_GEOM.STRIDE_TERRAIN + 1];
+		if (wet[i] && relief.waterCarve[i] > 0) wetDropped++;
+		if (!wet[i] && Math.abs(got - expected) > 1e-2) dryMoved++;
+	}
+	assert.ok(wetDropped > 100, `carved ${wetDropped} wet vertices`);
+	assert.equal(dryMoved, 0, 'dry vertices keep the terrain height');
+	GLASS_GEOM.buildTerrain(geom, sim, params.hScale, relief);
+	assert.equal(geom.terrainDirty, false, 'unchanged carve and bed skip the rebuild');
 });
 
 test('WGSL shaders match struct layout, entry points, and non-uniform sampling invariants', () => {

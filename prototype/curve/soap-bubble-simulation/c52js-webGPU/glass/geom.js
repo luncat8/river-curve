@@ -65,6 +65,7 @@ const GLASS_GEOM = {
 			terrainVer: -1,
 			terrainTilt: NaN,
 			terrainHScale: NaN,
+			terrainCarveVer: -1,
 			terrainHeightDirty: true,
 			terrainH: new Float32Array(0),
 			terrainH0: new Float32Array(0),
@@ -386,7 +387,7 @@ const GLASS_GEOM = {
 		return (h0 + (h1 - h0) * ty + tiltY) * hScale;
 	},
 
-	buildTerrain(g, sim, hScale) {
+	buildTerrain(g, sim, hScale, relief) {
 		const isRiver = !!sim && SIM.isRiverScene(sim.scene) && !!sim.map;
 		g.terrainDirty = false;
 		g.terrainHeightDirty = false;
@@ -408,6 +409,7 @@ const GLASS_GEOM = {
 			g.terrainIsDish = true;
 			g.terrainMap = null;
 			g.terrainHScale = hScale;
+			g.terrainCarveVer = -1;
 			g.terrainVer = key;
 			const x0 = sim.cx - sim.hx;
 			const y0 = sim.cy - sim.hy;
@@ -457,8 +459,10 @@ const GLASS_GEOM = {
 		const map = sim.map;
 		const tilt = map.tilt > 0 ? map.tilt : 0;
 		const ver = sim.mapVersion | 0;
+		const carve = relief && relief.hasWater ? relief.waterCarve : null;
+		const carveVer = carve ? relief.carveVer : -1;
 		if (!g.terrainIsDish && g.terrainMap === map && g.terrainVer === ver
-			&& g.terrainTilt === tilt && g.terrainHScale === hScale) {
+			&& g.terrainTilt === tilt && g.terrainHScale === hScale && g.terrainCarveVer === carveVer) {
 			return;
 		}
 		g.terrainIsDish = false;
@@ -466,6 +470,7 @@ const GLASS_GEOM = {
 		g.terrainVer = ver;
 		g.terrainTilt = tilt;
 		g.terrainHScale = hScale;
+		g.terrainCarveVer = carveVer;
 		const nx = map.nx;
 		const ny = map.ny;
 		const count = nx * ny;
@@ -496,11 +501,16 @@ const GLASS_GEOM = {
 				const i = row + ix;
 				const ixL = ix > 0 ? ix - 1 : 0;
 				const ixR = ix + 1 < nx ? ix + 1 : nx - 1;
-				const yC = (h[i] + tiltY) * hScale;
-				const yL = (h[row + ixL] + tiltY) * hScale;
-				const yR = (h[row + ixR] + tiltY) * hScale;
-				const yU = (h[iyU * nx + ix] + tiltU) * hScale;
-				const yD = (h[iyD * nx + ix] + tiltD) * hScale;
+				const cC = carve ? carve[i] : 0;
+				const cL = carve ? carve[row + ixL] : 0;
+				const cR = carve ? carve[row + ixR] : 0;
+				const cU = carve ? carve[iyU * nx + ix] : 0;
+				const cD = carve ? carve[iyD * nx + ix] : 0;
+				const yC = (h[i] + tiltY - cC) * hScale;
+				const yL = (h[row + ixL] + tiltY - cL) * hScale;
+				const yR = (h[row + ixR] + tiltY - cR) * hScale;
+				const yU = (h[iyU * nx + ix] + tiltU - cU) * hScale;
+				const yD = (h[iyD * nx + ix] + tiltD - cD) * hScale;
 				const gx = (yR - yL) / (Math.max(ixR - ixL, 1) * cellW);
 				const gz = (yD - yU) * invDz;
 				const invL = 1 / Math.hypot(gx, 1, gz);
@@ -633,7 +643,7 @@ const GLASS_GEOM = {
 				const sC = surf[i];
 				const dC = depth[i];
 				const kC = dist[i];
-				const bedY = (heights[i] + tiltY) * hScale - 0.8;
+				const bedY = (heights[i] + tiltY - (relief.waterCarve ? relief.waterCarve[i] : 0)) * hScale - 0.2;
 
 				const y00 = cornerY(wet, surf, nx, ny, ix, iy, sC, hScale);
 				const y10 = cornerY(wet, surf, nx, ny, ix + 1, iy, sC, hScale);
@@ -1182,7 +1192,7 @@ const GLASS_GEOM = {
 		const showBubbles = !params || params.showBubbles !== false;
 		const showBeads = !params || params.showBeads !== false;
 		if (showTerrain) {
-			GLASS_GEOM.buildTerrain(g, sim, hScale);
+			GLASS_GEOM.buildTerrain(g, sim, hScale, relief);
 		} else {
 			g.terrainV.n = 0;
 			g.terrainI.n = 0;

@@ -12,11 +12,12 @@ const GLASS_RELIEF = {
 	MIN_THETA: 0.14,
 	MEMBRANE_GAIN: 2.0,
 	H_SCALE: 180,
-	BASE_WATER_DEPTH: 0.010,
+	BASE_WATER_DEPTH: 0.008,
 	MAX_WATER_DEPTH: 0.090,
+	CHANNEL_DEPTH: 0.060,
+	FREEBOARD: 0.016,
 	MENISCUS_AMP: 0.006,
 	DEFAULT_MENISCUS_WIDTH: 2.5,
-	BANK_SMOOTH_ITERS: 8,
 	SQRT2: Math.SQRT2,
 
 	create(initialFaces) {
@@ -62,10 +63,13 @@ const GLASS_RELIEF = {
 			wNy: 0,
 			wetScratch: { nx: 0, ny: 0, wetMask: new Uint8Array(0), scanXs: new Float64Array(64) },
 			waterDist: new Float32Array(0),
-			waterBank: new Float32Array(0),
-			waterBankTmp: new Float32Array(0),
 			waterDepth: new Float32Array(0),
 			waterSurface: new Float32Array(0),
+			waterCarve: new Float32Array(0),
+			carveVer: 0,
+			carveSig: 0,
+			channelDepth: GLASS_RELIEF.CHANNEL_DEPTH,
+			freeboard: GLASS_RELIEF.FREEBOARD,
 			wetCount: 0,
 			interiorWetCount: 0,
 			maxWaterDepth: 0,
@@ -118,10 +122,10 @@ const GLASS_RELIEF = {
 		state.wetScratch.ny = ny;
 		state.wetScratch.wetMask = new Uint8Array(n);
 		state.waterDist = new Float32Array(n);
-		state.waterBank = new Float32Array(n);
-		state.waterBankTmp = new Float32Array(n);
 		state.waterDepth = new Float32Array(n);
 		state.waterSurface = new Float32Array(n);
+		state.waterCarve = new Float32Array(n);
+		state.carveSig = 0;
 		state.allocs++;
 	},
 
@@ -518,30 +522,42 @@ const GLASS_RELIEF = {
 		GLASS_RELIEF.ensureWater(state, nx, ny);
 		if (wetMask !== state.wetScratch.wetMask) state.wetScratch.wetMask.set(wetMask);
 		const dist = state.waterDist;
-		const bank = state.waterBank;
-		const tmp = state.waterBankTmp;
 		const depth = state.waterDepth;
 		const surf = state.waterSurface;
+		const carve = state.waterCarve;
 		const baseD = params && params.baseWaterDepth !== undefined ? params.baseWaterDepth : GLASS_RELIEF.BASE_WATER_DEPTH;
 		const mAmp = params && params.meniscusAmp !== undefined ? params.meniscusAmp : GLASS_RELIEF.MENISCUS_AMP;
 		const mW = Math.max(params && params.meniscusWidth !== undefined ? params.meniscusWidth : GLASS_RELIEF.DEFAULT_MENISCUS_WIDTH, 0.25);
+		const gain = Math.max(params && params.channelDepth !== undefined ? params.channelDepth : GLASS_RELIEF.CHANNEL_DEPTH, 0);
+		const free = Math.min(Math.max(params && params.freeboard !== undefined ? params.freeboard : GLASS_RELIEF.FREEBOARD, 0), gain > 0 ? gain : GLASS_RELIEF.FREEBOARD);
 		const s2 = GLASS_RELIEF.SQRT2;
 		const n = nx * ny;
 
 		let wetCount = 0;
+		let sig = 5381;
 		for (let i = 0; i < n; i++) {
-			if (wetMask[i]) {
-				dist[i] = 1e6;
-				bank[i] = heights[i] + baseD;
-				wetCount++;
-			} else {
+			const wet = wetMask[i] ? 1 : 0;
+			sig = (Math.imul(sig, 33) + wet) | 0;
+			if (!wet) {
 				dist[i] = 0;
-				bank[i] = heights[i];
 				depth[i] = 0;
+				carve[i] = 0;
 				surf[i] = heights[i];
+				continue;
 			}
+			dist[i] = 1e6;
+			depth[i] = 0;
+			carve[i] = 0;
+			wetCount++;
 		}
 		state.wetCount = wetCount;
+		state.channelDepth = gain;
+		state.freeboard = free;
+		const key = sig ^ Math.imul(Math.round(gain * 1e5), 2654435761) ^ Math.imul(Math.round(free * 1e5), 40503);
+		if (key !== state.carveSig) {
+			state.carveSig = key;
+			state.carveVer = (state.carveVer + 1) | 0;
+		}
 		if (wetCount === 0) {
 			state.interiorWetCount = 0;
 			state.maxWaterDepth = 0;
@@ -583,28 +599,9 @@ const GLASS_RELIEF = {
 				dist[i] = d;
 			}
 		}
-
-		// smooth local waterline in stored-height space so tilt drives a sloping sheet instead of pooling
-		for (let it = 0; it < GLASS_RELIEF.BANK_SMOOTH_ITERS; it++) {
-			for (let y = 0; y < ny; y++) {
-				const row = y * nx;
-				for (let x = 0; x < nx; x++) {
-					const i = row + x;
-					if (!wetMask[i]) {
-						tmp[i] = heights[i];
-						continue;
-					}
-					let sum = bank[i] * 2;
-					let w = 2;
-					if (x > 0) { sum += bank[i - 1]; w++; }
-					if (x + 1 < nx) { sum += bank[i + 1]; w++; }
-					if (y > 0) { sum += bank[i - nx]; w++; }
-					if (y + 1 < ny) { sum += bank[i + nx]; w++; }
-					tmp[i] = sum / w;
-				}
-			}
-			bank.set(tmp);
-		}
+		let maxDist = 1;
+		for (let i = 0; i < n; i++) if (wetMask[i] && dist[i] > maxDist) maxDist = dist[i];
+		const poolW = Math.max(maxDist * 0.8, 2);
 
 		let interior = 0;
 		let maxD = 0;
@@ -618,6 +615,7 @@ const GLASS_RELIEF = {
 				const i = row + x;
 				if (!wetMask[i]) {
 					depth[i] = 0;
+					carve[i] = 0;
 					surf[i] = heights[i] + tiltY;
 					continue;
 				}
@@ -625,17 +623,23 @@ const GLASS_RELIEF = {
 					&& wetMask[i - 1] && wetMask[i + 1] && wetMask[i - nx] && wetMask[i + nx]) {
 					interior++;
 				}
-				const bed = heights[i];
-				let d = bank[i] - bed;
-				if (d < baseD) d = baseD;
-				else if (d > GLASS_RELIEF.MAX_WATER_DEPTH) d = GLASS_RELIEF.MAX_WATER_DEPTH;
+				// U-shaped cross-section: steep at the shore, flat floor, zero slope at the centre
+				const u = Math.min(Math.max((dist[i] - 1) / poolW, 0), 1);
+				const prof = 1 - (1 - u) * (1 - u);
+				carve[i] = free + gain * prof;
 				const edge = dist[i] > 1 ? dist[i] - 1 : 0;
 				const meniscus = mAmp * Math.exp(-edge / mW);
-				const total = d + meniscus;
-				depth[i] = total;
-				surf[i] = bed + tiltY + total;
-				if (total > maxD) maxD = total;
-				vol += total;
+				const bed = heights[i] + tiltY - carve[i];
+				let d = gain * prof + meniscus;
+				if (d < baseD) d = baseD;
+				else if (d > GLASS_RELIEF.MAX_WATER_DEPTH) d = GLASS_RELIEF.MAX_WATER_DEPTH;
+				const top = heights[i] + tiltY;
+				let surface = bed + d;
+				if (surface > top) surface = top;
+				depth[i] = surface - bed;
+				surf[i] = surface;
+				if (depth[i] > maxD) maxD = depth[i];
+				vol += depth[i];
 			}
 		}
 		state.interiorWetCount = interior;

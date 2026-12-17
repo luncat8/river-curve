@@ -269,6 +269,11 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 			t = h / 0.15;
 		}
 		col = terrainRamp(t);
+		let cut = groundAt(cell) - i.world.y / max(u.terrainB.z, 1e-6);
+		if (cut > 0.0003) {
+			let wetness = clamp(cut / 0.02, 0.0, 1.0);
+			col = mix(col, mix(vec3<f32>(38.0, 44.0, 46.0), vec3<f32>(18.0, 24.0, 28.0), wetness), 0.55 + 0.35 * wetness);
+		}
 		if (isEro) {
 			let hx = (hAt(rt) - hAt(lt)) * invDx;
 			let hy = (hAt(dn) - hAt(up)) * invDy;
@@ -379,36 +384,36 @@ struct WaterVO {
 }
 
 @fragment fn fs_water(i : WaterVO) -> @location(0) vec4<f32> {
+	// still surface: no wave animation, the shape of the pool comes from the carved bed
 	let depth = max(i.info.x, 0.0);
 	let dist = i.info.y;
-	let time = u.camPos.w;
 	let isSkirt = dist < 0.75;
-	let ripFade = select(clamp((dist - 1.0) * 0.25, 0.0, 1.0), 0.0, isSkirt);
-	let rx = sin(i.world.x * 0.14 + time * 1.4) * cos(i.world.z * 0.11 - time * 1.1) * 0.022 * ripFade;
-	let rz = cos(i.world.x * 0.10 - time * 1.2) * sin(i.world.z * 0.16 + time * 0.9) * 0.022 * ripFade;
-	let N = safeNorm(i.normal + vec3<f32>(rx, 0.0, rz));
+	let N = safeNorm(i.normal);
 	let V = safeNorm(u.camPos.xyz - i.world);
 	let L = safeNorm(u.sunDir.xyz);
 	let ndv = clamp(dot(N, V), 0.0, 1.0);
 
 	let f0 = max(dielectricF0(u.waterA.x), clamp(u.waterA.y, 0.55, 0.85));
 	let F = fresnelSchlick(ndv, f0);
-	let refl = evalSky(reflect(-V, N), L, u.sunDir.w, u.glassB.w) * vec3<f32>(0.86, 0.91, 0.96);
+	let refl = evalSky(reflect(-V, N), L, u.sunDir.w, u.glassB.w) * vec3<f32>(0.84, 0.90, 0.97);
 
-	let trans = exp(-clamp(depth * 22.0 * max(u.waterA.z, 0.0), 0.0, 24.0));
-	let body = mix(vec3<f32>(0.025, 0.032, 0.048), vec3<f32>(0.34, 0.42, 0.50), trans);
-	let rimDark = 1.0 - 0.52 * pow(max(1.0 - ndv, 1e-6), 2.8);
+	// Beer-Lambert over the pool depth: shallow water shows the bed, deep water goes near black
+	let trans = exp(-clamp(depth * 34.0 * max(u.waterA.z, 0.0), 0.0, 26.0));
+	let body = mix(vec3<f32>(0.016, 0.019, 0.024), vec3<f32>(0.30, 0.34, 0.38), trans);
+	let graze = pow(max(1.0 - ndv, 1e-6), 3.0);
+	let rimDark = 1.0 - 0.45 * pow(max(1.0 - ndv, 1e-6), 2.4);
 
 	let mW = max(u.waterA.w, 0.25);
 	let mRaw = select(clamp(1.0 - max(dist - 1.0, 0.0) / mW, 0.0, 1.0), 0.85, isSkirt);
 	let meniscus = mRaw * mRaw * (3.0 - 2.0 * mRaw);
-	let spec = sunLobe(V, N, L, 180.0, u.sunDir.w) * (0.95 + 0.45 * meniscus);
+	let spec = sunLobe(V, N, L, 240.0, u.sunDir.w) * (0.9 + 0.5 * meniscus);
 
-	var col = mix(body, refl * (0.45 + 0.55 * trans), F) * rimDark;
-	col += vec3<f32>(0.24, 0.29, 0.36) * meniscus * (0.55 + 0.45 * u.sunDir.w);
+	var col = mix(body, refl * (0.42 + 0.58 * trans), F) * rimDark;
+	col += refl * graze * 0.16 * trans;
+	col += vec3<f32>(0.24, 0.29, 0.36) * meniscus * (0.5 + 0.5 * u.sunDir.w);
 	col += vec3<f32>(0.95, 0.97, 1.0) * spec;
 	if (isSkirt) {
-		col *= 0.62;
+		col *= 0.58;
 	}
 	return vec4<f32>(clampFinite(col), 1.0);
 }

@@ -18,6 +18,8 @@ const GLASS = {
 			mercuryF0: 0.72,
 			waterAbsorption: 2.8,
 			baseWaterDepth: GLASS_RELIEF.BASE_WATER_DEPTH,
+			channelDepth: GLASS_RELIEF.CHANNEL_DEPTH,
+			freeboard: GLASS_RELIEF.FREEBOARD,
 			meniscusAmp: GLASS_RELIEF.MENISCUS_AMP,
 			meniscusWidth: GLASS_RELIEF.DEFAULT_MENISCUS_WIDTH,
 			sunAzimuth: 0.75,

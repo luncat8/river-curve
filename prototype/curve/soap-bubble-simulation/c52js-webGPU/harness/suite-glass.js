@@ -345,18 +345,24 @@
 		g.cam.dirty = true;
 		GLASS_CAMERA.setOrbit(g.cam, 0, 1.48, 620);
 
-		async function renderFlat(withWater, depth, menW) {
+		var lastRelief = null;
+		async function renderFlat(withWater, channel, menW) {
 			g.params.showWater = withWater;
-			g.params.baseWaterDepth = depth;
+			g.params.channelDepth = channel;
 			g.params.meniscusAmp = 0;
 			g.params.meniscusWidth = menW;
-			g.geom.terrainDirty = true;
-			GLASS_GEOM.buildTerrain(g.geom, fakeSim, g.params.hScale, true);
+			if (withWater) {
+				GLASS_RELIEF.solveWaterFromMask(g.relief, nx, ny, heights, wet, 0, g.params);
+				lastRelief = g.relief;
+			} else {
+				g.relief.hasWater = false;
+			}
+			// the bed is carved from the wet mask, so the terrain rebuild has to see the solved relief
+			GLASS_GEOM.buildTerrain(g.geom, fakeSim, g.params.hScale, withWater ? g.relief : null);
 			g.geom.solidV.n = 0;
 			g.geom.glassV.n = 0;
 			g.geom.shellCount = 0;
 			if (withWater) {
-				GLASS_RELIEF.solveWaterFromMask(g.relief, nx, ny, heights, wet, 0, g.params);
 				GLASS_GEOM.buildWater(g.geom, fakeSim, g.relief, g.params.hScale);
 			} else {
 				g.geom.waterV.n = 0;
@@ -365,9 +371,20 @@
 			return (await target.readPixels()).rgba;
 		}
 
-		var dryOnly = await renderFlat(false, 0.012, 3.0);
+		var dryOnly = await renderFlat(false, 0.045, 3.0);
 		var shallow = await renderFlat(true, 0.008, 3.0);
 		var deep = await renderFlat(true, 0.085, 3.0);
+		var carved = 0;
+		var recessed = 0;
+		if (lastRelief && lastRelief.hasWater) {
+			for (var i = 0; i < heights.length; i++) {
+				if (!wet[i]) continue;
+				if (lastRelief.waterCarve[i] > 0) carved++;
+				if (lastRelief.waterSurface[i] < heights[i] - 1e-6) recessed++;
+			}
+		}
+		ctx.check('glass', 'V3 channel bed is carved below the surrounding bank', carved > 0 && recessed > 0,
+			'carved ' + carved + ' · recessed ' + recessed + ' of ' + (nx * ny));
 		var cornerDiff = maxRectDiff(dryOnly, shallow, S, 4, 4, 22, 22);
 		ctx.check('glass', 'V3 water pass leaves dry corner untouched', cornerDiff.diffPx === 0,
 			'diffPx ' + cornerDiff.diffPx + ' · maxAbs ' + cornerDiff.maxAbs);

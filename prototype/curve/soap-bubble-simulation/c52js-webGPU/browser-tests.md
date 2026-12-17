@@ -37,7 +37,7 @@ functionally, but timers are coarse there and Send log is hidden.
 | particles | GPU particle stage kernels vs the CPU reference over the same frames | 18 checks: hash/advance/contact/film-contact/impulse scatter agree, state finite |
 | cloth | gas pressure, cloth springs, bending and integrate in one encoder | 9 checks: pressure chain order, area/pressure scatter, velocity worst-|Δ| vs CPU |
 | backend | `backend: cpu\|gpu` round trip: upload, submit, readback wait, upkeep, then a 300-frame invariant run | conserved ledgers, finite state, divergence reported (never count parity) |
-| glass | experimental 3D glass/mercury overlay: relief, shells, gallery passes, live multi-pass, readback | 29 checks; **not in `?run=all` ORDER** until a hardware run passes, so `?run=glass` is explicit only |
+| glass | experimental 3D glass/mercury overlay: relief, shells, gallery passes, live multi-pass, readback | 30 checks (37 results); **not in `?run=all` ORDER** until a hardware run passes, so `?run=glass` is explicit only |
 
 Timing honesty: `onSubmittedWorkDone()` is queue completion (driver +
 scheduling + execution), never reported as GPU time. GPU execution is only
