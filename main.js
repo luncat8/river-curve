@@ -16,6 +16,7 @@ const APP = {
 	stepOptions: { recycle: false },
 	presets: { curved: { amplitude: 16, wavelength: 120 } },
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
+	sizeId: '64x128',
 	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
 	speed: 1,
 	paused: false,
@@ -292,6 +293,19 @@ function advance() {
 	APP.steps++;
 }
 
+function mapSize() {
+	return MAP.SIZES[APP.sizeId] || MAP.SIZES['64x128'];
+}
+
+function setMapSize(id) {
+	if (!MAP.SIZES[id]) return;
+	APP.sizeId = id;
+	buildWorld();
+	rebuildOverlay(true);
+	draw();
+	renderDataTab(false);
+}
+
 function setScene(id) {
 	if (id !== 'default' && !APP.presets[id]) return;
 	APP.sceneId = id;
@@ -308,12 +322,15 @@ function buildWorld() {
 	APP.inlet = null;
 	APP.outlet = null;
 	APP.pinnedNodes = false;
-	APP.map = MAP.create(APP.depth);
+	const sz = mapSize();
+	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, APP.noise);
 	const preset = APP.presets[APP.sceneId] || null;
 	if (preset) {
-		APP.path = BED.curvePath(APP.map, preset.amplitude, preset.wavelength, APP.SOURCE_DROP);
+		const amp = preset.amplitude * (sz.nx / MAP.NX);
+		const wave = preset.wavelength * (sz.ny / MAP.NY);
+		APP.path = BED.curvePath(APP.map, amp, wave, APP.SOURCE_DROP);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
 	} else {
 		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
@@ -345,13 +362,15 @@ function digDrawnIntoSim(button) {
 	}
 	const fixed = RIVER.resample(raw.x, raw.y, raw.n);
 	if (fixed.n < 2) { flashButton(button, 'Too short'); return false; }
-	const nextMap = MAP.create(APP.depth);
+	const nextMap = MAP.create(APP.depth, APP.map.nx, APP.map.ny);
 	nextMap.tilt = APP.tilt;
 	MAP.generate(nextMap, APP.seed, APP.noise);
 	const cells = NETWORK.polylineToCells(nextMap, stroke.pts);
 	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
 	clearPasted();
 	APP.map = nextMap;
+	RIVER.MAP_NX = nextMap.nx;
+	RIVER.MAP_NY = nextMap.ny;
 	BED.dig(APP.map, cells, RIVER.BAND);
 
 	const samples = new Array(fixed.n);
@@ -387,6 +406,10 @@ function applyPastedText(text) {
 	const parsed = REPORT.parseReaches(text);
 	if (!header.hasAny && !parsed.length) return 'empty';
 
+	if (header.size && MAP.SIZES[header.size]) {
+		APP.sizeId = header.size;
+		UI.setSegmentValue('map-size', header.size);
+	}
 	if (header.dt !== null && header.dt > 0) APP.dt = header.dt;
 	if (header.seed !== null) APP.seed = header.seed;
 	if (header.noise !== null) { APP.noise = header.noise; UI.setSliderValue('noise', header.noise); }
@@ -428,8 +451,25 @@ function applyPastedText(text) {
 		const pastedRiver = REPORT.toRiver(parsed, header, APP.depth, currentN(), currentQ());
 		if (pastedRiver) {
 			const liveRiver = APP.pasted ? APP.pasted.liveRiver : APP.scene.river;
-			const pMap = MAP.create(header.depth !== null ? header.depth : APP.depth);
-			pMap.heights.set(APP.map.heights);
+			let pNx = header.nx || APP.map.nx;
+			let pNy = header.ny || APP.map.ny;
+			if (!header.nx || !header.ny) {
+				let maxX = 0, maxY = 0;
+				const all = pastedRiver.reaches.concat(pastedRiver.remnants || []);
+				for (const item of all) {
+					for (const s of (item.samples || [])) {
+						if (s.x > maxX) maxX = s.x;
+						if (s.y > maxY) maxY = s.y;
+					}
+				}
+				if (maxX >= pNx || maxY >= pNy) {
+					pNx = Math.max(pNx, MAP.NX);
+					pNy = Math.max(pNy, MAP.NY);
+				}
+			}
+			const pMap = MAP.create(header.depth !== null ? header.depth : APP.depth, pNx, pNy);
+			if (pMap.heights.length === APP.map.heights.length) pMap.heights.set(APP.map.heights);
+			else MAP.generate(pMap, header.seed !== null ? header.seed : APP.seed, header.noise !== null ? header.noise : APP.noise);
 			pMap.tilt = header.tilt !== null ? header.tilt : APP.tilt;
 			APP.pasted = { map: pMap, river: pastedRiver, liveRiver, header };
 			APP.inlet = null;
@@ -442,6 +482,10 @@ function applyPastedText(text) {
 			renderDataTab(false);
 			return 'river';
 		}
+	}
+	if (!parsed.length && APP.map) {
+		const sz = mapSize();
+		if (APP.map.nx !== sz.nx || APP.map.ny !== sz.ny) buildWorld();
 	}
 	rebuildOverlay(false);
 	draw();
@@ -508,6 +552,7 @@ function refreshView() {
 }
 
 function captureSettings() {
+	const m = activeMap();
 	const r = activeRiver();
 	const reach = r && r.reaches && r.reaches[0];
 	return {
@@ -517,6 +562,8 @@ function captureSettings() {
 		dt: APP.dt,
 		seed: APP.seed,
 		scene: APP.sceneId,
+		nx: m ? m.nx : null,
+		ny: m ? m.ny : null,
 		noise: APP.noise,
 		tilt: APP.tilt,
 		depth: APP.depth,
@@ -626,6 +673,16 @@ function wire() {
 			{ id: 'curved', label: 'Curved' },
 		],
 		onInput: setScene,
+	});
+	UI.segment({
+		id: 'map-size',
+		label: 'Map size',
+		value: APP.sizeId,
+		options: [
+			{ id: '64x128', label: '64×128' },
+			{ id: '128x256', label: '128×256' },
+		],
+		onInput: setMapSize,
 	});
 	UI.slider({
 		id: 'speed', label: 'Speed', min: 0, max: 32, step: 0.5, value: APP.speed,

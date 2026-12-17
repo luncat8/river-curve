@@ -5,17 +5,23 @@ const MAP_BITS = new ArrayBuffer(4);
 const MAP = {
 	NX: 128,
 	NY: 256,
+	SIZES: {
+		'64x128': { nx: 64, ny: 128 },
+		'128x256': { nx: 128, ny: 256 },
+	},
 	NOISE_SCALE: 64,
 	NOISE_OCTAVES: 4,
 	NOISE_LACUNARITY: 2,
 	NOISE_GAIN: 0.5,
 	GRADIENTS: new Float32Array(32),
 
-	create(depth) {
-		const size = MAP.NX * MAP.NY;
+	create(depth, nx, ny) {
+		const w = nx > 0 ? nx | 0 : MAP.NX;
+		const h = ny > 0 ? ny | 0 : MAP.NY;
+		const size = w * h;
 		const map = {
-			nx: MAP.NX,
-			ny: MAP.NY,
+			nx: w,
+			ny: h,
 			depth: depth,
 			tilt: 0,
 			heights: new Float32Array(size),

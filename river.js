@@ -24,6 +24,8 @@ const RIVER = {
 	edge: new Float64Array(16),
 
 	create(map, path) {
+		RIVER.MAP_NX = map.nx;
+		RIVER.MAP_NY = map.ny;
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
 		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
@@ -423,6 +425,10 @@ const RIVER = {
 	// flow at Q=0. Wet width is persistent: it moves only by Q/tilt reference deltas (respond) and bank
 	// displacements, never by snapping to the local slope.
 	refresh(map, reach, respond) {
+		if (map && map.nx > 0 && map.ny > 0) {
+			RIVER.MAP_NX = map.nx;
+			RIVER.MAP_NY = map.ny;
+		}
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);

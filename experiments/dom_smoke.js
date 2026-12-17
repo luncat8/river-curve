@@ -122,7 +122,13 @@ for (const source of sources) {
 }
 
 const app = vm.runInContext('APP', scope);
-assert.ok(app.map && app.map.heights.length === 128 * 256, 'boot creates a terrain map');
+assert.ok(app.map && app.map.heights.length === 64 * 128, 'boot creates a 64x128 terrain map by default');
+assert.equal(app.sizeId, '64x128', 'default map size is 64x128');
+vm.runInContext('setMapSize("128x256")', scope);
+assert.ok(app.map.nx === 128 && app.map.ny === 256, 'setMapSize switches to 128x256');
+assert.equal(vm.runInContext('RIVER.MAP_NX', scope), 128, 'RIVER.MAP_NX tracks active map');
+vm.runInContext('setMapSize("64x128")', scope);
+assert.ok(app.map.nx === 64 && app.map.ny === 128, 'setMapSize switches back to 64x128');
 assert.equal(app.map.tilt, 0.2, 'boot seeds the live tilt in height units');
 assert.equal(app.scene.map, app.map, 'scene points at the live map');
 assert.equal(app.scene.river.reaches.length, 1, 'boot creates one centerline reach');

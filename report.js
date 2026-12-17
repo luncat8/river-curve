@@ -12,7 +12,8 @@ const REPORT = {
 	settings(state) {
 		const lines = [];
 		lines.push(`sim speed=${state.speed} paused=${state.paused} steps=${state.steps} dt=${state.dt}`);
-		lines.push(`world scene=${state.scene} seed=${state.seed} noise=${state.noise.toFixed(2)} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
+		const sizeStr = state.nx > 0 && state.ny > 0 ? ` size=${state.nx}x${state.ny}` : '';
+		lines.push(`world scene=${state.scene}${sizeStr} seed=${state.seed} noise=${state.noise.toFixed(2)} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
 		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} depositTurn=${state.depositTurn.toFixed(3)} curvKnee=${state.curvKnee.toFixed(3)} curvScale=${state.curvScale.toFixed(3)} source=${state.sourceSediment.toFixed(2)} loop=${state.recycle ? 1 : 0} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
 		lines.push(`views map=${state.mapView} river=${state.riverView}`);
 		return lines.join('\n');
@@ -204,7 +205,7 @@ const REPORT = {
 	parseHeader(text) {
 		const h = {
 			speed: null, paused: null, steps: null, dt: null,
-			scene: null, seed: null, noise: null, tilt: null, depth: null, sourceDrop: null,
+			scene: null, size: null, nx: null, ny: null, seed: null, noise: null, tilt: null, depth: null, sourceDrop: null,
 			q: null, n: null, wMean: null, erodeRate: null, bendDriveScale: null,
 			bendDepositScale: null, curvKnee: null, curvScale: null, sourceSediment: null,
 			recycle: null, capacity: null, depositRate: null,
@@ -222,6 +223,12 @@ const REPORT = {
 				if (p === 'true' || p === 'false') set('paused', p === 'true');
 			} else if (line.startsWith('world ')) {
 				set('scene', REPORT.parseKey(line, 'scene'));
+				const sz = REPORT.parseKey(line, 'size');
+				const sm = sz && sz.match(/^(\d+)x(\d+)$/);
+				if (sm) {
+					const nx = Number(sm[1]), ny = Number(sm[2]);
+					if (nx > 0 && ny > 0) { set('size', `${nx}x${ny}`); set('nx', nx); set('ny', ny); }
+				}
 				set('seed', REPORT.parseKeyNum(line, 'seed'));
 				set('noise', REPORT.parseKeyNum(line, 'noise'));
 				set('tilt', REPORT.parseKeyNum(line, 'tilt'));
