@@ -38,6 +38,7 @@
 	function captureErrors() {
 		var errors = [];
 		var installed = false;
+		var active = true;
 		function install() {
 			if (installed || typeof window === 'undefined') return;
 			installed = true;
@@ -63,13 +64,21 @@
 				errors.push('webgpu uncaptured: ' + ((e.error && e.error.message) || e.message || String(e)));
 			};
 			if (device.lost && typeof device.lost.then === 'function') {
+				// teardown calls device.destroy(), which resolves lost with reason 'destroyed'; that
+				// is the suite ending on purpose, not a fault to report
+				// a loss that lands after the suite finished is teardown (instance teardown, page
+				// closing), not a fault the run should fail on
 				device.lost.then(function (info) {
-					if (info) errors.push('device lost: ' + (info.reason || 'unknown')
+					if (!active || !info || info.reason === 'destroyed') return;
+					errors.push('device lost: ' + (info.reason || 'unknown')
 						+ (info.message ? ' · ' + info.message : ''));
 				});
 			}
 		}
-		return { errors: errors, install: install, hookDevice: hookDevice };
+		function setActive(value) {
+			active = !!value;
+		}
+		return { errors: errors, install: install, hookDevice: hookDevice, setActive: setActive };
 	}
 
 	/* ---------- timer precision ----------
@@ -267,6 +276,7 @@
 			if (extra && extra.thumbnails) {
 				for (var i = 0; i < extra.thumbnails.length; i++) thumbnails.push(extra.thumbnails[i]);
 			}
+			if (hooks.endCapture) hooks.endCapture();
 			var errors = hooks.errors || [];
 			check('runtime', 'no uncaught browser or GPU errors', errors.length === 0,
 				errors.length ? (errors.length + ' captured; details follow') : 'clean');
@@ -390,6 +400,7 @@
 			showStatus(kind);
 			log.clear();
 			captured.errors.length = 0;
+			if (captured.setActive) captured.setActive(true);
 			if (typeof window !== 'undefined') window.__done = false;
 			say(typeof Env !== 'undefined' ? Env.line() : 'environment unknown');
 			say(BrowserTest.isolationLine());
@@ -402,7 +413,8 @@
 					if (out) { out.textContent = log.text(); out.scrollTop = out.scrollHeight; }
 					if (typeof console !== 'undefined' && console.log) console.log(line);
 				},
-				onProgress: function (phase) { statusPhase = phase; updateStatusText(); }
+				onProgress: function (phase) { statusPhase = phase; updateStatusText(); },
+				endCapture: function () { if (captured.setActive) captured.setActive(false); }
 			}).then(function (report) {
 				if (captured.errors.length > 0) {
 					say('[errors] captured console/webgpu errors: ' + captured.errors.length);

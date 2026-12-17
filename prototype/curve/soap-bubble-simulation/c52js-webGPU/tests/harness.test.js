@@ -187,7 +187,42 @@ test('mounted harness hooks uncaptured WebGPU errors into the active run state',
 });
 
 
-test('project smoke page wires production scripts in load order and its inline suites parse', () => {
+test('intentional device destruction at teardown is not reported as a runtime error', async () => {
+  const oldWindow = global.window;
+  const oldLocation = global.location;
+  global.window = { addEventListener() {} };
+  global.location = { search: '?autorun=0' };
+  try {
+    const mounted = BrowserTest.mount({ run: async () => {} });
+    let resolveLost;
+    const device = { lost: new Promise((resolve) => { resolveLost = resolve; }) };
+    assert.equal(BrowserTest.hookDevice(device), true);
+    resolveLost({ reason: 'destroyed', message: 'Device was destroyed.' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(mounted.errors, [], 'device.destroy() at teardown is a clean ending');
+    device.lost = Promise.resolve({ reason: 'unknown', message: 'adapter gone' });
+    BrowserTest.hookDevice(device);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(mounted.errors[0], /device lost: unknown · adapter gone/);
+  } finally {
+    if (oldWindow === undefined) delete global.window; else global.window = oldWindow;
+    if (oldLocation === undefined) delete global.location; else global.location = oldLocation;
+  }
+});
+
+test('device loss is only reported while a run is in flight', async () => {
+  const capture = BrowserTest.captureErrors();
+  capture.hookDevice({ lost: Promise.resolve({ reason: 'unknown', message: 'adapter gone' }) });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(capture.errors.length, 1);
+  capture.errors.length = 0;
+  capture.setActive(false);
+  capture.hookDevice({ lost: Promise.resolve({ reason: 'unknown', message: 'A valid external Instance reference no longer exists.' }) });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(capture.errors, [], 'teardown after the last check is not a run failure');
+});
+
+test('project smoke page wires production scripts in load order and its suites parse', () => {
   const fs = require('fs');
   const path = require('path');
   const vm = require('vm');
@@ -200,7 +235,7 @@ test('project smoke page wires production scripts in load order and its inline s
   const srcs = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
   assert.ok(srcs.length >= 12, 'page loads sim + harness scripts');
   for (const src of srcs) assert.ok(fs.existsSync(path.resolve(dir, src)), 'script exists: ' + src);
-  const order = ['sim.js', 'webgpu.js', 'harness/env.js', 'harness/harness.js', 'harness/webgpu.js', 'harness/heightmap.js', 'erosion-compute.js'];
+  const order = ['sim.js', 'webgpu.js', 'harness/env.js', 'harness/harness.js', 'harness/webgpu.js', 'harness/particles-wgsl.js', 'harness/particles-wgsl-cloth.js', 'harness/particles.js', 'harness/heightmap.js', 'erosion-compute.js'];
   let last = -1;
   for (const name of order) {
     const i = srcs.findIndex((s2) => s2.endsWith(name));
@@ -210,25 +245,36 @@ test('project smoke page wires production scripts in load order and its inline s
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.equal(inline.length, 1);
   new vm.Script(inline[0]);
-  assert.match(inline[0], /WGSL_HTEX/, 'terrain oracle uses the production shader');
-  assert.match(inline[0], /TIMESTAMP_DRAW_REPEATS\s*=\s*128/, 'GPU timing uses a heavy repeated-draw workload');
-  assert.match(inline[0], /drawRepeats/, 'renderer applies the workload multiplier within the timed pass');
-  assert.match(inline[0], /HeightmapCompute\.generate/, 'P2 GPU heightmap compute is exercised by the browser suite');
-  assert.match(inline[0], /heightmapSize[^\n]*1024/, 'default P2 compute benchmark targets a 1024-square map');
-  assert.match(inline[0], /GPU seeded heightmap agrees with CPU reference/, 'GPU generation is compared against MAP.generate');
-  assert.match(inline[0], /GPU heightmap output remains resident/, 'browser suite checks the output buffer can be retained on-device');
-  assert.match(inline[0], /ErosionCompute\.applyBrushBatch/, 'P2 GPU erosion is exercised as a batched end-to-end task');
-  assert.match(inline[0], /32-edit erosion \+ wet-bed smoothing matches CPU terrain \+ ledger/, 'GPU batch validates final terrain and accumulated ledger');
-  assert.match(inline[0], /GPU transaction replays production particle sediment \+ bed smoothing/, 'terrain suite includes a real particle-to-GPU transaction gate');
-  assert.match(inline[0], /EROSION\.exchangeParticle\(/, 'browser gate exercises production sediment exchange');
-  assert.match(inline[0], /smoothRiverBed\(cpuBrushLedger/, 'the integrated workload includes CPU wet-bed smoothing oracle');
-  assert.match(inline[0], /ErosionCompute\.applyBrushBatch\([\s\S]*?smoothing\)/, 'GPU batch includes wet-bed diffusion and talus slumping');
-  assert.match(inline[0], /production renderer consumes resident GPU height buffer/, 'production renderer is tested with a direct GPU buffer bind');
-  assert.match(inline[0], /renderer replays particle terrain to resident GPU mirror/, 'production renderer replay is checked against the CPU map');
+  const suiteScripts = srcs.filter((s2) => s2.startsWith('harness/suite'));
+  assert.ok(suiteScripts.length >= 6, 'smoke page splits its suites into their own classic scripts');
+  for (const src of suiteScripts) {
+    const source = fs.readFileSync(path.resolve(dir, src), 'utf8');
+    new vm.Script(source, { filename: src });
+    assert.ok(source.split('\n').length <= 600, src + ' stays within the file-size guidance');
+    assert.match(source, /^\/\/ owns: /, src + ' declares what it owns');
+  }
+  const pageSource = suiteScripts.map((s2) => fs.readFileSync(path.resolve(dir, s2), 'utf8')).join('\n') + '\n' + inline[0];
+  assert.match(pageSource, /WGSL_HTEX/, 'terrain oracle uses the production shader');
+  assert.match(pageSource, /TIMESTAMP_DRAW_REPEATS\s*=\s*128/, 'GPU timing uses a heavy repeated-draw workload');
+  assert.match(pageSource, /ParticleStage\.create/, 'particle suite drives the GPU stage');
+  assert.match(pageSource, /advanceRiverParticles/, 'particle suite compares against the CPU stage');
+  assert.match(pageSource, /drawRepeats/, 'renderer applies the workload multiplier within the timed pass');
+  assert.match(pageSource, /HeightmapCompute\.generate/, 'P2 GPU heightmap compute is exercised by the browser suite');
+  assert.match(pageSource, /heightmapSize[^\n]*1024/, 'default P2 compute benchmark targets a 1024-square map');
+  assert.match(pageSource, /GPU seeded heightmap agrees with CPU reference/, 'GPU generation is compared against MAP.generate');
+  assert.match(pageSource, /GPU heightmap output remains resident/, 'browser suite checks the output buffer can be retained on-device');
+  assert.match(pageSource, /ErosionCompute\.applyBrushBatch/, 'P2 GPU erosion is exercised as a batched end-to-end task');
+  assert.match(pageSource, /32-edit erosion \+ wet-bed smoothing matches CPU terrain \+ ledger/, 'GPU batch validates final terrain and accumulated ledger');
+  assert.match(pageSource, /GPU transaction replays production particle sediment \+ bed smoothing/, 'terrain suite includes a real particle-to-GPU transaction gate');
+  assert.match(pageSource, /EROSION\.exchangeParticle\(/, 'browser gate exercises production sediment exchange');
+  assert.match(pageSource, /smoothRiverBed\(cpuBrushLedger/, 'the integrated workload includes CPU wet-bed smoothing oracle');
+  assert.match(pageSource, /ErosionCompute\.applyBrushBatch\([\s\S]*?smoothing\)/, 'GPU batch includes wet-bed diffusion and talus slumping');
+  assert.match(pageSource, /production renderer consumes resident GPU height buffer/, 'production renderer is tested with a direct GPU buffer bind');
+  assert.match(pageSource, /renderer replays particle terrain to resident GPU mirror/, 'production renderer replay is checked against the CPU map');
   const rendererSource = fs.readFileSync(path.join(dir, 'webgpu.js'), 'utf8');
   assert.match(rendererSource, /buffer: \{ type: 'read-only-storage' \}/, 'production terrain pipeline reads height storage buffers');
   assert.match(rendererSource, /map\.gpuHeightmap/, 'renderer accepts a version-matched resident map buffer');
   assert.match(rendererSource, /EROSION\.beginGpuCapture/, 'renderer arms CPU brush capture after syncing terrain');
   assert.match(rendererSource, /readback: false/, 'production replay remains GPU-resident without per-frame map readback');
-  assert.match(inline[0], /hasLiveGas|lab/, 'suites cover the lab scene');
+  assert.match(pageSource, /hasLiveGas|lab/, 'suites cover the lab scene');
 });
