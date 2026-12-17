@@ -614,6 +614,10 @@ const WATER = {
 		// what a docked loop exported belongs to the reach it shares a junction with: it
 		// re-enters at the mouth, so the ledger only ever counts the source reach's own loss
 		WATER.returnExports(river);
+		// a leftover already shorter than COLLAPSE_LEN merges its own stations one fold at a
+		// time, so small fragments glide closed over time instead of lingering as kinked
+		// stubs with gaps the crossing pass has to keep trimming
+		RIVER.collapseSmall(river);
 		// after every reach has migrated: weld pinched necks, cut loops into leftover reaches
 		// and dock crossings, so no rendered frame ever shows the centreline crossing itself
 		RIVER.resolveTopology(map, river);

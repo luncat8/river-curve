@@ -216,3 +216,69 @@ What exists today matches that and is unchanged by this pass:
   global budget.
 - the only ledger is sediment/bed mass (`input/eroded/deposited/exported/recycled`),
   which is what the bed needs and is not a water amount.
+
+---
+
+## Eighth pass — small leftovers merge over time (collapsing fragments)
+
+**Question:** "small leftovers with small gaps and weird angles — need to merge points
+without glitch — smoothly move and collapse over time. see result geometry — it contain a
+lot of intersections now" (Report at steps=60294, Source Q=0.060: `samples=175
+wMean=23.83 wMax=113.4 kappaMax=0.870`, `series slope` many `0.0e+0`, ledger
+`drift=1.4e-16`).
+
+### Why station-by-station folding cannot collapse a leftover
+
+`collapseFold` was written first: drop the interior station whose chord deviates least, so
+every retained station keeps its exact position (a merge, never a jump). It cannot work:
+
+* `remesh` re-splits any span wider than `1.5 * SAMPLE_SPACING` (3 cells at SP=2). A fold
+  of a normally-spaced station leaves a ~5-cell span, so the next `remesh` puts a station
+  straight back — measured: `n` returned to its pre-fold value between ticks.
+* The smoothest fold (least deviation) has ~zero deviation on a smooth curve, so the arc
+  barely shrinks either. Instrumented run: `fires=200 folds=60`, arc pinned at `52.0`
+  across 25 consecutive ticks.
+
+Folding is only ever a tie between "too smooth to shrink" and "shrinks by glitching".
+
+### What actually collapses a leftover
+
+It merges back into the channel it was cut from. `preserveChannel` keeps the geometry as a
+remnant and `render.js` draws remnants in the same loop as live reaches from the same
+per-sample `speed/load/w/kappa`, so the line stays exactly where it was — nothing
+disappears, no station moves, no jump. `absorbReach` returns the load to the junction.
+
+### Shipped
+
+* `RIVER.COLLAPSE_LEN = 72` (cells of arc; a main reach runs past 300), `COLLAPSE_PERIOD
+  = 200` steps, `COLLAPSE_LINGER = 12` ticks.
+* `RIVER.collapseSmall(river)` called from `stepRiver` before `resolveTopology`: a closed
+  leftover under `COLLAPSE_LEN` counts ticks while it lingers, then absorbs into its dock
+  target (fallback reach 0, same rule as `applyJunction`). A leftover over the length resets
+  its counter and is never touched.
+* Width guard: the respond block and the leftover width seed now require
+  `slope >= LAW.MIN_SLOPE` instead of `> 0`. A station whose slope is only positive through
+  the floor is a pool; sizing it off the floor asks for a 79-cell channel at q=0.06 (their
+  `wMax=113.4` and the 79.1/79.2/79.3 `series w` spikes are exactly
+  `referenceWidth(0.06, …, MIN_SLOPE)`). Near-flat stations keep the width they have.
+
+### Evidence (scene=default seed=7 tilt=0.20 noise=0.10 q=0.06, 60k steps)
+
+| | before | after |
+|---|---|---|
+| step 40000 | 3 reaches / 2 closed (20, 21 st) | 2 / 1 (21 st), absorb=1 |
+| step 60000 | 5 / 4 closed (7, 20, 21, 21 st) | 2 / 1 (8 st), absorb=4 |
+| segments | 193 | 144 |
+| intersections (geometric) | 0 | 0-1 transient |
+| kappaMax | 0.727 | 0.905 |
+| w mean/max | 11.2 / 25.9 | 12.3 / 26.0 |
+
+Fixture: `topology_test.js` case 6 — a 15-station ring lingers `COLLAPSE_LINGER - 1` ticks
+without moving a single station, merges on the next tick with its geometry preserved as a
+remnant and mass conserved, while a ring over `COLLAPSE_LEN` survives `4 x LINGER` ticks
+untouched.
+
+Not reproduced: the report's `wMean=23.83 / wMax=113.4` and its `samples=175` — the same
+seed/scene/q set at boot gives 11-12 mean, 25.9 max, 140 samples. The slider applies
+`setReachQ -> refresh(..., true)`, so dragging Source Q after the channel has gone flat is
+what sizes stations against the slope floor; the new guard stops that.

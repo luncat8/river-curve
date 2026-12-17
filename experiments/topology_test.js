@@ -141,4 +141,62 @@ const assertSettled = (river, label) => {
 	void start;
 }
 
+// 6) a small leftover lingers, then merges back into the channel: no station moves while
+// it lingers, its geometry is preserved as a remnant, mass is conserved, and a leftover
+// over COLLAPSE_LEN is never touched
+{
+	const arc = samples => {
+		let len = 0;
+		for (let i = 1; i < samples.length; i++) {
+			len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		}
+		return len;
+	};
+	const ringPts = radius => {
+		const pts = [];
+		for (let i = 0; i < 15; i++) {
+			const a = (i / 15) * Math.PI * 2;
+			pts.push([50 + radius * Math.cos(a), 60 + radius * 0.85 * Math.sin(a)]);
+		}
+		return pts;
+	};
+	const tickTo = (river, n) => {
+		for (let i = 0; i < n; i++) {
+			river.collapseTick = RIVER.COLLAPSE_PERIOD - 1; // fire on this call
+			RIVER.collapseSmall(river);
+		}
+	};
+	const small = mkReach(ringPts(6));   // arc ~35: under COLLAPSE_LEN
+	const big = mkReach(ringPts(40));    // arc ~230: over COLLAPSE_LEN
+	assert.ok(arc(small.samples) < RIVER.COLLAPSE_LEN, `collapse: fixture arc ${arc(small.samples)} under COLLAPSE_LEN`);
+	assert.ok(arc(big.samples) > RIVER.COLLAPSE_LEN, `collapse: long fixture arc ${arc(big.samples)} over COLLAPSE_LEN`);
+	small.closed = true;
+	small.discharge = 0;
+	small.dock = { to: 0, first: true, last: true };
+	small.samples.forEach((s, i) => { s.load = i + 1; });
+	const river = { reaches: [mkReach([[20, 60], [80, 60]]), small, big] };
+	const mass0 = mass(river.reaches);
+	const smallPos = small.samples.map(s => [s.x, s.y]);
+	const rem0 = (river.remnants || []).length;
+
+	// it lingers: nothing is merged before COLLAPSE_LINGER ticks
+	tickTo(river, RIVER.COLLAPSE_LINGER - 1);
+	assert.equal(river.reaches.length, 3, `collapse: still lingering after ${RIVER.COLLAPSE_LINGER - 1} ticks`);
+	assert.deepEqual(small.samples.map(s => [s.x, s.y]), smallPos, 'collapse: a lingering leftover never moves');
+
+	// the next tick merges it: geometry preserved as a remnant, mass conserved
+	tickTo(river, 1);
+	assert.equal(river.reaches.length, 2, 'collapse: the small leftover was merged away');
+	assert.equal((river.remnants || []).length, rem0 + 1, 'collapse: its geometry was preserved');
+	const kept = river.remnants[river.remnants.length - 1].samples;
+	assert.deepEqual(kept.map(s => [s.x, s.y]), smallPos, 'collapse: the remnant sits exactly where the leftover was');
+	assert.ok(Math.abs(mass(river.reaches) - mass0) < 1e-9, `collapse: mass ${mass0} -> ${mass(river.reaches)}`);
+
+	// the long leftover is never touched, however long it lingers
+	const bigPos = big.samples.map(s => [s.x, s.y]);
+	tickTo(river, RIVER.COLLAPSE_LINGER * 4);
+	assert.ok(river.reaches.includes(big), 'collapse: a long leftover survives');
+	assert.deepEqual(big.samples.map(s => [s.x, s.y]), bigPos, 'collapse: a long leftover never moves');
+}
+
 console.log('topology_fixtures=pass');

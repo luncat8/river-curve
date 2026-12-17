@@ -262,6 +262,45 @@ const RIVER = {
 		return true;
 	},
 
+	// A leftover shorter than COLLAPSE_LEN carries no length worth keeping. It keeps its
+	// water and its dock while it lingers (COLLAPSE_LINGER ticks), then merges back into
+	// the channel it was cut from: its geometry is preserved as a remnant — still drawn,
+	// exactly where it was — and its load returns to the junction, so the line never jumps
+	// and no water path disappears. Station-by-station folding cannot do this: remesh
+	// re-splits any span a fold leaves wider than 1.5 x SAMPLE_SPACING, so a folded
+	// station comes straight back. Real reaches and long leftovers are never touched.
+	collapseSmall(river) {
+		const tick = (river.collapseTick || 0) + 1;
+		river.collapseTick = tick;
+		if (tick % RIVER.COLLAPSE_PERIOD !== 0) return river;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			if (!reach.closed) continue;
+			const samples = reach.samples;
+			let len = 0;
+			for (let i = 1; i < samples.length; i++) {
+				len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			}
+			if (len >= RIVER.COLLAPSE_LEN) {
+				reach.smallTick = 0;
+				continue;
+			}
+			reach.smallTick = (reach.smallTick || 0) + 1;
+			if (reach.smallTick < RIVER.COLLAPSE_LINGER) continue;
+			// a docked leftover returns to the junction it was cut from; a detached one
+			// has no partner, so it goes back to the channel itself — same fallback as
+			// the junction rule. Its geometry is preserved either way.
+			const dock = reach.dock;
+			const to = dock && dock.to >= 0 && dock.to < river.reaches.length && river.reaches[dock.to] !== reach
+				? dock.to : (r > 0 ? 0 : -1);
+			if (to >= 0 && to !== r && RIVER.absorbReach(river, r, to)) {
+				RIVER.topoStats.absorb++;
+				r--;
+			}
+		}
+		return river;
+	},
+
 	// The bounded four-point midpoint matches c52; junctions and endpoints use a straight tangent.
 	splitSpan(samples, i) {
 		const n = samples.length;
@@ -345,8 +384,11 @@ const RIVER = {
 		}
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
-			// wet width only answers to a reach that actually falls toward its outlet
-			if (!respond || !(head > 0) || !(s.q > 0) || !(s.slope > 0)) continue;
+			// wet width only answers to a reach that actually falls toward its outlet. A
+			// station whose slope is only positive through the MIN_SLOPE floor is a pool:
+			// sizing it off the floor asks for a channel tens of cells wide (q=0.06 at the
+			// floor is 79 cells), so it keeps the width it already has instead.
+			if (!respond || !(head > 0) || !(s.q > 0) || s.slope < LAW.MIN_SLOPE) continue;
 			const oldRef = s.wRef;
 			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
 			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
@@ -362,7 +404,7 @@ const RIVER = {
 			for (let i = 0; i < n; i++) {
 				const s = samples[i];
 				if (!(s.q > 0)) continue;
-				const ref = s.slope > 0 ? LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness) : s.wRef;
+				const ref = s.slope >= LAW.MIN_SLOPE ? LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness) : s.wRef;
 				if (ref > 0 && (seed || s.w < ref)) {
 					s.w = ref;
 					s.wRef = ref;
@@ -591,6 +633,11 @@ const RIVER = {
 	BOND_ID: 0,        // counter for junction visit pairs that must move as one
 	TOPO_PASS_CAP: 64, // ops per step before giving up (pathological geometry guard)
 	REACH_CAP: 256,    // leftover-count ceiling: beyond this, stop cutting (explosion guard)
+	COLLAPSE_LEN: 72,  // a closed leftover under this arc length is no longer a channel:
+	                   // it merges back into the channel after COLLAPSE_LINGER periods
+	                   // (a typical main reach runs past 300 cells)
+	COLLAPSE_PERIOD: 200, // steps between collapse ticks, so the merge happens over time
+	COLLAPSE_LINGER: 12,  // ticks a small leftover lingers before it is merged away
 	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, cap: 0, skip: 0 },
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)
