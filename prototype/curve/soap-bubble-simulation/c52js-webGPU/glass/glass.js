@@ -266,7 +266,7 @@ const GLASS = {
 		inst.lastBuildMs = typeof performance !== 'undefined' ? performance.now() - t0 : 0;
 		const mapView = opts ? opts.mapView : undefined;
 		const tw = opts ? opts.timestampWrites : undefined;
-		GLASS_RENDERER.render(inst.renderer, inst.cam, sim, inst.geom, inst.params, cw, ch, mapView, tw);
+		GLASS_RENDERER.render(inst.renderer, inst.cam, sim, inst.geom, inst.params, cw, ch, mapView, tw, inst.relief);
 		inst.lastSubmitMs = inst.renderer.lastSubmitMs;
 		if (inst.panel) {
 			const shells = inst.params.mode === 'live' ? inst.geom.shellCount : inst.geom.galleryCount;

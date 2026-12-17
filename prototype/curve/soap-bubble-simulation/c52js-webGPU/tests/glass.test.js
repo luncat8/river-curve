@@ -354,6 +354,9 @@ test('WGSL shaders match struct layout, entry points, and non-uniform sampling i
 	assert.match(sources.solid, /fn fs_solid\b/);
 	assert.match(sources.water, /fn vs_water\b/);
 	assert.match(sources.water, /fn fs_water\b/);
+	assert.match(sources.liveGlass, /@group\(1\) @binding\(3\) var<storage, read> reliefH/);
+	assert.match(sources.liveGlass, /@group\(1\) @binding\(4\) var<storage, read> reliefInfo/);
+	assert.match(sources.liveGlass, /fn sampleRelief\b/);
 	assert.match(sources.liveGlass, /fn vs_glass_outer\b/);
 	assert.match(sources.liveGlass, /fn vs_glass_inner\b/);
 	assert.match(sources.liveGlass, /fn fs_glass_outer\b/);
@@ -486,19 +489,25 @@ test('GLASS_RELIEF.ensureFaces preserves prior slots when growing and skips ambi
 	const geom = GLASS_GEOM.create();
 	GLASS_GEOM.buildLive(geom, sim, groups, rSmall, params);
 	assert.ok(geom.glassV.n <= GLASS_GEOM.MAX_GLASS_VERTS * 10, `glassV.n=${geom.glassV.n}`);
-	// ambient face (non-bubble) must not be triangulated
+	// ambient face (non-bubble) stays untriangulated both when polar fan skips ear-clipping and after direct caching
 	const ambientIdx = groups.findIndex(gr => !GLASS.isBubbleFace(sim, gr.face, gr));
 	assert.ok(ambientIdx >= 0);
 	assert.equal(geom.triOff[ambientIdx], -1, 'ambient face skipped by cacheTriangulations');
+	geom.starFlag[0] = 0;
+	GLASS_GEOM.cacheTriangulations(geom, groups, rSmall, sim.nx, sim.ny);
+	assert.equal(geom.triOff[ambientIdx], -1, 'ambient face still skipped when ear-clipping runs');
+	assert.ok(geom.triOff[rSmall.fGroup[0]] >= 0, 'non-star bubble face gets cached triangulation');
 });
 
-test('GLASS_RENDERER clamps vertex uploads and buffers to device.limits.maxBufferSize', () => {
-	const { SIM, GLASS } = loadGlassSandbox();
+test('GLASS_RENDERER clamps vertex and relief buffers to device limits', () => {
+	const { SIM, GLASS_RELIEF, GLASS } = loadGlassSandbox();
 	const mock = makeMockDevice();
-	mock.device.limits = { maxBufferSize: 16384 };
+	mock.device.limits = { maxBufferSize: 16384, maxStorageBufferBindingSize: 8192 };
 	const origCreate = mock.device.createBuffer;
 	mock.device.createBuffer = d => {
-		assert.ok(d.size <= 16384, `buffer ${d.label} exceeded limit: ${d.size}`);
+		const isStorage = (d.usage & 0x0080) !== 0;
+		const lim = isStorage ? 8192 : 16384;
+		assert.ok(d.size <= lim, `buffer ${d.label} exceeded limit: ${d.size} > ${lim}`);
 		return origCreate(d);
 	};
 	const sim = SIM.create(900, 560, SIM.defaultParams(), 99);
@@ -513,9 +522,88 @@ test('GLASS_RENDERER clamps vertex uploads and buffers to device.limits.maxBuffe
 		interactive: false,
 	});
 	GLASS.frame(sim, {});
-	assert.ok(GLASS._inst.renderer.glassVerts * 40 <= 16384);
-	assert.equal(GLASS._inst.renderer.glassVerts % 3, 0);
+	const r = GLASS._inst.renderer;
+	assert.ok(r.glassVerts * 40 <= 16384);
+	assert.equal(r.glassVerts % 3, 0);
+	assert.ok(r.reliefSlots * GLASS_RELIEF.G2 * 4 <= 8192);
+	assert.equal(r.u[72], GLASS_RELIEF.GRID);
+	assert.equal(r.u[73], r.reliefSlots);
 	GLASS.unmount();
+});
+
+test('Shortley-Weller Poisson + cubic B-spline relief and polar fan are smooth, accurate, and slot-packed', () => {
+	const { SIM, GLASS_RELIEF, GLASS_GEOM, GLASS } = loadGlassSandbox();
+	const N = 64, R = 100, cx = 200, cy = 200;
+	const nx = new Float64Array(N), ny = new Float64Array(N);
+	const loop = [];
+	for (let i = 0; i < N; i++) {
+		const a = (i / N) * Math.PI * 2;
+		nx[i] = cx + Math.cos(a) * R;
+		ny[i] = cy + Math.sin(a) * R;
+		loop.push(i);
+	}
+	const rel = GLASS_RELIEF.create(4);
+	const gain = GLASS_RELIEF.MEMBRANE_GAIN;
+	GLASS_RELIEF.solveFace(rel, 0, 0, 0, [loop], nx, ny, 1.0, Math.PI * R * R, 0.25, gain, false);
+	// exact paraboloid on disk of radius R with ∇²h = -1 is (R² - r²)/4, scaled by gain / R
+	const idealApex = (R * R * 0.25) * (gain / R);
+	assert.ok(Math.abs(rel.fApex[0] - idealApex) / idealApex < 0.01, `apex=${rel.fApex[0]} ideal=${idealApex}`);
+
+	const grad = { gx: 0, gy: 0 };
+	let sumG = 0, sumG2 = 0, maxAng = 0;
+	for (let k = 0; k < 120; k++) {
+		const a = (k / 120) * Math.PI * 2;
+		const x = cx + Math.cos(a) * R * 0.75;
+		const y = cy + Math.sin(a) * R * 0.75;
+		GLASS_RELIEF.sampleBSpline(rel, 0, x, y, grad);
+		const gm = Math.hypot(grad.gx, grad.gy);
+		sumG += gm;
+		sumG2 += gm * gm;
+		const ang = Math.acos(Math.max(-1, Math.min(1, (-grad.gx * Math.cos(a) - grad.gy * Math.sin(a)) / gm)));
+		if (ang > maxAng) maxAng = ang;
+	}
+	const meanG = sumG / 120;
+	const cvG = Math.sqrt(Math.max(0, sumG2 / 120 - meanG * meanG)) / meanG;
+	assert.ok(cvG < 0.005, `radial gradient CV=${cvG}`);
+	assert.ok(maxAng < (1.0 * Math.PI) / 180, `max gradient angle err=${maxAng}`);
+
+	// analytical B-spline gradient matches finite differences on the same C2 field
+	const eps = 1e-2;
+	const px = cx + 31.4, py = cy - 42.7;
+	GLASS_RELIEF.sampleBSpline(rel, 0, px, py, grad);
+	const fdx = (GLASS_RELIEF.sampleHeight(rel, 0, px + eps, py) - GLASS_RELIEF.sampleHeight(rel, 0, px - eps, py)) / (2 * eps);
+	const fdy = (GLASS_RELIEF.sampleHeight(rel, 0, px, py + eps) - GLASS_RELIEF.sampleHeight(rel, 0, px, py - eps)) / (2 * eps);
+	assert.ok(Math.abs(grad.gx - fdx) < 1e-4 && Math.abs(grad.gy - fdy) < 1e-4, `grad mismatch ${grad.gx} vs ${fdx}`);
+
+	// concave (non-star) polygon triggers fallback; live lab uses polar fan and packs slot into attr.z
+	const cnx = new Float64Array([0, 100, 100, 30, 30, 100, 100, 0]);
+	const cny = new Float64Array([0, 0, 20, 20, 80, 80, 100, 100]);
+	assert.equal(GLASS_GEOM.isStarShaped([0, 1, 2, 3, 4, 5, 6, 7], 50, 50, cnx, cny), false);
+	assert.equal(GLASS_GEOM.isStarShaped(loop, cx, cy, nx, ny), true);
+
+	const sim = SIM.create(536, 900, SIM.defaultParams(), 99);
+	sim.reset('lab');
+	for (let i = 0; i < 10; i++) sim.frame(1 / 60);
+	const groups = sim.getFaceLoops();
+	const rLive = GLASS_RELIEF.create(16);
+	const geom = GLASS_GEOM.create();
+	GLASS_RELIEF.update(rLive, sim, groups, GLASS.defaultParams());
+	GLASS_GEOM.buildLive(geom, sim, groups, rLive, GLASS.defaultParams());
+	assert.equal(geom.rimMaxH, 0);
+	assert.ok(rLive.count > 0);
+	for (let s = 0; s < rLive.count; s++) assert.equal(geom.starFlag[s], 1);
+	const d = geom.glassV.data;
+	const seen = new Set();
+	for (let i = 0; i < geom.glassV.n; i += 10) {
+		const slot = d[i + 8];
+		assert.ok(Number.isInteger(slot) && slot >= 0 && slot < rLive.count, `bad slot attr.z=${slot}`);
+		seen.add(slot);
+	}
+	assert.equal(seen.size, rLive.count, 'every bubble slot emitted into glassV');
+	const a0 = rLive.allocs + geom.allocs;
+	GLASS_RELIEF.update(rLive, sim, groups, GLASS.defaultParams());
+	GLASS_GEOM.buildLive(geom, sim, groups, rLive, GLASS.defaultParams());
+	assert.equal(rLive.allocs + geom.allocs, a0, 'zero steady-state allocs');
 });
 
 test('camera attach obeys canOrbit gate, panel omits separate Stage selector, and pickGround hits dish/terrain', () => {

@@ -421,12 +421,65 @@ struct WaterVO {
 @group(1) @binding(0) var sceneTex : texture_2d<f32>;
 @group(1) @binding(1) var sceneSamp : sampler;
 @group(1) @binding(2) var depthTex : texture_depth_multisampled_2d;
+@group(1) @binding(3) var<storage, read> reliefH : array<f32>;
+@group(1) @binding(4) var<storage, read> reliefInfo : array<vec4<f32>>;
 
 struct GlassVO {
 	@builtin(position) pos : vec4<f32>,
 	@location(0) world : vec3<f32>,
 	@location(1) normal : vec3<f32>,
 	@location(2) attr : vec4<f32>,
+}
+
+fn bsplineWeights(t : f32) -> vec4<f32> {
+	let t2 = t * t;
+	let t3 = t2 * t;
+	return vec4<f32>(
+		(1.0 - 3.0 * t + 3.0 * t2 - t3) * (1.0 / 6.0),
+		(4.0 - 6.0 * t2 + 3.0 * t3) * (1.0 / 6.0),
+		(1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) * (1.0 / 6.0),
+		t3 * (1.0 / 6.0),
+	);
+}
+
+fn bsplineDerivs(t : f32) -> vec4<f32> {
+	let t2 = t * t;
+	let omt = 1.0 - t;
+	return vec4<f32>(
+		-0.5 * omt * omt,
+		1.5 * t2 - 2.0 * t,
+		-1.5 * t2 + t + 0.5,
+		0.5 * t2,
+	);
+}
+
+// per-pixel C2 uniform cubic B-spline height and gradient over the ghost-padded Poisson relief grid
+fn sampleRelief(slotIdx : u32, xz : vec2<f32>, gridN : u32) -> vec3<f32> {
+	let rbox = reliefInfo[slotIdx * 2u];
+	let gF = f32(gridN);
+	let uv = clamp((xz - rbox.xy) * rbox.zw, vec2<f32>(1.0), vec2<f32>(gF - 2.0001));
+	let c0 = u32(uv.x);
+	let r0 = u32(uv.y);
+	let fx = uv.x - f32(c0);
+	let fy = uv.y - f32(r0);
+	let wx = bsplineWeights(fx);
+	let wy = bsplineWeights(fy);
+	let dxw = bsplineDerivs(fx);
+	let dyw = bsplineDerivs(fy);
+	let origin = slotIdx * gridN * gridN + (r0 - 1u) * gridN + (c0 - 1u);
+	let p1 = origin + gridN;
+	let p2 = p1 + gridN;
+	let p3 = p2 + gridN;
+	let v0 = vec4<f32>(reliefH[origin], reliefH[origin + 1u], reliefH[origin + 2u], reliefH[origin + 3u]);
+	let v1 = vec4<f32>(reliefH[p1], reliefH[p1 + 1u], reliefH[p1 + 2u], reliefH[p1 + 3u]);
+	let v2 = vec4<f32>(reliefH[p2], reliefH[p2 + 1u], reliefH[p2 + 2u], reliefH[p2 + 3u]);
+	let v3 = vec4<f32>(reliefH[p3], reliefH[p3 + 1u], reliefH[p3 + 2u], reliefH[p3 + 3u]);
+	let rowVal = vec4<f32>(dot(wx, v0), dot(wx, v1), dot(wx, v2), dot(wx, v3));
+	let rowDx = vec4<f32>(dot(dxw, v0), dot(dxw, v1), dot(dxw, v2), dot(dxw, v3));
+	let hVal = dot(wy, rowVal);
+	let dhdx = dot(wy, rowDx) * rbox.z;
+	let dhdz = dot(dyw, rowVal) * rbox.w;
+	return vec3<f32>(max(hVal, 0.0), dhdx, dhdz);
 }
 
 fn buildGlassVO(p : vec3<f32>, n : vec3<f32>, attr : vec4<f32>, shellFactor : f32) -> GlassVO {
@@ -496,14 +549,26 @@ fn shadeLive(i : GlassVO, isFront : bool, isOuter : bool) -> vec4<f32> {
 	let iridAmt = clamp(u.glassA.w, 0.0, 1.5);
 	let disp = clamp(u.glassB.x, 0.0, 1.5);
 	let neutral = u.glassB.w;
-	let h = max(i.attr.x, 0.0);
 	let rEff = max(i.attr.y, 8.0);
-	let pressure = i.attr.z;
+	let slotIdx = u32(max(i.attr.z + 0.5, 0.0));
 	let hue = i.attr.w;
+	let gridN = u32(max(u.passA.x + 0.5, 0.0));
+	let slotCount = u32(max(u.passA.y + 0.5, 0.0));
+	let shellFactor = select(max(1.0 - wall, 0.05), 1.0, isOuter);
+
+	var h = max(i.attr.x, 0.0);
+	var pressure = 1.0;
+	var surfN = i.normal;
+	if (slotIdx < slotCount && gridN >= 5u) {
+		let sr = sampleRelief(slotIdx, i.world.xz, gridN);
+		h = sr.x;
+		surfN = safeNorm(vec3<f32>(-sr.y * shellFactor, 1.0, -sr.z * shellFactor));
+		pressure = reliefInfo[slotIdx * 2u + 1u].x;
+	}
 
 	let rd = safeNorm(i.world - u.camPos.xyz);
 	let V = -rd;
-	let N = safeNorm(select(-i.normal, i.normal, isFront));
+	let N = safeNorm(select(-surfN, surfN, isFront));
 	let ndv = clamp(dot(N, V), 0.0, 1.0);
 	let L = safeNorm(u.sunDir.xyz);
 

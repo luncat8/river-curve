@@ -24,6 +24,10 @@ const GLASS_RENDERER = {
 			solidVBuf: null,
 			waterVBuf: null,
 			glassVBuf: null,
+			reliefHBuf: null,
+			reliefInfoBuf: null,
+			reliefInfoData: new Float32Array(128 * 8),
+			reliefSlots: 0,
 			galleryBuf: null,
 			galleryDirty: true,
 			sampler: null,
@@ -86,6 +90,8 @@ const GLASS_RENDERER = {
 			lastDraws: 0,
 			lastSubmitMs: 0,
 			maxBufferSize: (device.limits && device.limits.maxBufferSize) || (256 * 1024 * 1024),
+			maxStorageBindingSize: (device.limits && device.limits.maxStorageBufferBindingSize)
+				|| (device.limits && device.limits.maxBufferSize) || (128 * 1024 * 1024),
 			solidVerts: 0,
 			waterVerts: 0,
 			glassVerts: 0,
@@ -118,6 +124,8 @@ const GLASS_RENDERER = {
 				{ binding: 0, visibility: F, texture: { sampleType: 'float', viewDimension: '2d', multisampled: false } },
 				{ binding: 1, visibility: F, sampler: { type: 'filtering' } },
 				{ binding: 2, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d', multisampled: true } },
+				{ binding: 3, visibility: F, buffer: { type: 'read-only-storage' } },
+				{ binding: 4, visibility: F, buffer: { type: 'read-only-storage' } },
 			],
 		});
 		r.bglGallery = device.createBindGroupLayout({
@@ -242,6 +250,16 @@ const GLASS_RENDERER = {
 			size: 16,
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
 		});
+		r.reliefHBuf = device.createBuffer({
+			label: 'glass-relief-h',
+			size: 16,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+		});
+		r.reliefInfoBuf = device.createBuffer({
+			label: 'glass-relief-info',
+			size: 32,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+		});
 		r.sampler = device.createSampler({
 			magFilter: 'linear',
 			minFilter: 'linear',
@@ -261,6 +279,22 @@ const GLASS_RENDERER = {
 			],
 		});
 		GLASS_RENDERER.rebuildTerrainBindGroup(r);
+	},
+
+	rebuildSceneBindGroups(r) {
+		if (!r.sceneView[0] || !r.sceneView[1] || !r.depthView) return;
+		for (let i = 0; i < 2; i++) {
+			r.bgScene[i] = r.device.createBindGroup({
+				layout: r.bglScene,
+				entries: [
+					{ binding: 0, resource: r.sceneView[i] },
+					{ binding: 1, resource: r.sampler },
+					{ binding: 2, resource: r.depthView },
+					{ binding: 3, resource: { buffer: r.reliefHBuf } },
+					{ binding: 4, resource: { buffer: r.reliefInfoBuf } },
+				],
+			});
+		}
 	},
 
 	rebuildTerrainBindGroup(r) {
@@ -310,20 +344,11 @@ const GLASS_RENDERER = {
 		});
 		r.msaaView = r.msaaTex.createView();
 		r.depthView = r.depthTex.createView();
-		for (let i = 0; i < 2; i++) {
-			r.bgScene[i] = d.createBindGroup({
-				layout: r.bglScene,
-				entries: [
-					{ binding: 0, resource: r.sceneView[i] },
-					{ binding: 1, resource: r.sampler },
-					{ binding: 2, resource: r.depthView },
-				],
-			});
-		}
+		GLASS_RENDERER.rebuildSceneBindGroups(r);
 	},
 
-	ensureBuffer(r, key, minBytes, usage, label) {
-		const limit = r.maxBufferSize;
+	ensureBuffer(r, key, minBytes, usage, label, maxBytes) {
+		const limit = maxBytes !== undefined ? Math.min(r.maxBufferSize, maxBytes) : r.maxBufferSize;
 		const want = Math.min(minBytes, limit);
 		let buf = r[key];
 		if (!buf || buf.size < want) {
@@ -342,7 +367,7 @@ const GLASS_RENDERER = {
 		return total <= maxByLimit ? total : maxByLimit;
 	},
 
-	uploadLive(r, geom) {
+	uploadLive(r, geom, relief) {
 		const q = r.device.queue;
 		if (geom.terrainDirty) {
 			if (geom.terrainV.n > 0) {
@@ -383,6 +408,37 @@ const GLASS_RENDERER = {
 			const nf = r.glassVerts * GLASS_GEOM.STRIDE_GLASS;
 			GLASS_RENDERER.ensureBuffer(r, 'glassVBuf', nf * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-live-v');
 			q.writeBuffer(r.glassVBuf, 0, geom.glassV.data, 0, nf);
+		}
+		const reliefLimit = Math.min(r.maxBufferSize, r.maxStorageBindingSize);
+		const maxSlotsH = Math.floor(reliefLimit / (GLASS_RELIEF.G2 * 4));
+		const maxSlotsI = Math.floor(reliefLimit / 32);
+		const wantSlots = relief && r.glassVerts > 0 ? Math.min(relief.count, maxSlotsH, maxSlotsI) : 0;
+		r.reliefSlots = wantSlots;
+		if (wantSlots > 0) {
+			const hFloats = wantSlots * GLASS_RELIEF.G2;
+			const iFloats = wantSlots * 8;
+			if (iFloats > r.reliefInfoData.length) {
+				let cap = r.reliefInfoData.length;
+				while (cap < iFloats) cap *= 2;
+				r.reliefInfoData = new Float32Array(cap);
+			}
+			const info = r.reliefInfoData;
+			for (let s = 0; s < wantSlots; s++) {
+				const o = s * 8;
+				info[o] = relief.fOx[s];
+				info[o + 1] = relief.fOy[s];
+				info[o + 2] = relief.fInvDx[s];
+				info[o + 3] = relief.fInvDy[s];
+				info[o + 4] = relief.fP[s];
+				info[o + 5] = 0;
+				info[o + 6] = 0;
+				info[o + 7] = 0;
+			}
+			const ra = GLASS_RENDERER.ensureBuffer(r, 'reliefHBuf', hFloats * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'glass-relief-h', reliefLimit);
+			const rb = GLASS_RENDERER.ensureBuffer(r, 'reliefInfoBuf', iFloats * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'glass-relief-info', reliefLimit);
+			if (ra || rb) GLASS_RENDERER.rebuildSceneBindGroups(r);
+			q.writeBuffer(r.reliefHBuf, 0, relief.hPool, 0, hFloats);
+			q.writeBuffer(r.reliefInfoBuf, 0, info, 0, iFloats);
 		}
 	},
 
@@ -446,8 +502,8 @@ const GLASS_RENDERER = {
 		u[70] = params.floorY !== undefined ? params.floorY : -1.9;
 		u[71] = 0;
 
-		u[72] = 1;
-		u[73] = 0;
+		u[72] = GLASS_RELIEF.GRID;
+		u[73] = r.reliefSlots;
 		u[74] = 0;
 		u[75] = 0;
 		u[76] = 0;
@@ -475,14 +531,12 @@ const GLASS_RENDERER = {
 		return draws;
 	},
 
-	render(r, cam, sim, geom, params, cw, ch, mapView, timestampWrites) {
+	render(r, cam, sim, geom, params, cw, ch, mapView, timestampWrites, relief) {
 		if (r.destroyed || !(cw > 0 && ch > 0)) return;
 		const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
 		const finalView = r.getResolveView ? r.getResolveView() : r.ctx.getCurrentTexture().createView();
 		GLASS_CAMERA.update(cam, cw / ch);
-		GLASS_RENDERER.packUniforms(r, cam, sim, geom, params, cw, ch, mapView);
 		const device = r.device;
-		device.queue.writeBuffer(r.uBuf, 0, r.u);
 
 		const isGallery = params.mode !== 'live';
 		const tw = timestampWrites || null;
@@ -490,6 +544,9 @@ const GLASS_RENDERER = {
 		let draws = 0;
 
 		if (isGallery) {
+			r.reliefSlots = 0;
+			GLASS_RENDERER.packUniforms(r, cam, sim, geom, params, cw, ch, mapView);
+			device.queue.writeBuffer(r.uBuf, 0, r.u);
 			if (r.galleryDirty) {
 				device.queue.writeBuffer(r.galleryBuf, 0, geom.gallery);
 				r.galleryDirty = false;
@@ -512,7 +569,9 @@ const GLASS_RENDERER = {
 		}
 
 		GLASS_RENDERER.ensureTargets(r, cw, ch);
-		GLASS_RENDERER.uploadLive(r, geom);
+		GLASS_RENDERER.uploadLive(r, geom, relief || null);
+		GLASS_RENDERER.packUniforms(r, cam, sim, geom, params, cw, ch, mapView);
+		device.queue.writeBuffer(r.uBuf, 0, r.u);
 
 		const hasBubbles = geom.shellCount > 0 && r.glassVerts > 0 && params.wall > 1e-5 && params.layers >= 1;
 		const encoder = device.createCommandEncoder({ label: 'glass-live-encoder' });
@@ -612,7 +671,7 @@ const GLASS_RENDERER = {
 		r.destroyed = true;
 		const destroyable = [
 			'uBuf', 'terrainVBuf', 'terrainIBuf', 'terrainHBuf', 'terrainH0Buf',
-			'solidVBuf', 'waterVBuf', 'glassVBuf', 'galleryBuf',
+			'solidVBuf', 'waterVBuf', 'glassVBuf', 'reliefHBuf', 'reliefInfoBuf', 'galleryBuf',
 			'msaaTex', 'depthTex',
 		];
 		for (let i = 0; i < destroyable.length; i++) {

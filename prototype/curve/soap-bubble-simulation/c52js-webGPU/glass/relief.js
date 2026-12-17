@@ -2,10 +2,14 @@
 // edit for: bubble face classification, Poisson grid/SOR parameters, sloped waterline and meniscus derivation
 
 const GLASS_RELIEF = {
-	GRID: 21,
-	G2: 21 * 21,
-	SOR_ITERS: 36,
-	SOR_OMEGA: 1.65,
+	GRID: 25,
+	G2: 25 * 25,
+	// 2-cell border on all four sides keeps the 4-tap bicubic B-spline strictly in bounds at the rim
+	MARGIN: 2,
+	SOR_ITERS: 44,
+	SOR_ITERS_DENSE: 30,
+	SOR_OMEGA: 1.68,
+	MIN_THETA: 0.14,
 	MEMBRANE_GAIN: 2.0,
 	H_SCALE: 180,
 	BASE_WATER_DEPTH: 0.010,
@@ -17,6 +21,7 @@ const GLASS_RELIEF = {
 
 	create(initialFaces) {
 		const cap = Math.max(initialFaces || 128, 16);
+		const G2 = GLASS_RELIEF.G2;
 		const state = {
 			cap: 0,
 			count: 0,
@@ -39,6 +44,19 @@ const GLASS_RELIEF = {
 			fReff: null,
 			fP: null,
 			fHue: null,
+			// single-face Shortley-Weller cut-cell scratch reused across every solved bubble
+			thL: new Float32Array(G2),
+			thR: new Float32Array(G2),
+			thT: new Float32Array(G2),
+			thB: new Float32Array(G2),
+			swWL: new Float32Array(G2),
+			swWR: new Float32Array(G2),
+			swWT: new Float32Array(G2),
+			swWB: new Float32Array(G2),
+			swRhs: new Float32Array(G2),
+			activeIdx: new Int32Array(G2),
+			ghostMask: new Uint8Array(G2),
+			ghostTmp: new Float32Array(G2),
 			scanXs: new Float64Array(64),
 			wNx: 0,
 			wNy: 0,
@@ -130,11 +148,24 @@ const GLASS_RELIEF = {
 
 	rasterizeLoops(state, loops, nx, ny, ox, oy, dx, dy, base) {
 		const G = GLASS_RELIEF.GRID;
+		const M = GLASS_RELIEF.MARGIN;
+		const minT = GLASS_RELIEF.MIN_THETA;
 		const mask = state.maskPool;
+		const thL = state.thL;
+		const thR = state.thR;
+		const thT = state.thT;
+		const thB = state.thB;
+		thL.fill(1);
+		thR.fill(1);
+		thT.fill(1);
+		thB.fill(1);
 		let xs = state.scanXs;
 		let inside = 0;
 		const invDx = 1 / dx;
-		for (let row = 1; row < G - 1; row++) {
+		const invDy = 1 / dy;
+
+		// horizontal sweep: fill inside mask and record sub-cell left/right cut-cell fractions
+		for (let row = M; row < G - M; row++) {
 			const y = oy + row * dy;
 			let m = 0;
 			for (let l = 0; l < loops.length; l++) {
@@ -162,24 +193,126 @@ const GLASS_RELIEF = {
 					m++;
 				}
 			}
-			const rOff = base + row * G;
+			const rOff = row * G;
 			for (let k = 0; k + 1 < m; k += 2) {
-				let c0 = Math.ceil((xs[k] - ox) * invDx);
-				let c1 = Math.floor((xs[k + 1] - ox) * invDx);
-				if (c0 < 1) c0 = 1;
-				if (c1 > G - 2) c1 = G - 2;
+				const uL = (xs[k] - ox) * invDx;
+				const uR = (xs[k + 1] - ox) * invDx;
+				let c0 = Math.ceil(uL);
+				let c1 = Math.floor(uR);
+				if (c0 < M) c0 = M;
+				if (c1 > G - M - 1) c1 = G - M - 1;
+				if (c0 > c1) continue;
 				for (let c = c0; c <= c1; c++) {
-					mask[rOff + c] = 1;
+					mask[base + rOff + c] = 1;
 					inside++;
 				}
+				const dl = c0 - uL;
+				const dr = uR - c1;
+				if (dl >= 0 && dl < 1) thL[rOff + c0] = dl < minT ? minT : dl;
+				if (dr >= 0 && dr < 1) thR[rOff + c1] = dr < minT ? minT : dr;
+			}
+		}
+
+		// vertical sweep: record sub-cell top/bottom cut-cell fractions for smooth isotropic rims
+		for (let col = M; col < G - M; col++) {
+			const x = ox + col * dx;
+			let m = 0;
+			for (let l = 0; l < loops.length; l++) {
+				const lp = loops[l];
+				const len = lp.length;
+				for (let i = 0; i < len; i++) {
+					const a = lp[i];
+					const b = lp[i + 1 < len ? i + 1 : 0];
+					const ax = nx[a];
+					const bx = nx[b];
+					if ((ax > x) === (bx > x)) continue;
+					if (m >= xs.length) {
+						const next = new Float64Array(xs.length * 2);
+						next.set(xs);
+						xs = state.scanXs = next;
+						state.allocs++;
+					}
+					const y = ny[a] + ((x - ax) / (bx - ax)) * (ny[b] - ny[a]);
+					let k = m - 1;
+					while (k >= 0 && xs[k] > y) {
+						xs[k + 1] = xs[k];
+						k--;
+					}
+					xs[k + 1] = y;
+					m++;
+				}
+			}
+			for (let k = 0; k + 1 < m; k += 2) {
+				const vT = (xs[k] - oy) * invDy;
+				const vB = (xs[k + 1] - oy) * invDy;
+				let r0 = Math.ceil(vT);
+				let r1 = Math.floor(vB);
+				if (r0 < M) r0 = M;
+				if (r1 > G - M - 1) r1 = G - M - 1;
+				if (r0 > r1) continue;
+				const dt = r0 - vT;
+				const db = vB - r1;
+				if (mask[base + r0 * G + col] && dt >= 0 && dt < 1) thT[r0 * G + col] = dt < minT ? minT : dt;
+				if (mask[base + r1 * G + col] && db >= 0 && db < 1) thB[r1 * G + col] = db < minT ? minT : db;
 			}
 		}
 		return inside;
 	},
 
-	solveFace(state, slot, faceId, groupIdx, loops, nx, ny, pressure, area, hue, gain) {
+	extrapolateGhost(state, base) {
 		const G = GLASS_RELIEF.GRID;
 		const G2 = GLASS_RELIEF.G2;
+		const mask = state.maskPool;
+		const h = state.hPool;
+		const gm = state.ghostMask;
+		const tmp = state.ghostTmp;
+		for (let i = 0; i < G2; i++) gm[i] = mask[base + i];
+		// two linear-tangent rings prevent the 4-tap bicubic B-spline from flattening the rim contact slope
+		for (let pass = 0; pass < 2; pass++) {
+			for (let row = 0; row < G; row++) {
+				const rOff = row * G;
+				for (let col = 0; col < G; col++) {
+					const li = rOff + col;
+					if (gm[li]) continue;
+					let sum = 0;
+					let cnt = 0;
+					if (col + 1 < G && gm[li + 1]) {
+						const v1 = h[base + li + 1];
+						sum += col + 2 < G && gm[li + 2] ? 2 * v1 - h[base + li + 2] : -v1;
+						cnt++;
+					}
+					if (col > 0 && gm[li - 1]) {
+						const v1 = h[base + li - 1];
+						sum += col >= 2 && gm[li - 2] ? 2 * v1 - h[base + li - 2] : -v1;
+						cnt++;
+					}
+					if (row + 1 < G && gm[li + G]) {
+						const v1 = h[base + li + G];
+						sum += row + 2 < G && gm[li + 2 * G] ? 2 * v1 - h[base + li + 2 * G] : -v1;
+						cnt++;
+					}
+					if (row > 0 && gm[li - G]) {
+						const v1 = h[base + li - G];
+						sum += row >= 2 && gm[li - 2 * G] ? 2 * v1 - h[base + li - 2 * G] : -v1;
+						cnt++;
+					}
+					if (cnt > 0) tmp[li] = sum / cnt;
+					else tmp[li] = NaN;
+				}
+			}
+			for (let i = 0; i < G2; i++) {
+				if (!gm[i] && tmp[i] === tmp[i]) {
+					h[base + i] = tmp[i];
+					gm[i] = 1;
+				}
+			}
+		}
+	},
+
+	solveFace(state, slot, faceId, groupIdx, loops, nx, ny, pressure, area, hue, gain, dense) {
+		const G = GLASS_RELIEF.GRID;
+		const G2 = GLASS_RELIEF.G2;
+		const M = GLASS_RELIEF.MARGIN;
 		const base = slot * G2;
 		let minX = Infinity;
 		let minY = Infinity;
@@ -205,11 +338,11 @@ const GLASS_RELIEF = {
 		}
 		const spanX = Math.max(maxX - minX, 1);
 		const spanY = Math.max(maxY - minY, 1);
-		// keep a 1-cell outside border on all four sides for exact Dirichlet h = 0
-		const dx = spanX / (G - 3);
-		const dy = spanY / (G - 3);
-		const ox = minX - dx;
-		const oy = minY - dy;
+		const active = Math.max(G - 2 * M - 1, 2);
+		const dx = spanX / active;
+		const dy = spanY / active;
+		const ox = minX - M * dx;
+		const oy = minY - M * dy;
 		const cx = nPts > 0 ? sumX / nPts : (minX + maxX) * 0.5;
 		const cy = nPts > 0 ? sumY / nPts : (minY + maxY) * 0.5;
 
@@ -218,7 +351,7 @@ const GLASS_RELIEF = {
 		mask.fill(0, base, base + G2);
 		h.fill(0, base, base + G2);
 
-		let inside = GLASS_RELIEF.rasterizeLoops(state, loops, nx, ny, ox, oy, dx, dy, base);
+		const inside = GLASS_RELIEF.rasterizeLoops(state, loops, nx, ny, ox, oy, dx, dy, base);
 		if (inside === 0) {
 			const mid = G >> 1;
 			mask[base + mid * G + mid] = 1;
@@ -232,36 +365,68 @@ const GLASS_RELIEF = {
 		let apexY = cy;
 
 		if (p > 0) {
-			const invDx2 = 1 / (dx * dx);
-			const invDy2 = 1 / (dy * dy);
-			const invDen = 1 / (2 * (invDx2 + invDy2));
+			const invDx2 = 2 / (dx * dx);
+			const invDy2 = 2 / (dy * dy);
+			const thL = state.thL;
+			const thR = state.thR;
+			const thT = state.thT;
+			const thB = state.thB;
+			const swWL = state.swWL;
+			const swWR = state.swWR;
+			const swWT = state.swWT;
+			const swWB = state.swWB;
+			const swRhs = state.swRhs;
+			const activeIdx = state.activeIdx;
 			const omega = GLASS_RELIEF.SOR_OMEGA;
-			const iters = GLASS_RELIEF.SOR_ITERS;
+			const om1 = 1 - omega;
+			let activeCount = 0;
+			for (let row = M; row < G - M; row++) {
+				const rOff = row * G;
+				for (let col = M; col < G - M; col++) {
+					const li = rOff + col;
+					const gi = base + li;
+					if (!mask[gi]) continue;
+					const tL = mask[gi - 1] ? 1 : thL[li];
+					const tR = mask[gi + 1] ? 1 : thR[li];
+					const tT = mask[gi - G] ? 1 : thT[li];
+					const tB = mask[gi + G] ? 1 : thB[li];
+					const wL = invDx2 / (tL * (tL + tR));
+					const wR = invDx2 / (tR * (tL + tR));
+					const wT = invDy2 / (tT * (tT + tB));
+					const wB = invDy2 / (tB * (tT + tB));
+					const k = omega / (wL + wR + wT + wB);
+					swWL[activeCount] = wL * k;
+					swWR[activeCount] = wR * k;
+					swWT[activeCount] = wT * k;
+					swWB[activeCount] = wB * k;
+					swRhs[activeCount] = p * k;
+					activeIdx[activeCount] = gi;
+					activeCount++;
+				}
+			}
+			const iters = dense ? GLASS_RELIEF.SOR_ITERS_DENSE : GLASS_RELIEF.SOR_ITERS;
 			for (let it = 0; it < iters; it++) {
-				for (let row = 1; row < G - 1; row++) {
-					const rOff = base + row * G;
-					for (let col = 1; col < G - 1; col++) {
-						const i = rOff + col;
-						if (!mask[i]) continue;
-						const gs = ((h[i - 1] + h[i + 1]) * invDx2 + (h[i - G] + h[i + G]) * invDy2 + p) * invDen;
-						h[i] += omega * (gs - h[i]);
-					}
+				for (let a = 0; a < activeCount; a++) {
+					const gi = activeIdx[a];
+					h[gi] = om1 * h[gi]
+						+ swWL[a] * h[gi - 1] + swWR[a] * h[gi + 1]
+						+ swWT[a] * h[gi - G] + swWB[a] * h[gi + G]
+						+ swRhs[a];
 				}
 			}
-			for (let row = 1; row < G - 1; row++) {
-				const rOff = base + row * G;
-				for (let col = 1; col < G - 1; col++) {
-					const i = rOff + col;
-					if (!mask[i]) continue;
-					const v = h[i] > 0 ? h[i] * scale : 0;
-					h[i] = v;
-					if (v > apex) {
-						apex = v;
-						apexX = ox + col * dx;
-						apexY = oy + row * dy;
-					}
+			for (let a = 0; a < activeCount; a++) {
+				const gi = activeIdx[a];
+				const v = h[gi] > 0 ? h[gi] * scale : 0;
+				h[gi] = v;
+				if (v > apex) {
+					apex = v;
+					const li = gi - base;
+					const row = (li / G) | 0;
+					apexX = ox + (li - row * G) * dx;
+					apexY = oy + row * dy;
 				}
 			}
+			GLASS_RELIEF.extrapolateGhost(state, base);
 		}
 
 		state.fIndex[slot] = faceId;
@@ -282,32 +447,70 @@ const GLASS_RELIEF = {
 		state.fHue[slot] = hue || 0;
 	},
 
-	sampleHeight(state, slot, x, y) {
+	// C2-continuous uniform cubic B-spline height and analytical gradient over the ghost-padded Poisson grid
+	sampleBSpline(state, slot, x, y, outGrad) {
 		const G = GLASS_RELIEF.GRID;
 		const base = slot * GLASS_RELIEF.G2;
-		const u = (x - state.fOx[slot]) * state.fInvDx[slot];
-		const v = (y - state.fOy[slot]) * state.fInvDy[slot];
-		if (u <= 0 || v <= 0 || u >= G - 1 || v >= G - 1) return 0;
+		const invDx = state.fInvDx[slot];
+		const invDy = state.fInvDy[slot];
+		let u = (x - state.fOx[slot]) * invDx;
+		let v = (y - state.fOy[slot]) * invDy;
+		if (u < 1) u = 1;
+		else if (u > G - 2.0001) u = G - 2.0001;
+		if (v < 1) v = 1;
+		else if (v > G - 2.0001) v = G - 2.0001;
 		const c0 = u | 0;
 		const r0 = v | 0;
-		const fu = u - c0;
-		const fv = v - r0;
-		const i00 = base + r0 * G + c0;
+		const tx = u - c0;
+		const ty = v - r0;
+		const tx2 = tx * tx;
+		const tx3 = tx2 * tx;
+		const ty2 = ty * ty;
+		const ty3 = ty2 * ty;
+		const k6 = 1 / 6;
+		const wx0 = (1 - 3 * tx + 3 * tx2 - tx3) * k6;
+		const wx1 = (4 - 6 * tx2 + 3 * tx3) * k6;
+		const wx2 = (1 + 3 * tx + 3 * tx2 - 3 * tx3) * k6;
+		const wx3 = tx3 * k6;
+		const wy0 = (1 - 3 * ty + 3 * ty2 - ty3) * k6;
+		const wy1 = (4 - 6 * ty2 + 3 * ty3) * k6;
+		const wy2 = (1 + 3 * ty + 3 * ty2 - 3 * ty3) * k6;
+		const wy3 = ty3 * k6;
 		const h = state.hPool;
-		const a = h[i00] + (h[i00 + 1] - h[i00]) * fu;
-		const b = h[i00 + G] + (h[i00 + G + 1] - h[i00 + G]) * fu;
-		return a + (b - a) * fv;
+		const p0 = base + (r0 - 1) * G + (c0 - 1);
+		const p1 = p0 + G;
+		const p2 = p1 + G;
+		const p3 = p2 + G;
+		const s0 = wx0 * h[p0] + wx1 * h[p0 + 1] + wx2 * h[p0 + 2] + wx3 * h[p0 + 3];
+		const s1 = wx0 * h[p1] + wx1 * h[p1 + 1] + wx2 * h[p1 + 2] + wx3 * h[p1 + 3];
+		const s2 = wx0 * h[p2] + wx1 * h[p2 + 1] + wx2 * h[p2 + 2] + wx3 * h[p2 + 3];
+		const s3 = wx0 * h[p3] + wx1 * h[p3 + 1] + wx2 * h[p3 + 2] + wx3 * h[p3 + 3];
+		const val = wy0 * s0 + wy1 * s1 + wy2 * s2 + wy3 * s3;
+		if (outGrad) {
+			const dx0 = -0.5 * (1 - tx) * (1 - tx);
+			const dx1 = 1.5 * tx2 - 2 * tx;
+			const dx2 = -1.5 * tx2 + tx + 0.5;
+			const dx3 = 0.5 * tx2;
+			const dy0 = -0.5 * (1 - ty) * (1 - ty);
+			const dy1 = 1.5 * ty2 - 2 * ty;
+			const dy2 = -1.5 * ty2 + ty + 0.5;
+			const dy3 = 0.5 * ty2;
+			const gx0 = dx0 * h[p0] + dx1 * h[p0 + 1] + dx2 * h[p0 + 2] + dx3 * h[p0 + 3];
+			const gx1 = dx0 * h[p1] + dx1 * h[p1 + 1] + dx2 * h[p1 + 2] + dx3 * h[p1 + 3];
+			const gx2 = dx0 * h[p2] + dx1 * h[p2 + 1] + dx2 * h[p2 + 2] + dx3 * h[p2 + 3];
+			const gx3 = dx0 * h[p3] + dx1 * h[p3 + 1] + dx2 * h[p3 + 2] + dx3 * h[p3 + 3];
+			outGrad.gx = (wy0 * gx0 + wy1 * gx1 + wy2 * gx2 + wy3 * gx3) * invDx;
+			outGrad.gy = (dy0 * s0 + dy1 * s1 + dy2 * s2 + dy3 * s3) * invDy;
+		}
+		return val > 0 ? val : 0;
+	},
+
+	sampleHeight(state, slot, x, y) {
+		return GLASS_RELIEF.sampleBSpline(state, slot, x, y, null);
 	},
 
 	sampleGrad(state, slot, x, y, out) {
-		const stepX = state.fDx[slot] * 0.5;
-		const stepY = state.fDy[slot] * 0.5;
-		const hx0 = GLASS_RELIEF.sampleHeight(state, slot, x - stepX, y);
-		const hx1 = GLASS_RELIEF.sampleHeight(state, slot, x + stepX, y);
-		const hy0 = GLASS_RELIEF.sampleHeight(state, slot, x, y - stepY);
-		const hy1 = GLASS_RELIEF.sampleHeight(state, slot, x, y + stepY);
-		out.gx = (hx1 - hx0) / (2 * stepX);
-		out.gy = (hy1 - hy0) / (2 * stepY);
+		GLASS_RELIEF.sampleBSpline(state, slot, x, y, out);
 		return out;
 	},
 
@@ -453,13 +656,14 @@ const GLASS_RELIEF = {
 		if (groups && SIM.hasLiveGas(sim.scene)) {
 			GLASS_RELIEF.ensureFaces(state, groups.length);
 			const { nx, ny, fP, farea, fhue } = sim;
+			const dense = groups.length > 64;
 			let slot = 0;
 			for (let g = 0; g < groups.length; g++) {
 				const grp = groups[g];
 				const f = grp.face;
 				if (!GLASS_RELIEF.isBubbleFace(sim, f, grp)) continue;
 				GLASS_RELIEF.ensureFaces(state, slot + 1);
-				GLASS_RELIEF.solveFace(state, slot, f, g, grp.loops, nx, ny, fP[f], farea[f], fhue[f], gain);
+				GLASS_RELIEF.solveFace(state, slot, f, g, grp.loops, nx, ny, fP[f], farea[f], fhue[f], gain, dense);
 				slot++;
 			}
 			state.count = slot;

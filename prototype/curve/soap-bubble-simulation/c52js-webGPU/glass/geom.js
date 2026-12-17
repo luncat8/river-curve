@@ -10,10 +10,10 @@ const GLASS_GEOM = {
 	GALLERY_STRIDE: 8,
 	CORNER_SEGS: 10,
 	MAX_BEADS: 512,
-	// 150k verts * 40 B = 6 MB, well below the default 256 MB WebGPU maxBufferSize even in dense foam
-	MAX_GLASS_VERTS: 150000,
-	// 128-slot open scratch for K <= 6 barycentric grid: (K+1)*(K+2)/2 = 28 vertices
-	GRID_V_MAX: 36,
+	// 180k verts * 40 B = 7.2 MB, well below the default 256 MB WebGPU maxBufferSize even in dense foam
+	MAX_GLASS_VERTS: 180000,
+	// open scratch for K <= 10 barycentric/polar wedge grid: (K+1)*(K+2)/2 = 66 vertices
+	GRID_V_MAX: 80,
 
 	makeF32(initialFloats) {
 		return {
@@ -93,7 +93,7 @@ const GLASS_GEOM = {
 			triGroups: null,
 			triData: new Int32Array(8192),
 			triDataLen: 0,
-			triOff: new Int32Array(128),
+			triOff: new Int32Array(128).fill(-1),
 			triLen: new Int32Array(128),
 			triScratch: MESH.createTriScratch(),
 			mergedLoop: [],
@@ -108,6 +108,10 @@ const GLASS_GEOM = {
 			gradScratch: { gx: 0, gy: 0 },
 			// flat barycentric vertex scratch: x, baseY, z, h, nx, ny, nz, isRim
 			baryScratch: new Float32Array(GLASS_GEOM.GRID_V_MAX * 8),
+			ringFrac: new Float32Array(12),
+			starFlag: new Uint8Array(128),
+			starCx: new Float64Array(128),
+			starCy: new Float64Array(128),
 			allocs: 0,
 		};
 		GLASS_GEOM.fillGalleryPreset(g, 1);
@@ -256,6 +260,56 @@ const GLASS_GEOM = {
 		return merged;
 	},
 
+	isStarShaped(loop, cx, cy, nx, ny) {
+		const len = loop.length;
+		if (len < 3) return false;
+		let sign = 0;
+		for (let i = 0; i < len; i++) {
+			const a = loop[i];
+			const b = loop[i + 1 < len ? i + 1 : 0];
+			const cross = (nx[a] - cx) * (ny[b] - cy) - (ny[a] - cy) * (nx[b] - cx);
+			if (Math.abs(cross) <= 1e-4) return false;
+			const s = cross > 0 ? 1 : -1;
+			if (sign === 0) sign = s;
+			else if (s !== sign) return false;
+		}
+		return sign !== 0;
+	},
+
+	emitGlassSubTri(buf, bs, K, flip, rEff, slot, hue) {
+		let rowStart = 0;
+		for (let iu = 0; iu < K; iu++) {
+			const nextStart = rowStart + (K - iu + 1);
+			for (let iv = 0; iv < K - iu; iv++) {
+				const a = rowStart + iv;
+				const b = rowStart + iv + 1;
+				const c = nextStart + iv;
+				if (flip) {
+					GLASS_GEOM.pushGlassVert(buf, bs, a, rEff, slot, hue);
+					GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, slot, hue);
+					GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, slot, hue);
+				} else {
+					GLASS_GEOM.pushGlassVert(buf, bs, a, rEff, slot, hue);
+					GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, slot, hue);
+					GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, slot, hue);
+				}
+				if (iv + 1 < K - iu) {
+					const d = nextStart + iv + 1;
+					if (flip) {
+						GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, slot, hue);
+						GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, slot, hue);
+						GLASS_GEOM.pushGlassVert(buf, bs, d, rEff, slot, hue);
+					} else {
+						GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, slot, hue);
+						GLASS_GEOM.pushGlassVert(buf, bs, d, rEff, slot, hue);
+						GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, slot, hue);
+					}
+				}
+			}
+			rowStart = nextStart;
+		}
+	},
+
 	cacheTriangulations(g, groups, relief, nx, ny) {
 		const ng = groups ? groups.length : 0;
 		if (g.triGroups !== groups) {
@@ -275,6 +329,7 @@ const GLASS_GEOM = {
 		if (!relief || relief.count === 0) return;
 		const scratch = g.triScratch;
 		for (let slot = 0; slot < relief.count; slot++) {
+			if (g.starFlag[slot]) continue;
 			const i = relief.fGroup[slot];
 			if (i < 0 || i >= ng || g.triOff[i] !== -1) continue;
 			const loops = groups[i].loops;
@@ -770,7 +825,7 @@ const GLASS_GEOM = {
 		}
 	},
 
-	pushGlassVert(buf, bs, idx, rEff, p, hue) {
+	pushGlassVert(buf, bs, idx, rEff, slot, hue) {
 		GLASS_GEOM.needF32(buf, 10);
 		const d = buf.data;
 		let o = buf.n;
@@ -783,7 +838,7 @@ const GLASS_GEOM = {
 		d[o++] = bs[s + 6];
 		d[o++] = bs[s + 3];
 		d[o++] = rEff;
-		d[o++] = p;
+		d[o++] = slot;
 		d[o++] = hue;
 		buf.n = o;
 	},
@@ -797,21 +852,63 @@ const GLASS_GEOM = {
 		if (!sim || !groups || !relief || relief.count === 0) return;
 		const count = relief.count;
 		GLASS_GEOM.ensureShellCap(g, count);
+		if (count > g.starFlag.length) {
+			let cap = g.starFlag.length;
+			while (cap < count) cap *= 2;
+			g.starFlag = new Uint8Array(cap);
+			g.starCx = new Float64Array(cap);
+			g.starCy = new Float64Array(cap);
+			g.allocs++;
+		}
 		const { nx, ny } = sim;
-		GLASS_GEOM.ensureNodeStamp(g, nx.length);
-		GLASS_GEOM.cacheTriangulations(g, groups, relief, nx, ny);
+		let needEarClip = false;
+		for (let slot = 0; slot < count; slot++) {
+			const grp = groups[relief.fGroup[slot]];
+			const loops = grp.loops;
+			if (loops.length === 1 && loops[0].length >= 3) {
+				const cx = relief.fCx[slot];
+				const cy = relief.fCy[slot];
+				// prefer the continuously moving centroid so the fan center never pops across Poisson grid cells
+				if (GLASS_GEOM.isStarShaped(loops[0], cx, cy, nx, ny)) {
+					g.starFlag[slot] = 1;
+					g.starCx[slot] = cx;
+					g.starCy[slot] = cy;
+					continue;
+				}
+				const ax = relief.fApexX[slot];
+				const ay = relief.fApexY[slot];
+				if (GLASS_GEOM.isStarShaped(loops[0], ax, ay, nx, ny)) {
+					g.starFlag[slot] = 1;
+					g.starCx[slot] = ax;
+					g.starCy[slot] = ay;
+					continue;
+				}
+			}
+			g.starFlag[slot] = 0;
+			needEarClip = true;
+		}
+		if (needEarClip) {
+			GLASS_GEOM.ensureNodeStamp(g, nx.length);
+			GLASS_GEOM.cacheTriangulations(g, groups, relief, nx, ny);
+		}
 
 		let totalTris = 0;
 		for (let slot = 0; slot < count; slot++) {
 			const gi = relief.fGroup[slot];
-			if (gi >= 0 && gi < groups.length) totalTris += (g.triLen[gi] / 3) | 0;
+			if (g.starFlag[slot]) totalTris += groups[gi].loops[0].length;
+			else if (gi >= 0 && gi < groups.length) totalTris += (g.triLen[gi] / 3) | 0;
 		}
 		const maxVerts = GLASS_GEOM.MAX_GLASS_VERTS;
 		const isRiver = SIM.isRiverScene(sim.scene) && !!sim.map;
-		let K = count <= 16 ? 4 : count <= 64 ? 3 : 2;
+		let K = count <= 8 ? 8 : count <= 24 ? 6 : count <= 64 ? 4 : 3;
 		while (K > 1 && totalTris * K * K * 3 > maxVerts) K--;
 		const triVerts = K * K * 3;
 		const invK = 1 / K;
+		const ringFrac = g.ringFrac;
+		for (let iu = 0; iu <= K; iu++) {
+			// gentle clustering toward the steeper rim; exact 1 at rim (iu=0) and 0 at apex (iu=K)
+			ringFrac[iu] = iu === 0 ? 1 : iu === K ? 0 : 1 - Math.pow(iu * invK, 1.25);
+		}
 		const bs = g.baryScratch;
 		const grad = g.gradScratch;
 		const triData = g.triData;
@@ -820,124 +917,127 @@ const GLASS_GEOM = {
 			const gIdx = relief.fGroup[slot];
 			const grp = groups[gIdx];
 			const loops = grp.loops;
-			g.stamp = (g.stamp + 1) | 0;
-			if (g.stamp === 0) {
-				g.nodeStamp.fill(0);
-				g.stamp = 1;
-			}
-			for (let l = 0; l < loops.length; l++) {
-				const lp = loops[l];
-				const len = lp.length;
-				for (let i = 0; i < len; i++) {
-					const a = lp[i];
-					const b = lp[i + 1 < len ? i + 1 : 0];
-					GLASS_GEOM.stampEdge(g, a, b);
-					GLASS_GEOM.stampEdge(g, b, a);
-				}
-			}
-
 			const firstVert = buf.n / 10;
 			const rEff = relief.fReff[slot];
-			const p = relief.fP[slot];
 			const hue = relief.fHue[slot];
-			const apexX = relief.fApexX[slot];
-			const apexY = relief.fApexY[slot];
-			const nudge = Math.min(relief.fDx[slot], relief.fDy[slot]) * 0.4;
-			const tOff = g.triOff[gIdx];
-			const tLen = g.triLen[gIdx];
 
-			for (let t = 0; t < tLen; t += 3) {
-				if (buf.n / 10 + triVerts > maxVerts) break;
-				const i0 = triData[tOff + t];
-				const i1 = triData[tOff + t + 1];
-				const i2 = triData[tOff + t + 2];
-				const x0 = nx[i0], y0 = ny[i0];
-				const x1 = nx[i1], y1 = ny[i1];
-				const x2 = nx[i2], y2 = ny[i2];
-				const cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
-				if (Math.abs(cross) < 1e-6) continue;
-				// barycentric grid steps (v, u) run opposite to (i0, i1, i2), and 2D +Y maps to 3D +Z
-				const flip = cross < 0;
-				const e01 = GLASS_GEOM.hasStampedEdge(g, i0, i1);
-				const e12 = GLASS_GEOM.hasStampedEdge(g, i1, i2);
-				const e20 = GLASS_GEOM.hasStampedEdge(g, i2, i0);
-
-				let vIdx = 0;
-				for (let iu = 0; iu <= K; iu++) {
-					const u = iu * invK;
-					for (let iv = 0; iv <= K - iu; iv++) {
-						const iw = K - iu - iv;
-						const v = iv * invK;
-						const w = iw * invK;
-						const px = x0 * u + x1 * v + x2 * w;
-						const py = y0 * u + y1 * v + y2 * w;
-						const isRim = iu === K || iv === K || iw === K
-							|| (iw === 0 && e01)
-							|| (iu === 0 && e12)
-							|| (iv === 0 && e20);
-						const hVal = isRim ? 0 : GLASS_RELIEF.sampleHeight(relief, slot, px, py);
-						if (isRim) {
-							g.rimCount++;
-							if (hVal > g.rimMaxH) g.rimMaxH = hVal;
-						}
-						let sx = px;
-						let sy = py;
-						if (isRim && p > 0) {
-							const dx = apexX - px;
-							const dy = apexY - py;
-							const dl = Math.hypot(dx, dy);
-							if (dl > 1e-4) {
-								sx = px + (dx / dl) * nudge;
-								sy = py + (dy / dl) * nudge;
+			if (g.starFlag[slot]) {
+				const lp = loops[0];
+				const len = lp.length;
+				const cx = g.starCx[slot];
+				const cy = g.starCy[slot];
+				// polar centroid-fan eliminates long skinny ear-clipped chords across rounded bubbles
+				for (let ei = 0; ei < len; ei++) {
+					if (buf.n / 10 + triVerts > maxVerts) break;
+					const i1 = lp[ei];
+					const i2 = lp[ei + 1 < len ? ei + 1 : 0];
+					const x1 = nx[i1], y1 = ny[i1];
+					const x2 = nx[i2], y2 = ny[i2];
+					const cross = (x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx);
+					if (Math.abs(cross) < 1e-6) continue;
+					const flip = cross < 0;
+					let vIdx = 0;
+					for (let iu = 0; iu <= K; iu++) {
+						const r = ringFrac[iu];
+						const ir = 1 - r;
+						const m = K - iu;
+						const invM = m > 0 ? 1 / m : 0;
+						const isRim = iu === 0;
+						for (let iv = 0; iv <= m; iv++) {
+							const f = iv * invM;
+							const rx = x2 + (x1 - x2) * f;
+							const ry = y2 + (y1 - y2) * f;
+							const px = cx * ir + rx * r;
+							const py = cy * ir + ry * r;
+							const sampled = GLASS_RELIEF.sampleBSpline(relief, slot, px, py, grad);
+							const hVal = isRim ? 0 : sampled;
+							if (isRim) {
+								g.rimCount++;
+								if (hVal > g.rimMaxH) g.rimMaxH = hVal;
 							}
+							const invL = 1 / Math.hypot(grad.gx, 1, grad.gy);
+							const baseY = isRiver ? GLASS_GEOM.sampleGroundY(sim, px, py, hScale) : 0;
+							const s = vIdx * 8;
+							bs[s] = px;
+							bs[s + 1] = baseY;
+							bs[s + 2] = py;
+							bs[s + 3] = hVal;
+							bs[s + 4] = -grad.gx * invL;
+							bs[s + 5] = invL;
+							bs[s + 6] = -grad.gy * invL;
+							bs[s + 7] = isRim ? 1 : 0;
+							vIdx++;
 						}
-						GLASS_RELIEF.sampleGrad(relief, slot, sx, sy, grad);
-						const invL = 1 / Math.hypot(grad.gx, 1, grad.gy);
-						const baseY = isRiver ? GLASS_GEOM.sampleGroundY(sim, px, py, hScale) : 0;
-						const s = vIdx * 8;
-						bs[s] = px;
-						bs[s + 1] = baseY;
-						bs[s + 2] = py;
-						bs[s + 3] = hVal;
-						bs[s + 4] = -grad.gx * invL;
-						bs[s + 5] = invL;
-						bs[s + 6] = -grad.gy * invL;
-						bs[s + 7] = isRim ? 1 : 0;
-						vIdx++;
+					}
+					GLASS_GEOM.emitGlassSubTri(buf, bs, K, flip, rEff, slot, hue);
+				}
+			} else {
+				g.stamp = (g.stamp + 1) | 0;
+				if (g.stamp === 0) {
+					g.nodeStamp.fill(0);
+					g.stamp = 1;
+				}
+				for (let l = 0; l < loops.length; l++) {
+					const lp = loops[l];
+					const len = lp.length;
+					for (let i = 0; i < len; i++) {
+						const a = lp[i];
+						const b = lp[i + 1 < len ? i + 1 : 0];
+						GLASS_GEOM.stampEdge(g, a, b);
+						GLASS_GEOM.stampEdge(g, b, a);
 					}
 				}
-
-				let rowStart = 0;
-				for (let iu = 0; iu < K; iu++) {
-					const rowLen = K - iu + 1;
-					const nextStart = rowStart + rowLen;
-					for (let iv = 0; iv < K - iu; iv++) {
-						const a = rowStart + iv;
-						const b = rowStart + iv + 1;
-						const c = nextStart + iv;
-						if (flip) {
-							GLASS_GEOM.pushGlassVert(buf, bs, a, rEff, p, hue);
-							GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, p, hue);
-							GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, p, hue);
-						} else {
-							GLASS_GEOM.pushGlassVert(buf, bs, a, rEff, p, hue);
-							GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, p, hue);
-							GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, p, hue);
-						}
-						if (iv + 1 < K - iu) {
-							const d = nextStart + iv + 1;
-							if (flip) {
-								GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, p, hue);
-								GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, p, hue);
-								GLASS_GEOM.pushGlassVert(buf, bs, d, rEff, p, hue);
-							} else {
-								GLASS_GEOM.pushGlassVert(buf, bs, b, rEff, p, hue);
-								GLASS_GEOM.pushGlassVert(buf, bs, d, rEff, p, hue);
-								GLASS_GEOM.pushGlassVert(buf, bs, c, rEff, p, hue);
+				const tOff = g.triOff[gIdx];
+				const tLen = g.triLen[gIdx];
+				for (let t = 0; t < tLen; t += 3) {
+					if (buf.n / 10 + triVerts > maxVerts) break;
+					const i0 = triData[tOff + t];
+					const i1 = triData[tOff + t + 1];
+					const i2 = triData[tOff + t + 2];
+					const x0 = nx[i0], y0 = ny[i0];
+					const x1 = nx[i1], y1 = ny[i1];
+					const x2 = nx[i2], y2 = ny[i2];
+					const cross = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+					if (Math.abs(cross) < 1e-6) continue;
+					// barycentric grid steps (v, u) run opposite to (i0, i1, i2), and 2D +Y maps to 3D +Z
+					const flip = cross < 0;
+					const e01 = GLASS_GEOM.hasStampedEdge(g, i0, i1);
+					const e12 = GLASS_GEOM.hasStampedEdge(g, i1, i2);
+					const e20 = GLASS_GEOM.hasStampedEdge(g, i2, i0);
+					let vIdx = 0;
+					for (let iu = 0; iu <= K; iu++) {
+						const u = iu * invK;
+						for (let iv = 0; iv <= K - iu; iv++) {
+							const iw = K - iu - iv;
+							const v = iv * invK;
+							const w = iw * invK;
+							const px = x0 * u + x1 * v + x2 * w;
+							const py = y0 * u + y1 * v + y2 * w;
+							const isRim = iu === K || iv === K || iw === K
+								|| (iw === 0 && e01)
+								|| (iu === 0 && e12)
+								|| (iv === 0 && e20);
+							const sampled = GLASS_RELIEF.sampleBSpline(relief, slot, px, py, grad);
+							const hVal = isRim ? 0 : sampled;
+							if (isRim) {
+								g.rimCount++;
+								if (hVal > g.rimMaxH) g.rimMaxH = hVal;
 							}
+							const invL = 1 / Math.hypot(grad.gx, 1, grad.gy);
+							const baseY = isRiver ? GLASS_GEOM.sampleGroundY(sim, px, py, hScale) : 0;
+							const s = vIdx * 8;
+							bs[s] = px;
+							bs[s + 1] = baseY;
+							bs[s + 2] = py;
+							bs[s + 3] = hVal;
+							bs[s + 4] = -grad.gx * invL;
+							bs[s + 5] = invL;
+							bs[s + 6] = -grad.gy * invL;
+							bs[s + 7] = isRim ? 1 : 0;
+							vIdx++;
 						}
 					}
-					rowStart = nextStart;
+					GLASS_GEOM.emitGlassSubTri(buf, bs, K, flip, rEff, slot, hue);
 				}
 			}
 
