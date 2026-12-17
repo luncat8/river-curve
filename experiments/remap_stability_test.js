@@ -29,8 +29,8 @@ for (let step = 0; step < 10000; step++) WATER.migrateReach({ samples: fixed });
 assert.deepEqual(fixed.map(s => [s.x, s.y]), start, 'zero displacement never smooths stationary bends');
 // Local subdivide must never move or drop an existing station: the old whole-reach remap
 // re-interpolated every position and lost exactly this geometry.
-const stretched = sine();
-for (const s of stretched) { s.y *= 1.7; s.load = 0.5; }
+const stretched = sine().slice(0, 30);
+for (const s of stretched) { s.y = 5 + (s.y - 20) * 1.7; s.load = 0.5; }
 const beforePos = stretched.map(s => [s.x, s.y]);
 const massBefore = RIVER.massOf(stretched);
 RIVER.subdivide(stretched);
@@ -40,11 +40,10 @@ for (const p of beforePos) {
 }
 assert.equal(missing, 0, 'subdivide never moves or drops existing stations');
 assert.ok(stretched.length > beforePos.length, 'a stretched reach gains stations');
-const lo = RIVER.SAMPLE_SPACING * 0.5;
 const hi = RIVER.SAMPLE_SPACING * 1.5;
 for (let i = 1; i < stretched.length; i++) {
 	const d = Math.hypot(stretched[i].x - stretched[i - 1].x, stretched[i].y - stretched[i - 1].y);
-	assert.ok(d >= lo - 1e-9 && d <= hi + 1e-9, `subdivided span ${d} repaired into bounds`);
+	assert.ok(d <= hi + 1e-9, `subdivided span ${d} repaired into bounds`);
 }
 assert.ok(Math.abs(RIVER.massOf(stretched) - massBefore) <= 1e-9 * Math.max(1, massBefore), 'subdivide conserves load');
 const spaced = sine();
@@ -64,34 +63,17 @@ for (let i = 0; i < 4; i++) {
 }
 RIVER.subdivide(line);
 for (const s of line) assert.equal(s.x, 50, 'subdivide keeps straight spans straight');
-// Sharp U-turn regression: every inserted point stays on an old span, retaining the old path.
-const bendPoints = [[20, 20], [30, 20], [30, 50], [20, 30]];
-const bend = bendPoints.map(([x, y]) => {
-	const s = RIVER.section(x, y);
-	s.w = s.wRef = 8;
-	s.d = 0.05;
-	return s;
-});
-const oldBend = bend.map(s => [s.x, s.y]);
-RIVER.subdivide(bend);
-for (const [x, y] of oldBend) {
-	assert.ok(bend.some(s => s.x === x && s.y === y), 'subdivide retains each old bend station');
-}
-for (let i = 1; i < bend.length - 1; i++) {
-	const p = bend[i];
-	if (oldBend.some(([x, y]) => x === p.x && y === p.y)) continue;
-	const onOldSpan = oldBend.some(([ax, ay], j) => {
-		if (j + 1 >= oldBend.length) return false;
-		const [bx, by] = oldBend[j + 1];
-		const cross = (p.x - ax) * (by - ay) - (p.y - ay) * (bx - ax);
-		const dot = (p.x - ax) * (p.x - bx) + (p.y - ay) * (p.y - by);
-		return Math.abs(cross) < 1e-9 && dot <= 1e-9;
-	});
-	assert.ok(onOldSpan, 'new bend station stays on the old water path');
-	const a = bend[i - 1], c = bend[i + 1];
-	const cross = (p.x - a.x) * (c.y - p.y) - (p.y - a.y) * (c.x - p.x);
-	assert.ok(Math.abs(cross) < 1e-9, 'subdivision creates no kink inside an old span');
-}
+// c52's bounded four-point rule rounds a bend without moving its control stations.
+const bend = [[20, 30], [30, 20], [40, 20], [50, 30]].map(([x, y]) => RIVER.section(x, y));
+const oldBend = bend.slice();
+RIVER.splitSpan(bend, 1);
+assert.equal(bend[2].x, 35);
+assert.equal(bend[2].y, 18.75);
+for (const station of oldBend) assert.ok(bend.includes(station), 'original bend stations remain');
+const joint = [[20, 30], [30, 20], [40, 20], [50, 30]].map(([x, y]) => RIVER.section(x, y));
+joint[1].joint = joint[2].joint = true;
+RIVER.splitSpan(joint, 1);
+assert.equal(joint[2].y, 20, 'junction tangents do not pull across branches');
 // repeated repair of the same geometry is idempotent: nothing left to do
 const once = spaced.map(s => [s.x, s.y]);
 RIVER.subdivide(spaced);

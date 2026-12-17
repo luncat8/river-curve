@@ -365,7 +365,10 @@ const RENDER = {
 		}
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
-		for (const reach of reaches) {
+		const remnants = river.remnants;
+		const count = reaches.length + (remnants ? remnants.length : 0);
+		for (let r = 0; r < count; r++) {
+			const reach = r < reaches.length ? reaches[r] : remnants[r - reaches.length];
 			const samples = reach.samples || [];
 			if (samples.length < 2) continue;
 			for (let j = 1; j < samples.length; j++) {

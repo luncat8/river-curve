@@ -94,6 +94,23 @@ const assertSettled = (river, label) => {
 	assertSettled(river, 'dock');
 }
 
+// Retiring a small cut or absorbed reach preserves an independent visible path.
+{
+	const reach = mkReach([[20, 20], [24, 24], [28, 20], [32, 20]]);
+	const river = { reaches: [reach] };
+	const old = reach.samples.slice(0, 3).map(s => [s.x, s.y]);
+	RIVER.cleanCut(river, reach, 0, 2);
+	assert.deepEqual(river.remnants[0].samples.map(s => [s.x, s.y]), old);
+	reach.samples[0].x += 1;
+	assert.deepEqual(river.remnants[0].samples.map(s => [s.x, s.y]), old);
+	const piece = mkReach([[40, 40], [44, 44], [48, 40]]);
+	piece.samples[1].load = 3;
+	river.reaches.push(piece);
+	const before = mass(river.reaches);
+	RIVER.absorbReach(river, 1, 0);
+	assert.equal(mass(river.reaches), before);
+	assert.deepEqual(river.remnants[1].samples.map(s => [s.x, s.y]), [[40, 40], [44, 44], [48, 40]]);
+}
 // 4) a long run keeps the invariants: no crossings anywhere, mass ledger closed, spacing sane
 {
 	const big = MAP.create(0.05);

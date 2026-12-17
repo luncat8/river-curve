@@ -177,10 +177,7 @@ const RIVER = {
 
 	MAP_NX: MAP.NX,
 	MAP_NY: MAP.NY,
-	// Local subdivide in the shape of c52's remesh split: a long span gains a station at its
-	// midpoint — never a whole-reach resample, never a delete. Existing stations keep their
-	// exact positions, so bends are not re-interpolated and old water path is kept; only
-	// topology cleans small leftovers. Short spans stay as drawn (dense is harmless).
+	// Split long spans locally without moving existing stations or deleting old channel geometry.
 	subdivide(samples) {
 		if (samples.length < 2) return samples;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
@@ -202,20 +199,31 @@ const RIVER = {
 		return samples;
 	},
 
-	// Insert the midpoint of span i. The new station lies on the segment, so no angle is
-	// created where the span was straight; neither endpoint moves. Load comes from the exact
-	// cell overlap of the split, tiling the new cell from its neighbours' midpoint cells.
+	// The bounded four-point midpoint matches c52; junctions and endpoints use a straight tangent.
 	splitSpan(samples, i) {
 		const n = samples.length;
 		const a = samples[i];
 		const b = samples[i + 1];
-		const mx = (a.x + b.x) * 0.5;
-		const my = (a.y + b.y) * 0.5;
+		const bx = b.x - a.x;
+		const by = b.y - a.y;
+		const prev = i > 0 && !a.joint ? samples[i - 1] : null;
+		const next = i + 2 < n && !b.joint ? samples[i + 2] : null;
+		let ox = ((prev ? a.x - prev.x : bx) + (next ? b.x - next.x : -bx)) / 16;
+		let oy = ((prev ? a.y - prev.y : by) + (next ? b.y - next.y : -by)) / 16;
+		const offset = Math.hypot(ox, oy);
+		const limit = 0.2 * Math.hypot(bx, by);
+		if (offset > limit) {
+			ox *= limit / offset;
+			oy *= limit / offset;
+		}
+		const mx = RIVER.clamp((a.x + b.x) * 0.5 + ox, RIVER.MAP_NX - 1);
+		const my = RIVER.clamp((a.y + b.y) * 0.5 + oy, RIVER.MAP_NY - 1);
 		const v = RIVER.section(mx, my);
 		v.w = (a.w + b.w) * 0.5;
 		v.wRef = (a.wRef + b.wRef) * 0.5;
 		v.wExcess = v.w - v.wRef;
 		v.d = (a.d + b.d) * 0.5;
+		v.q = (a.q + b.q) * 0.5;
 		v.wl = (a.wl + b.wl) * 0.5;
 		v.slope = (a.slope + b.slope) * 0.5;
 		v.joint = false;
@@ -902,7 +910,8 @@ const RIVER = {
 
 	// absorb a pinched leftover of CLEAN_MAX stations or fewer into the through channel;
 	// its load moves onto the kept visit, its carved channel stays in the terrain
-	cleanCut(reach, a, b) {
+	cleanCut(river, reach, a, b) {
+		RIVER.preserveChannel(river, reach.samples, a, b);
 		const samples = reach.samples;
 		let load = 0;
 		for (let k = a + 1; k <= b; k++) load += samples[k].load;
@@ -978,7 +987,7 @@ const RIVER = {
 		const a = samples.indexOf(pa);
 		const b = samples.indexOf(pb);
 		if (!willDetach) {
-			RIVER.cleanCut(reach, a, b);
+			RIVER.cleanCut(river, reach, a, b);
 			RIVER.topoStats.clean++;
 		} else {
 			RIVER.detachCut(map, river, reach, a, b);
@@ -1073,6 +1082,17 @@ const RIVER = {
 		return true;
 	},
 
+	// Retired channels remain visible, but no longer participate in flow or topology.
+	preserveChannel(river, samples, first, last) {
+		if (!river.remnants) river.remnants = [];
+		const copy = [];
+		for (let i = first; i <= last; i++) {
+			const s = samples[i];
+			copy.push({ x: s.x, y: s.y, w: s.w, speed: 0, load: 0, kappa: 0 });
+		}
+		river.remnants.push({ samples: copy });
+	},
+
 	// fold a cut-down leftover into the through channel: its load moves to the nearest
 	// through station, its carved channel stays in the terrain, every dock that pointed at
 	// it follows the splice (indices after fromIdx shift down)
@@ -1080,6 +1100,7 @@ const RIVER = {
 		const piece = river.reaches[fromIdx];
 		const target = river.reaches[toIdx];
 		if (!piece || !target) return false;
+		RIVER.preserveChannel(river, piece.samples, 0, piece.samples.length - 1);
 		let load = 0;
 		let cx = 0;
 		let cy = 0;
