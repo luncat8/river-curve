@@ -141,9 +141,9 @@ const assertSettled = (river, label) => {
 	void start;
 }
 
-// 6) a small leftover lingers, then merges back into the channel: no station moves while
-// it lingers, its geometry is preserved as a remnant, mass is conserved, and a leftover
-// over COLLAPSE_LEN is never touched
+// 6) a small closed circuit is detected, shrinks toward its own centre with a bounded
+// force (mouths fixed, a long leftover untouched), then lingers and merges back into the
+// channel with its geometry preserved and mass conserved
 {
 	const arc = samples => {
 		let len = 0;
@@ -176,10 +176,31 @@ const assertSettled = (river, label) => {
 	small.samples.forEach((s, i) => { s.load = i + 1; });
 	const river = { reaches: [mkReach([[20, 60], [80, 60]]), small, big] };
 	const mass0 = mass(river.reaches);
-	const smallPos = small.samples.map(s => [s.x, s.y]);
 	const rem0 = (river.remnants || []).length;
 
-	// it lingers: nothing is merged before COLLAPSE_LINGER ticks
+	// the shrink: interior stations glide inward, bounded, mouths fixed, long untouched
+	const pos0 = small.samples.map(s => [s.x, s.y]);
+	const c0 = [pos0.reduce((a, p) => a + p[0], 0) / pos0.length, pos0.reduce((a, p) => a + p[1], 0) / pos0.length];
+	const big0 = big.samples.map(s => [s.x, s.y]);
+	const arc0 = arc(small.samples);
+	RIVER.shrinkSmall(map, river);
+	const pos1 = small.samples.map(s => [s.x, s.y]);
+	assert.deepEqual(pos1[0], pos0[0], 'shrink: first mouth never moves');
+	assert.deepEqual(pos1[pos1.length - 1], pos0[pos0.length - 1], 'shrink: last mouth never moves');
+	let inward = 0;
+	for (let i = 1; i < pos0.length - 1; i++) {
+		const d0 = Math.hypot(pos0[i][0] - c0[0], pos0[i][1] - c0[1]);
+		const d1 = Math.hypot(pos1[i][0] - c0[0], pos1[i][1] - c0[1]);
+		const mv = Math.hypot(pos1[i][0] - pos0[i][0], pos1[i][1] - pos0[i][1]);
+		assert.ok(mv <= RIVER.SHRINK_MAX + 1e-9, `shrink: step ${mv} within SHRINK_MAX`);
+		if (d1 < d0) inward++;
+	}
+	assert.equal(inward, pos0.length - 2, 'shrink: every interior station moved inward');
+	assert.ok(arc(small.samples) < arc0, `shrink: arc ${arc0} -> ${arc(small.samples)}`);
+	assert.deepEqual(big.samples.map(s => [s.x, s.y]), big0, 'shrink: a long leftover is untouched');
+
+	// it lingers: nothing is merged before COLLAPSE_LINGER ticks, nothing moves either
+	const smallPos = small.samples.map(s => [s.x, s.y]);
 	tickTo(river, RIVER.COLLAPSE_LINGER - 1);
 	assert.equal(river.reaches.length, 3, `collapse: still lingering after ${RIVER.COLLAPSE_LINGER - 1} ticks`);
 	assert.deepEqual(small.samples.map(s => [s.x, s.y]), smallPos, 'collapse: a lingering leftover never moves');
@@ -193,10 +214,9 @@ const assertSettled = (river, label) => {
 	assert.ok(Math.abs(mass(river.reaches) - mass0) < 1e-9, `collapse: mass ${mass0} -> ${mass(river.reaches)}`);
 
 	// the long leftover is never touched, however long it lingers
-	const bigPos = big.samples.map(s => [s.x, s.y]);
 	tickTo(river, RIVER.COLLAPSE_LINGER * 4);
 	assert.ok(river.reaches.includes(big), 'collapse: a long leftover survives');
-	assert.deepEqual(big.samples.map(s => [s.x, s.y]), bigPos, 'collapse: a long leftover never moves');
+	assert.deepEqual(big.samples.map(s => [s.x, s.y]), big0, 'collapse: a long leftover never moves');
 }
 
 console.log('topology_fixtures=pass');

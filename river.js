@@ -262,13 +262,59 @@ const RIVER = {
 		return true;
 	},
 
+	// A closed circuit that the channel has cut down to under COLLAPSE_LEN is detected by
+	// `reach.closed` plus that arc test. It has no length left to carry water with, so it
+	// is pulled toward its own centre: interior stations only (the mouths are docked on
+	// the channel and never move), rate proportional to how far each one still is, and a
+	// hard per-step cap so the line glides inward instead of snapping. This is a bounded
+	// force, not a smoothing pass — every station keeps its own path, the shape only
+	// gets smaller.
+	shrinkSmall(map, river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			if (!reach.closed) continue;
+			const samples = reach.samples;
+			const n = samples.length;
+			if (n < 4) continue;
+			let len = 0;
+			for (let i = 1; i < n; i++) {
+				len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			}
+			if (len >= RIVER.COLLAPSE_LEN) continue;
+			let cx = 0;
+			let cy = 0;
+			for (let i = 0; i < n; i++) {
+				cx += samples[i].x;
+				cy += samples[i].y;
+			}
+			cx /= n;
+			cy /= n;
+			let moved = false;
+			for (let i = 1; i < n - 1; i++) {
+				const s = samples[i];
+				const dx = cx - s.x;
+				const dy = cy - s.y;
+				const d = Math.hypot(dx, dy);
+				if (!(d > 0)) continue;
+				let step = d * RIVER.SHRINK_RATE;
+				if (step > RIVER.SHRINK_MAX) step = RIVER.SHRINK_MAX;
+				s.x += dx / d * step;
+				s.y += dy / d * step;
+				moved = true;
+			}
+			if (moved) RIVER.refresh(map, reach);
+		}
+		return river;
+	},
+
 	// A leftover shorter than COLLAPSE_LEN carries no length worth keeping. It keeps its
-	// water and its dock while it lingers (COLLAPSE_LINGER ticks), then merges back into
-	// the channel it was cut from: its geometry is preserved as a remnant — still drawn,
-	// exactly where it was — and its load returns to the junction, so the line never jumps
-	// and no water path disappears. Station-by-station folding cannot do this: remesh
-	// re-splits any span a fold leaves wider than 1.5 x SAMPLE_SPACING, so a folded
-	// station comes straight back. Real reaches and long leftovers are never touched.
+	// water and its dock while it lingers (COLLAPSE_LINGER ticks) and shrinks, then merges
+	// back into the channel it was cut from: its geometry is preserved as a remnant —
+	// still drawn, exactly where it was — and its load returns to the junction, so the
+	// line never jumps and no water path disappears. Station-by-station folding cannot do
+	// this: remesh re-splits any span a fold leaves wider than 1.5 x SAMPLE_SPACING, so a
+	// folded station comes straight back. Real reaches and long leftovers are never
+	// touched.
 	collapseSmall(river) {
 		const tick = (river.collapseTick || 0) + 1;
 		river.collapseTick = tick;
@@ -286,7 +332,10 @@ const RIVER = {
 				continue;
 			}
 			reach.smallTick = (reach.smallTick || 0) + 1;
-			if (reach.smallTick < RIVER.COLLAPSE_LINGER) continue;
+			// merge as soon as the shrink has collapsed it to absorb size; the linger is
+			// only the timeout for a circuit the shrink cannot finish
+			const absorbSize = samples.length <= RIVER.ABSORB_MAX || len <= RIVER.COLLAPSE_MERGE;
+			if (!absorbSize && reach.smallTick < RIVER.COLLAPSE_LINGER) continue;
 			// a docked leftover returns to the junction it was cut from; a detached one
 			// has no partner, so it goes back to the channel itself — same fallback as
 			// the junction rule. Its geometry is preserved either way.
@@ -634,10 +683,16 @@ const RIVER = {
 	TOPO_PASS_CAP: 64, // ops per step before giving up (pathological geometry guard)
 	REACH_CAP: 256,    // leftover-count ceiling: beyond this, stop cutting (explosion guard)
 	COLLAPSE_LEN: 72,  // a closed leftover under this arc length is no longer a channel:
-	                   // it merges back into the channel after COLLAPSE_LINGER periods
+	                   // it shrinks toward its centre, then merges back into the channel
 	                   // (a typical main reach runs past 300 cells)
+	COLLAPSE_MERGE: 16, // arc a shrunken circuit must reach before it merges away
 	COLLAPSE_PERIOD: 200, // steps between collapse ticks, so the merge happens over time
 	COLLAPSE_LINGER: 12,  // ticks a small leftover lingers before it is merged away
+	SHRINK_RATE: 0.001,   // fraction of the distance to its own centre a small circuit
+	                      // covers per step: a 50-cell loop reaches merge size in ~1100
+	                      // steps, well inside the COLLAPSE_LINGER timeout
+	SHRINK_MAX: 0.03,     // cells per step a shrink may move one station — sub-cell, so
+	                      // the line glides instead of snapping
 	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, cap: 0, skip: 0 },
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)

@@ -18,7 +18,9 @@ const REPORT = {
 		return lines.join('\n');
 	},
 
-	// river snapshot: summary line, then fixed keys and compact per-section series
+	// river snapshot: summary line, then fixed keys and compact per-section series.
+	// Every reach is written out, not just the first: a report that only carries one
+	// path cannot redraw the river, which is the whole point of the data view.
 	river(map, river) {
 		const reaches = river && river.reaches ? river.reaches : [];
 		const reach = reaches[0];
@@ -26,6 +28,8 @@ const REPORT = {
 		const samples = reach.samples;
 		const n = samples.length;
 		const lines = [];
+		let closedCount = 0;
+		for (let r = 0; r < reaches.length; r++) if (reaches[r].closed) closedCount++;
 		let wSum = 0;
 		let wMax = 0;
 		let vSum = 0;
@@ -41,11 +45,15 @@ const REPORT = {
 		const saturation = [];
 		const lag = [];
 		const migration = [];
+		const xs = [];
+		const ys = [];
 		let bankExcess = -Infinity;
 		let bothMaxAdvance = 0;
 		let bankCostSum = 0;
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
+			xs.push(s.x.toFixed(2));
+			ys.push(s.y.toFixed(2));
 			wSum += s.w;
 			if (s.w > wMax) wMax = s.w;
 			vSum += s.speed;
@@ -79,10 +87,14 @@ const REPORT = {
 		}
 		const count = Math.max(1, n);
 		lines.push(`river samples=${n} q0=${q0.toFixed(3)} wMean=${(wSum / count).toFixed(2)} wMax=${wMax.toFixed(1)} vMean=${(vSum / count).toFixed(3)} loadSum=${loadSum.toFixed(3)} kappaMax=${kMax.toFixed(3)} slopeMean=${(slopeSum / count).toExponential(1)}`);
+		lines.push(`river reaches=${reaches.length} open=${reaches.length - closedCount} closed=${closedCount}`);
+		lines.push(`reach r=0 ${reach.closed ? 'closed' : 'open'} samples=${n} dock=${reach.dock && reach.dock.to >= 0 ? reach.dock.to : 'none'}`);
 		if (typeof WATER !== 'undefined' && WATER.ledgerReconcile) {
 			const led = WATER.ledgerReconcile(map, river);
 			lines.push(`ledger eroded=${led.eroded.toFixed(1)} deposited=${led.deposited.toFixed(1)} exported=${led.exported.toFixed(1)} drifted=${led.terrainDelta.toFixed(1)} drift=${led.drift.toExponential(1)}`);
 		}
+		lines.push(`series x=${xs.join(' ')}`);
+		lines.push(`series y=${ys.join(' ')}`);
 		lines.push(`series w=${w.join(' ')}`);
 		lines.push(`series v=${v.join(' ')}`);
 		lines.push(`series load=${load.join(' ')}`);
@@ -93,6 +105,30 @@ const REPORT = {
 		lines.push(`series migration=${migration.join(' ')}`);
 		lines.push(`terrain innerAboveOutwardNeighborMax=${Number.isFinite(bankExcess) ? bankExcess.toExponential(2) : 'none'} (current terrain, not deposit history)`);
 		lines.push(`exchange bothBanksNearAdvanceCap=${bothMaxAdvance}/${n} meanBankCost=${(bankCostSum / (2 * count)).toExponential(2)} (last-step displacement; current footprints)`);
+		// the rest of the network: geometry plus the two series the data view colours by,
+		// one block per reach, so every path survives the copy
+		for (let r = 1; r < reaches.length; r++) {
+			const rs = reaches[r].samples;
+			const dock = reaches[r].dock;
+			const rx = [];
+			const ry = [];
+			const rw = [];
+			const rv = [];
+			let rq = 0;
+			for (let i = 0; i < rs.length; i++) {
+				const s = rs[i];
+				rx.push(s.x.toFixed(2));
+				ry.push(s.y.toFixed(2));
+				rw.push(s.w.toFixed(1));
+				rv.push(s.speed.toFixed(3));
+				if (i === 0) rq = s.q;
+			}
+			lines.push(`reach r=${r} ${reaches[r].closed ? 'closed' : 'open'} samples=${rs.length} dock=${dock && dock.to >= 0 ? dock.to : 'none'} q0=${rq.toFixed(3)}`);
+			lines.push(`series#${r} x=${rx.join(' ')}`);
+			lines.push(`series#${r} y=${ry.join(' ')}`);
+			lines.push(`series#${r} w=${rw.join(' ')}`);
+			lines.push(`series#${r} v=${rv.join(' ')}`);
+		}
 		return lines.join('\n');
 	},
 

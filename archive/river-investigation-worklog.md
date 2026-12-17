@@ -282,3 +282,75 @@ Not reproduced: the report's `wMean=23.83 / wMax=113.4` and its `samples=175` �
 seed/scene/q set at boot gives 11-12 mean, 25.9 max, 140 samples. The slider applies
 `setReachQ -> refresh(..., true)`, so dragging Source Q after the channel has gone flat is
 what sizes stations against the slope floor; the new guard stops that.
+
+---
+
+## Ninth pass — the copy carries every path, and small circuits shrink before they merge
+
+**Requests:** (1) fetch and read the new `prototype/curve/river-central-line-data-view.html`;
+(2) "current save data seems not contain all river path. improve it"; (3) "investigate can
+we detect small closed cirquits and add some forces that shrink them to center and merge".
+
+### 1. Data view
+
+`prototype/curve/river-central-line-data-view.html` rebuilds a river from a pasted Report:
+it integrates `series kappa` into a heading to get the centreline, then offsets banks by
+`series w`. Two problems: only one path was available, and curvature integration drifts.
+
+### 2. Report now carries every path
+
+`REPORT.river` wrote only `reaches[0]`. It now emits:
+
+* `river samples=…` first (unchanged first line — `dom_smoke` asserts it), then
+  `river reaches=N open=K closed=J`, then `reach r=0 open|closed samples=… dock=…`;
+* `series x=` / `series y=` for reach 0 — real station coordinates, so no integration
+  drift;
+* one `reach r=N …` block per remaining reach with `series#N x/y/w/v`.
+
+Fixture: `report_test.js` pushes a second (closed) reach and asserts both blocks, both
+coordinate series and no `NaN`.
+
+The viewer was rewritten to match: `parseReaches` splits `reach r=N` blocks (unindexed
+`series …=` lines still fall back to reach 0, so old reports load), `centerline` uses x/y
+when present and falls back to kappa integration, all paths are fitted into the canvas
+together, one global speed colour scale, dashed centreline + `rN closed` label per
+closed circuit. Round-trip checked against a real run: at step 29764 (2 reaches, 1
+closed) the report is 9483 chars and the view's own parser returns 2 paths with exact
+coordinates.
+
+### 3. Shrink force for small closed circuits
+
+Detection already exists: `reach.closed` (the cut machinery marks it) plus the arc test
+`< COLLAPSE_LEN`. What was missing was motion — a small leftover sat at full size until
+it merged.
+
+`RIVER.shrinkSmall(map, river)`, called every step from `stepRiver`:
+
+* interior stations only (index `1 … n-2`) — the two mouths are docked on the channel
+  and never move, so the dock cannot break;
+* displacement toward the circuit's own vertex-mean centre, `SHRINK_RATE = 0.001` of the
+  remaining distance per step, hard-capped at `SHRINK_MAX = 0.03` cells/step (sub-cell,
+  so the line glides rather than snaps — a bounded force, not a smoothing pass);
+* `refresh` after the move, so wl/slope/kappa stay true.
+
+Merge is now size-driven as well as time-driven: `collapseSmall` absorbs as soon as the
+circuit reaches `samples <= ABSORB_MAX` or `arc <= COLLAPSE_MERGE = 16`; the
+`COLLAPSE_LINGER = 12` ticks remain only as the timeout for a circuit the shrink cannot
+finish (2400 steps).
+
+Measured (scene=default seed=7 q=0.06, 60k):
+
+| step | closed leftovers |
+|---|---|
+| 30000 | n=19 arc=39.0 |
+| 30500 | n=17 arc=23.4 (shrinking) |
+| 31000 | absorbed (absorb=1) |
+| 39000 → 40000 | n=20 arc=35.8 → n=18 arc=22.2 → absorbed |
+| 50000 → 51000 | n=15 arc=30.1 → n=15 arc=20.9 → absorbed |
+| 60000 | 0 closed, 1 reach, absorb=5, 43 remnants |
+
+Lifetime ≈1000–1500 steps, arc falling monotonically — the collapse is visible, then the
+merge happens with geometry preserved as a remnant (still drawn) and mass conserved.
+Fixture: `topology_test.js` case 6 asserts every interior station moves inward by at most
+`SHRINK_MAX`, both mouths and a over-length circuit never move, then linger → merge →
+remnant position → mass.

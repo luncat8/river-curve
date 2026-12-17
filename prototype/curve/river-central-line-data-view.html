@@ -12,59 +12,106 @@
 </head>
 <body>
 <h3>River from simulation output</h3>
-<textarea id="input" placeholder="Paste the 'series w=', 'series kappa=' and 'series v=' lines here"></textarea>
+<textarea id="input" placeholder="Paste the whole Report: river reaches=..., reach r=0 ..., series x=/y=/w=/v= and every series#N block after it"></textarea>
 <p>
   <label>Sample spacing ds <input id="ds" type="number" value="1" step="0.1" style="width:70px"></label>
   <label>Width scale <input id="ws" type="number" value="1" step="0.1" style="width:70px"></label>
   <button id="go">Build river</button>
+  <span id="legend" style="font-size:12px;color:#555"></span>
 </p>
 <canvas id="c" width="900" height="600"></canvas>
 
 <script>
-function parseSeries(text, name) {
-  const line = text.split('\n').find(l => l.trim().startsWith('series ' + name + '='));
-  if (!line) return null;
-  return line.split('=').slice(1).join('=').trim().split(/\s+/).map(Number);
+// owns: offline centreline/bank reconstruction pasted from the app's Report button
+// edit for: report parsing and how each reach is drawn
+
+function parseNums(str) {
+  return str.trim().split(/\s+/).map(Number);
 }
 
-function build() {
-  const text = document.getElementById('input').value;
-  const w = parseSeries(text, 'w');
-  const k = parseSeries(text, 'kappa');
-  const v = parseSeries(text, 'v');
-  if (!w || !k) { alert('Paste at least the series w and series kappa lines.'); return; }
+// One block per `reach r=N` line; unindexed `series name=` lines belong to the reach
+// announced last (reach 0 in every report), so reports saved before per-reach blocks
+// existed still load.
+function parseReaches(text) {
+  const reaches = new Map();
+  const get = i => {
+    if (!reaches.has(i)) reaches.set(i, { closed: false, series: {} });
+    return reaches.get(i);
+  };
+  let current = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    let m = line.match(/^reach r=(\d+)\s+(\w+)/);
+    if (m) { get(+m[1]).closed = m[2] === 'closed'; current = +m[1]; continue; }
+    m = line.match(/^series#(\d+)\s+([A-Za-z]+)=(.*)$/);
+    if (m) { get(+m[1]).series[m[2]] = parseNums(m[3]); continue; }
+    m = line.match(/^series\s+([A-Za-z]+)=(.*)$/);
+    if (m) { get(current === null ? 0 : current).series[m[1]] = parseNums(m[2]); }
+  }
+  return [...reaches.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([index, v]) => ({ index, closed: v.closed, series: v.series }));
+}
 
-  const ds = parseFloat(document.getElementById('ds').value) || 1;
-  const wsc = parseFloat(document.getElementById('ws').value) || 1;
-  const n = Math.min(w.length, k.length);
-
-  // 1. Reconstruct the centerline by integrating curvature into heading.
-  const center = [];
+// Centreline: exact station coordinates when the report carries them (integrated
+// curvature drifts, so x/y is what the copy should contain), otherwise the heading
+// integration the older reports needed.
+function centerline(series, ds) {
+  if (series.x && series.y) {
+    const n = Math.min(series.x.length, series.y.length);
+    if (n > 1) return series.x.slice(0, n).map((x, i) => [x, series.y[i]]);
+  }
+  const k = series.kappa;
+  const w = series.w;
+  if (!k || !w) return null;
+  const n = Math.min(k.length, w.length);
+  const pts = [];
   let x = 0, y = 0, th = 0;
   for (let i = 0; i < n; i++) {
-    center.push([x, y]);
+    pts.push([x, y]);
     th += k[i] * ds;
     x += Math.cos(th) * ds;
     y += Math.sin(th) * ds;
   }
+  return pts;
+}
 
-  // 2. Offset banks along the local normal using the width series.
-  const left = [], right = [];
-  for (let i = 0; i < n; i++) {
-    const a = center[Math.max(0, i - 1)];
-    const b = center[Math.min(n - 1, i + 1)];
-    let tx = b[0] - a[0], ty = b[1] - a[1];
-    const len = Math.hypot(tx, ty) || 1;
-    tx /= len; ty /= len;
-    const nx = -ty, ny = tx;
-    const hw = (w[i] * wsc) / 2;
-    const [cx, cy] = center[i];
-    left.push([cx + nx * hw, cy + ny * hw]);
-    right.push([cx - nx * hw, cy - ny * hw]);
+function build() {
+  const text = document.getElementById('input').value;
+  const ds = parseFloat(document.getElementById('ds').value) || 1;
+  const wsc = parseFloat(document.getElementById('ws').value) || 1;
+  const reaches = parseReaches(text);
+
+  const paths = [];
+  for (const r of reaches) {
+    const center = centerline(r.series, ds);
+    if (!center || center.length < 2) continue;
+    const n = center.length;
+    const w = r.series.w || [];
+    const v = r.series.v || [];
+    const left = [], right = [];
+    for (let i = 0; i < n; i++) {
+      const a = center[Math.max(0, i - 1)];
+      const b = center[Math.min(n - 1, i + 1)];
+      let tx = b[0] - a[0], ty = b[1] - a[1];
+      const len = Math.hypot(tx, ty) || 1;
+      tx /= len; ty /= len;
+      const nx = -ty, ny = tx;
+      const hw = ((w[i] || 0) * wsc) / 2;
+      const [cx, cy] = center[i];
+      left.push([cx + nx * hw, cy + ny * hw]);
+      right.push([cx - nx * hw, cy - ny * hw]);
+    }
+    paths.push({ index: r.index, closed: r.closed, center, left, right, v });
+  }
+  if (!paths.length) {
+    alert('Paste the report lines: series x= and series y= (or series kappa= with series w=).');
+    return;
   }
 
-  // 3. Fit everything into the canvas.
-  const all = left.concat(right);
+  // Fit every path into the canvas together, so relative size and position stay true.
+  const all = [];
+  for (const p of paths) for (const pt of p.left.concat(p.right)) all.push(pt);
   const minX = Math.min(...all.map(p => p[0])), maxX = Math.max(...all.map(p => p[0]));
   const minY = Math.min(...all.map(p => p[1])), maxY = Math.max(...all.map(p => p[1]));
   const canvas = document.getElementById('c');
@@ -76,38 +123,58 @@ function build() {
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // 4. Fill each reach, colored by velocity if available.
-  const vmin = v ? Math.min(...v) : 0, vmax = v ? Math.max(...v) : 1;
-  for (let i = 0; i < n - 1; i++) {
-    let fill = '#8ecae6';
-    if (v && v[i] !== undefined) {
-      const t = (v[i] - vmin) / ((vmax - vmin) || 1);
-      fill = `hsl(${210 - 150 * t}, 70%, ${70 - 30 * t}%)`;
+  // One colour scale across every path, so a slow leftover does not read as fast.
+  let vmin = Infinity, vmax = -Infinity;
+  for (const p of paths) for (const s of p.v) {
+    if (Number.isFinite(s)) { if (s < vmin) vmin = s; if (s > vmax) vmax = s; }
+  }
+  if (!Number.isFinite(vmin)) { vmin = 0; vmax = 1; }
+
+  for (const p of paths) {
+    const n = p.center.length;
+    for (let i = 0; i < n - 1; i++) {
+      let fill = '#8ecae6';
+      const s = p.v[i];
+      if (Number.isFinite(s)) {
+        const t = (s - vmin) / ((vmax - vmin) || 1);
+        fill = `hsl(${210 - 150 * t}, 70%, ${70 - 30 * t}%)`;
+      }
+      const q = [p.left[i], p.left[i + 1], p.right[i + 1], p.right[i]].map(toScreen);
+      ctx.beginPath();
+      ctx.moveTo(q[0][0], q[0][1]);
+      for (let j = 1; j < q.length; j++) ctx.lineTo(q[j][0], q[j][1]);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
     }
-    const q = [left[i], left[i + 1], right[i + 1], right[i]].map(toScreen);
-    ctx.beginPath();
-    ctx.moveTo(q[0][0], q[0][1]);
-    for (let j = 1; j < q.length; j++) ctx.lineTo(q[j][0], q[j][1]);
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
   }
 
-  // 5. Draw bank outlines and the centerline.
-  const drawLine = (pts, color, lw) => {
+  const drawLine = (pts, color, lw, dash) => {
     ctx.beginPath();
     pts.map(toScreen).forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
     ctx.strokeStyle = color;
     ctx.lineWidth = lw;
+    ctx.setLineDash(dash || []);
     ctx.stroke();
+    ctx.setLineDash([]);
   };
-  drawLine(left, '#1d4e6b', 1);
-  drawLine(right, '#1d4e6b', 1);
-  drawLine(center, 'rgba(0,0,0,0.5)', 1);
+  for (const p of paths) {
+    drawLine(p.left, '#1d4e6b', 1);
+    drawLine(p.right, '#1d4e6b', 1);
+    // closed circuits are leftovers of a cut: dashed centreline marks them without
+    // hiding the path
+    drawLine(p.center, 'rgba(0,0,0,0.5)', 1, p.closed ? [4, 3] : []);
+    const at = toScreen(p.center[0]);
+    ctx.fillStyle = p.closed ? '#a33' : '#333';
+    ctx.font = '11px sans-serif';
+    ctx.fillText(`r${p.index}${p.closed ? ' closed' : ''}`, at[0] + 4, at[1] - 4);
+  }
 
   ctx.fillStyle = '#333';
   ctx.font = '12px sans-serif';
-  ctx.fillText(v ? 'Fill color: flow speed (blue = slow, cyan = fast)' : 'Fill color: uniform (no v series)', pad, 18);
+  ctx.fillText(`Fill color: flow speed (blue = slow, cyan = fast) — ${paths.length} path(s)`, pad, 18);
+  document.getElementById('legend').textContent =
+    paths.some(p => p.closed) ? 'dashed centreline = closed leftover' : '';
 }
 
 document.getElementById('go').addEventListener('click', build);
