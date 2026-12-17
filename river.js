@@ -275,33 +275,55 @@ const RIVER = {
 		return RIVER.dropStation(samples, drop);
 	},
 
-	// A closed circuit that the channel has cut down to under COLLAPSE_LEN is detected by
-	// `reach.closed` plus that arc test. It has no length left to carry water with, so it
-	// is pulled toward its own centre: interior stations only (the mouths are docked on
-	// the channel and never move), rate proportional to how far each one still is, and a
-	// hard per-step cap so the line glides inward instead of snapping. This is a bounded
-	// force, not a smoothing pass — every station keeps its own path, the shape only
-	// gets smaller.
-	shrinkSmall(map, river) {
+	loopStat: { len: 0, cx: 0, cy: 0, maxR: 0 },
+
+	loopBounds(samples) {
+		const n = samples.length;
+		const st = RIVER.loopStat;
+		let len = 0;
+		let cx = 0;
+		let cy = 0;
+		for (let i = 0; i < n; i++) {
+			cx += samples[i].x;
+			cy += samples[i].y;
+			if (i > 0) len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		}
+		if (n > 0) { cx /= n; cy /= n; }
+		let maxR = 0;
+		for (let i = 0; i < n; i++) {
+			const d = Math.hypot(samples[i].x - cx, samples[i].y - cy);
+			if (d > maxR) maxR = d;
+		}
+		st.len = len;
+		st.cx = cx;
+		st.cy = cy;
+		st.maxR = maxR;
+		return st;
+	},
+
+	// A small closed circuit (under COLLAPSE_LEN and, when set, COLLAPSE_RADIUS) is pulled
+	// toward its own centre: interior stations only (the mouths stay pinned on the channel),
+	// rate proportional to remaining distance, capped at SHRINK_MAX. When SHRINK_DRY_ONLY is
+	// enabled, loops still carrying routed water are left alone.
+	shrinkSmall(map, river, dt) {
+		if (!(RIVER.COLLAPSE_LEN > 0) || !(RIVER.SHRINK_RATE > 0)) return river;
+		const dtScale = RIVER.SHRINK_BY_DT && dt > 0 ? dt : 1;
+		const rate = RIVER.SHRINK_RATE * dtScale;
+		const maxStep = RIVER.SHRINK_MAX;
+		const maxRad = RIVER.COLLAPSE_RADIUS;
+		const dryOnly = RIVER.SHRINK_DRY_ONLY;
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
 			if (!reach.closed) continue;
+			if (dryOnly && reach.routeQ > 0) continue;
 			const samples = reach.samples;
 			const n = samples.length;
 			if (n < 4) continue;
-			let len = 0;
-			for (let i = 1; i < n; i++) {
-				len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
-			}
-			if (len >= RIVER.COLLAPSE_LEN) continue;
-			let cx = 0;
-			let cy = 0;
-			for (let i = 0; i < n; i++) {
-				cx += samples[i].x;
-				cy += samples[i].y;
-			}
-			cx /= n;
-			cy /= n;
+			const st = RIVER.loopBounds(samples);
+			if (st.len >= RIVER.COLLAPSE_LEN) continue;
+			if (maxRad > 0 && st.maxR > maxRad) continue;
+			const cx = st.cx;
+			const cy = st.cy;
 			let moved = false;
 			for (let i = 1; i < n - 1; i++) {
 				const s = samples[i];
@@ -309,8 +331,8 @@ const RIVER = {
 				const dy = cy - s.y;
 				const d = Math.hypot(dx, dy);
 				if (!(d > 0)) continue;
-				let step = d * RIVER.SHRINK_RATE;
-				if (step > RIVER.SHRINK_MAX) step = RIVER.SHRINK_MAX;
+				let step = d * rate;
+				if (step > maxStep) step = maxStep;
 				s.x += dx / d * step;
 				s.y += dy / d * step;
 				moved = true;
@@ -323,27 +345,27 @@ const RIVER = {
 		return river;
 	},
 
-	// A leftover shorter than COLLAPSE_LEN carries no length worth keeping. It keeps its
-	// water and its dock while it lingers (COLLAPSE_LINGER ticks) and shrinks, then merges
-	// back into the channel it was cut from: its geometry is preserved as a remnant —
-	// still drawn, exactly where it was — and its load returns to the junction, so the
-	// line never jumps and no water path disappears. Station-by-station folding cannot do
-	// this: remesh re-splits any span a fold leaves wider than 1.5 x SAMPLE_SPACING, so a
-	// folded station comes straight back. Real reaches and long leftovers are never
-	// touched.
+	// A leftover inside COLLAPSE_LEN (and COLLAPSE_RADIUS when set) lingers and shrinks, then
+	// merges back into the channel it was cut from: its geometry is preserved as a remnant
+	// and its load returns to the junction. Real reaches and larger/flowing leftovers survive.
 	collapseSmall(river) {
 		const tick = (river.collapseTick || 0) + 1;
 		river.collapseTick = tick;
 		if (tick % RIVER.COLLAPSE_PERIOD !== 0) return river;
+		if (!(RIVER.COLLAPSE_LEN > 0)) return river;
+		const maxRad = RIVER.COLLAPSE_RADIUS;
+		const dryOnly = RIVER.SHRINK_DRY_ONLY;
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
 			if (!reach.closed) continue;
-			const samples = reach.samples;
-			let len = 0;
-			for (let i = 1; i < samples.length; i++) {
-				len += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			if (dryOnly && reach.routeQ > 0) {
+				reach.smallTick = 0;
+				continue;
 			}
-			if (len >= RIVER.COLLAPSE_LEN) {
+			const samples = reach.samples;
+			const st = RIVER.loopBounds(samples);
+			const len = st.len;
+			if (len >= RIVER.COLLAPSE_LEN || (maxRad > 0 && st.maxR > maxRad)) {
 				reach.smallTick = 0;
 				continue;
 			}
@@ -460,6 +482,7 @@ const RIVER = {
 			// sizing it off the floor asks for a channel tens of cells wide (q=0.06 at the
 			// floor is 79 cells), so it keeps the width it already has instead.
 			if (!respond || !(head > 0) || !(s.q > 0) || s.slope < LAW.MIN_SLOPE) continue;
+			if (reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1) continue;
 			const oldRef = s.wRef;
 			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
 			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
@@ -470,17 +493,28 @@ const RIVER = {
 		// run narrower than its own reference drives speed = q/(w*d) to an unbounded spike
 		// that resizes the colour ramp until every other water path reads as deleted.
 		if (reach.closed && reach.routeQ > 0) {
-			const seed = !reach.widthSeeded;
-			reach.widthSeeded = true;
+			const blend = RIVER.WIDTH_SEED_BLEND;
+			const seeding = !reach.widthSeeded;
+			let stillWide = false;
 			for (let i = 0; i < n; i++) {
 				const s = samples[i];
 				if (!(s.q > 0)) continue;
 				const ref = s.slope >= LAW.MIN_SLOPE ? LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness) : s.wRef;
-				if (ref > 0 && (seed || s.w < ref)) {
+				if (!(ref > 0)) continue;
+				if (s.w < ref) {
 					s.w = ref;
+					s.wRef = ref;
+				} else if (seeding && blend > 0) {
+					if (blend >= 1 || s.w <= ref * 1.02) {
+						s.w = ref;
+					} else {
+						s.w += (ref - s.w) * blend;
+						if (s.w > ref * 1.02) stillWide = true;
+					}
 					s.wRef = ref;
 				}
 			}
+			if (seeding && (!stillWide || blend <= 0 || blend >= 1)) reach.widthSeeded = true;
 		}
 		for (let i = 0; i < n; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
 		RIVER.buildFootprints(map, reach);
@@ -704,17 +738,16 @@ const RIVER = {
 	BOND_ID: 0,        // counter for junction visit pairs that must move as one
 	TOPO_PASS_CAP: 64, // ops per step before giving up (pathological geometry guard)
 	REACH_CAP: 256,    // leftover-count ceiling: beyond this, stop cutting (explosion guard)
-	COLLAPSE_LEN: 72,  // a closed leftover under this arc length is no longer a channel:
-	                   // it shrinks toward its centre, then merges back into the channel
-	                   // (a typical main reach runs past 300 cells)
-	COLLAPSE_MERGE: 16, // arc a shrunken circuit must reach before it merges away
+	COLLAPSE_LEN: 18,  // closed leftover arc ceiling (cells; ~r=3 circle, 0 disables)
+	COLLAPSE_MERGE: 8, // arc a shrunken small circuit must reach before it merges away
+	COLLAPSE_RADIUS: 3.5, // max distance from centroid (cells; 0 = arc-only)
+	SHRINK_DRY_ONLY: true, // leave closed loops alone while carrying routed water (routeQ > 0)
+	SHRINK_BY_DT: true,    // scale SHRINK_RATE by dt instead of raw step count
 	COLLAPSE_PERIOD: 200, // steps between collapse ticks, so the merge happens over time
 	COLLAPSE_LINGER: 12,  // ticks a small leftover lingers before it is merged away
-	SHRINK_RATE: 0.001,   // fraction of the distance to its own centre a small circuit
-	                      // covers per step: a 50-cell loop reaches merge size in ~1100
-	                      // steps, well inside the COLLAPSE_LINGER timeout
-	SHRINK_MAX: 0.03,     // cells per step a shrink may move one station — sub-cell, so
-	                      // the line glides instead of snapping
+	SHRINK_RATE: 0.001,   // fraction of distance to centroid covered per dt (or per step)
+	SHRINK_MAX: 0.03,     // cells per step a shrink may move one station
+	WIDTH_SEED_BLEND: 0.1, // how fast a new closed loop eases toward routed reference width (1=snap, 0=keep)
 	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, reconnect: 0, cap: 0, skip: 0 },
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)
@@ -1182,29 +1215,30 @@ const RIVER = {
 						const py = sa[iA].y + (sa[iA + 1].y - sa[iA].y) * tA;
 						const qx = sb[iB].x + (sb[iB + 1].x - sb[iB].x) * tB;
 						const qy = sb[iB].y + (sb[iB + 1].y - sb[iB].y) * tB;
+						// endpoints within DOCK_R of another reach are mouths owned by dockFollow,
+						// not interior grazing contacts to split via applyCrossReachCut (splitting
+						// an endpoint ping-pongs a bridge between its two target reaches)
+						const dockR2 = RIVER.DOCK_R * RIVER.DOCK_R;
+						const lastB = sb.length - 1;
+						if ((iB === 0 && (qx - sb[0].x) ** 2 + (qy - sb[0].y) ** 2 <= dockR2) ||
+							(iB + 1 === lastB && (qx - sb[lastB].x) ** 2 + (qy - sb[lastB].y) ** 2 <= dockR2)) continue;
 						// ignore segments right beside an existing dock joining these two reaches
 						const dockB = reachB.dock;
 						const dockedBA = dockB && dockB.to === rA;
 						if (dockedBA) {
-							if (dockB.first) {
-								if (iB === 0) continue;
-								const fx = qx - sb[0].x;
-								const fy = qy - sb[0].y;
-								if (fx * fx + fy * fy <= clearR2) continue;
-							}
-							if (dockB.last) {
-								const last = sb.length - 1;
-								if (iB + 1 === last) continue;
-								const lx = qx - sb[last].x;
-								const ly = qy - sb[last].y;
-								if (lx * lx + ly * ly <= clearR2) continue;
-							}
+							if (dockB.first && (iB === 0 || (qx - sb[0].x) ** 2 + (qy - sb[0].y) ** 2 <= clearR2)) continue;
+							if (dockB.last && (iB + 1 === lastB || (qx - sb[lastB].x) ** 2 + (qy - sb[lastB].y) ** 2 <= clearR2)) continue;
 						}
+						// also skip sibling endpoints docked to the same target reach (or a live mouth of reachA)
 						const dockA = reachA.dock;
 						if (dockA && dockA.to === rB) {
 							if (dockA.first && (px - sa[0].x) ** 2 + (py - sa[0].y) ** 2 <= clearR2) continue;
 							const lastA = sa.length - 1;
 							if (dockA.last && (px - sa[lastA].x) ** 2 + (py - sa[lastA].y) ** 2 <= clearR2) continue;
+						}
+						if (dockA && dockB && dockA.to === dockB.to) {
+							if (dockB.first && (qx - sb[0].x) ** 2 + (qy - sb[0].y) ** 2 <= clearR2) continue;
+							if (dockB.last && (qx - sb[lastB].x) ** 2 + (qy - sb[lastB].y) ** 2 <= clearR2) continue;
 						}
 						hit.kind = 3;
 						hit.straddle = 0;

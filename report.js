@@ -15,6 +15,9 @@ const REPORT = {
 		const sizeStr = state.nx > 0 && state.ny > 0 ? ` size=${state.nx}x${state.ny}` : '';
 		lines.push(`world scene=${state.scene}${sizeStr} seed=${state.seed} noise=${state.noise.toFixed(2)} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
 		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} depositTurn=${state.depositTurn.toFixed(3)} curvKnee=${state.curvKnee.toFixed(3)} curvScale=${state.curvScale.toFixed(3)} source=${state.sourceSediment.toFixed(2)} loop=${state.recycle ? 1 : 0} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
+		if (state.collapseLen !== undefined) {
+			lines.push(`loops len=${state.collapseLen} merge=${state.collapseMerge} rad=${state.collapseRadius} dryOnly=${state.shrinkDryOnly ? 1 : 0} shrink=${state.shrinkRate} byDt=${state.shrinkByDt ? 1 : 0} shrinkMax=${state.shrinkMax} linger=${state.collapseLinger} kinkGuard=${state.closedKinkGuard ? 1 : 0} kinkScale=${state.closedKinkScale} widthEase=${state.widthSeedBlend}`);
+		}
 		lines.push(`views map=${state.mapView} river=${state.riverView}`);
 		return lines.join('\n');
 	},
@@ -209,6 +212,9 @@ const REPORT = {
 			q: null, n: null, wMean: null, erodeRate: null, bendDriveScale: null,
 			bendDepositScale: null, curvKnee: null, curvScale: null, sourceSediment: null,
 			recycle: null, capacity: null, depositRate: null,
+			collapseLen: null, collapseMerge: null, collapseRadius: null,
+			shrinkDryOnly: null, shrinkByDt: null, shrinkRate: null, shrinkMax: null,
+			collapseLinger: null, closedKinkGuard: null, closedKinkScale: null, widthSeedBlend: null,
 			mapView: null, riverView: null, hasAny: false,
 		};
 		let q0 = null;
@@ -246,6 +252,20 @@ const REPORT = {
 				if (loop !== null) set('recycle', loop !== 0);
 				const vq0 = REPORT.parseKeyNum(line, 'q0');
 				if (vq0 !== null) q0 = vq0;
+			} else if (line.startsWith('loops ')) {
+				const numPairs = [
+					['len', 'collapseLen'], ['merge', 'collapseMerge'], ['rad', 'collapseRadius'],
+					['shrink', 'shrinkRate'], ['shrinkMax', 'shrinkMax'], ['linger', 'collapseLinger'],
+					['kinkScale', 'closedKinkScale'], ['widthEase', 'widthSeedBlend'],
+				];
+				for (const [k, field] of numPairs) set(field, REPORT.parseKeyNum(line, k));
+				const boolPairs = [
+					['dryOnly', 'shrinkDryOnly'], ['byDt', 'shrinkByDt'], ['kinkGuard', 'closedKinkGuard'],
+				];
+				for (const [k, field] of boolPairs) {
+					const v = REPORT.parseKeyNum(line, k);
+					if (v !== null) set(field, v !== 0);
+				}
 			} else if (line.startsWith('views ')) {
 				set('mapView', REPORT.parseKey(line, 'map'));
 				set('riverView', REPORT.parseKey(line, 'river'));

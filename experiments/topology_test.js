@@ -152,10 +152,10 @@ const assertSettled = (river, label) => {
 		}
 		return len;
 	};
-	const ringPts = radius => {
+	const ringPts = (radius, count = 15) => {
 		const pts = [];
-		for (let i = 0; i < 15; i++) {
-			const a = (i / 15) * Math.PI * 2;
+		for (let i = 0; i < count; i++) {
+			const a = (i / count) * Math.PI * 2;
 			pts.push([50 + radius * Math.cos(a), 60 + radius * 0.85 * Math.sin(a)]);
 		}
 		return pts;
@@ -166,10 +166,12 @@ const assertSettled = (river, label) => {
 			RIVER.collapseSmall(river);
 		}
 	};
-	const small = mkReach(ringPts(6));   // arc ~35: under COLLAPSE_LEN
-	const big = mkReach(ringPts(40));    // arc ~230: over COLLAPSE_LEN
+	const small = mkReach(ringPts(2.5, 10)); // arc ~13.1, maxR ~2.5: under tightened COLLAPSE_LEN & COLLAPSE_RADIUS
+	const big = mkReach(ringPts(6, 15));     // arc ~35, maxR ~6: medium loop must now stay untouched
+	big.closed = true;
 	assert.ok(arc(small.samples) < RIVER.COLLAPSE_LEN, `collapse: fixture arc ${arc(small.samples)} under COLLAPSE_LEN`);
-	assert.ok(arc(big.samples) > RIVER.COLLAPSE_LEN, `collapse: long fixture arc ${arc(big.samples)} over COLLAPSE_LEN`);
+	assert.ok(arc(small.samples) > RIVER.COLLAPSE_MERGE, `collapse: fixture arc ${arc(small.samples)} above COLLAPSE_MERGE`);
+	assert.ok(arc(big.samples) > RIVER.COLLAPSE_LEN, `collapse: medium fixture arc ${arc(big.samples)} over COLLAPSE_LEN`);
 	small.closed = true;
 	small.discharge = 0;
 	small.dock = { to: 0, first: true, last: true };
@@ -222,9 +224,9 @@ const assertSettled = (river, label) => {
 // 7) the live shrink + periodic merge pipeline reaches absorb size without a forced timeout
 {
 	const pts = [];
-	for (let i = 0; i < 15; i++) {
-		const a = (i / 15) * Math.PI * 2;
-		pts.push([50 + 6 * Math.cos(a), 60 + 5.1 * Math.sin(a)]);
+	for (let i = 0; i < 10; i++) {
+		const a = (i / 10) * Math.PI * 2;
+		pts.push([50 + 2.5 * Math.cos(a), 60 + 2.125 * Math.sin(a)]);
 	}
 	const target = mkReach([[20, 60], [80, 60]]);
 	const ring = mkReach(pts);
@@ -434,6 +436,92 @@ const assertSettled = (river, label) => {
 	RIVER.resolveTopology(map, mRv);
 	assert.equal(mRv.remnants.length, 0, 'both stub and crossed long remnant leave remnants list');
 	assert.ok(mRv.reaches.length >= 3, `crossed long remnant revives and splits into docked arms (${mRv.reaches.length})`);
+}
+
+// 10) loop shrink guards (dry-only, radius, dt), circle kink guard, and birth-width ease
+{
+	const mkEll = (rx, ry, n) => {
+		const pts = [];
+		for (let i = 0; i < n; i++) {
+			const a = (i / n) * Math.PI * 2;
+			pts.push([50 + rx * Math.cos(a), 60 + ry * Math.sin(a)]);
+		}
+		const r = mkReach(pts);
+		r.closed = true;
+		r.discharge = 0;
+		return r;
+	};
+	const host = mkReach([[20, 60], [80, 60]]);
+	// 10a) dry-only leaves a flowing loop alone
+	const wet = mkEll(2.4, 2.0, 10);
+	wet.routeQ = 0.005;
+	const wetPos0 = wet.samples.map(s => [s.x, s.y]);
+	RIVER.shrinkSmall(map, { reaches: [host, wet] }, 1);
+	assert.deepEqual(wet.samples.map(s => [s.x, s.y]), wetPos0, 'SHRINK_DRY_ONLY skips flowing closed loop');
+
+	// 10b) radius ceiling skips an elongated loop even when arc < COLLAPSE_LEN
+	const tall = mkReach([[50, 52], [50.4, 54], [50.5, 56], [50.5, 58], [50.4, 60], [50, 62]]); // arc ~10, maxR ~5
+	tall.closed = true; tall.discharge = 0;
+	const tallPos0 = tall.samples.map(s => [s.x, s.y]);
+	RIVER.shrinkSmall(map, { reaches: [host, tall] }, 1);
+	assert.deepEqual(tall.samples.map(s => [s.x, s.y]), tallPos0, 'COLLAPSE_RADIUS skips elongated loop');
+
+	// 10c) COLLAPSE_LEN = 0 disables shrinkSmall
+	const prevLen = RIVER.COLLAPSE_LEN;
+	RIVER.COLLAPSE_LEN = 0;
+	const tiny = mkEll(2.4, 2.0, 10);
+	const tinyPos0 = tiny.samples.map(s => [s.x, s.y]);
+	RIVER.shrinkSmall(map, { reaches: [host, tiny] }, 1);
+	assert.deepEqual(tiny.samples.map(s => [s.x, s.y]), tinyPos0, 'COLLAPSE_LEN=0 disables shrink');
+	RIVER.COLLAPSE_LEN = prevLen;
+
+	// 10d) circle kink guard prevents regular hexagon (n=6, 60° turn) from imploding
+	const hexPts = [];
+	for (let i = 0; i < 6; i++) {
+		const a = (i / 6) * Math.PI * 2;
+		hexPts.push([50 + 2.2 * Math.cos(a), 60 + 2.2 * Math.sin(a)]);
+	}
+	const hexGuard = mkReach(hexPts);
+	hexGuard.closed = true;
+	hexGuard.samples.forEach(s => { s.speed = 0.2; s.load = 0; });
+	const hexRaw = mkReach(hexPts);
+	hexRaw.closed = true;
+	hexRaw.samples.forEach(s => { s.speed = 0.2; s.load = 0; });
+	const prevScale = WATER.ELASTIC_SCALE, prevTan = WATER.ELASTIC_TANGENT;
+	WATER.ELASTIC_SCALE = 0; WATER.ELASTIC_TANGENT = 0;
+	WATER.CLOSED_KINK_GUARD = true;
+	const xG0 = hexGuard.samples[2].x, yG0 = hexGuard.samples[2].y;
+	WATER.elasticReach(hexGuard);
+	const dGuard = Math.hypot(hexGuard.samples[2].x - xG0, hexGuard.samples[2].y - yG0);
+	WATER.CLOSED_KINK_GUARD = false;
+	const xR0 = hexRaw.samples[2].x, yR0 = hexRaw.samples[2].y;
+	WATER.elasticReach(hexRaw);
+	const dRaw = Math.hypot(hexRaw.samples[2].x - xR0, hexRaw.samples[2].y - yR0);
+	WATER.CLOSED_KINK_GUARD = true; WATER.ELASTIC_SCALE = prevScale; WATER.ELASTIC_TANGENT = prevTan;
+	assert.ok(dGuard < 1e-6, `circle kink guard zeroes hexagon kink move (${dGuard})`);
+	assert.ok(dRaw > 0.05, `unguarded hexagon implodes (${dRaw})`);
+
+	// 10e) WIDTH_SEED_BLEND eases birth width down instead of snapping in 1 step
+	const ease = mkReach([[20, 20], [30, 30], [40, 40], [50, 50]]);
+	ease.closed = true;
+	ease.routeQ = 0.002;
+	ease.samples.forEach(s => { s.w = 6; s.wRef = 6; });
+	const prevBlend = RIVER.WIDTH_SEED_BLEND;
+	RIVER.WIDTH_SEED_BLEND = 0.1;
+	RIVER.refresh(map, ease, true);
+	const w1 = ease.samples[1].w;
+	assert.ok(w1 < 6 && w1 > 4, `birth width eased smoothly instead of snapping (${w1})`);
+	assert.ok(!ease.widthSeeded, 'widthSeeded waits until eased near reference');
+	RIVER.WIDTH_SEED_BLEND = prevBlend;
+
+	// 10f) findCrossReachWeld ignores a bridge reach whose endpoints sit on two different reaches
+	const ra = mkReach([[10, 20], [30, 20], [50, 20]]);
+	const rb = mkReach([[10, 35], [30, 35], [50, 35]]); rb.closed = true; rb.dock = { to: 0, first: false, last: false };
+	const bridge = mkReach([[30, 20.4], [30, 24], [30, 28], [30, 31], [30, 34.6]]);
+	bridge.closed = true; bridge.dock = { to: 1, first: false, last: true };
+	const brv = { reaches: [ra, rb, bridge] };
+	RIVER.buildTopoGrid(map, brv);
+	assert.equal(RIVER.findCrossReachWeld(brv), null, 'bridge endpoint near another reach is not re-split');
 }
 
 console.log('topology_fixtures=pass');

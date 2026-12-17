@@ -175,6 +175,21 @@ vminInput.dispatch('input');
 assert.equal(vm.runInContext('LAW.MIN_SPEED', scope), 0.08, 'min speed slider updates LAW');
 
 // 4. Tabs switch visible pane & Data tab updates
+findBtn('Loops').dispatch('click');
+assert.equal(vm.runInContext('UI.activeTab', scope), 'loops', 'Loops tab selected');
+assert.equal(vm.runInContext('UI.tabs.get("loops").style.display', scope), 'block');
+assert.equal(vm.runInContext('RIVER.COLLAPSE_LEN', scope), 18, 'tight default COLLAPSE_LEN');
+findBtn('Legacy').dispatch('click');
+assert.equal(vm.runInContext('RIVER.COLLAPSE_LEN', scope), 72, 'Legacy preset restores COLLAPSE_LEN=72');
+assert.equal(vm.runInContext('RIVER.SHRINK_DRY_ONLY', scope), false, 'Legacy preset disables dry-only shrink');
+assert.equal(vm.runInContext('WATER.CLOSED_KINK_GUARD', scope), false, 'Legacy preset disables circle kink guard');
+findBtn('Tight').dispatch('click');
+assert.equal(vm.runInContext('RIVER.COLLAPSE_LEN', scope), 18, 'Tight preset restores COLLAPSE_LEN=18');
+assert.equal(vm.runInContext('RIVER.COLLAPSE_MERGE', scope), 8, 'Tight preset restores COLLAPSE_MERGE=8');
+assert.equal(vm.runInContext('RIVER.SHRINK_DRY_ONLY', scope), true, 'Tight preset enables dry-only shrink');
+const clIn = vm.runInContext('UI.rows.get("collapse-len-input")', scope);
+clIn.value = '24'; clIn.dispatch('input');
+assert.equal(vm.runInContext('RIVER.COLLAPSE_LEN', scope), 24, 'collapse-len slider updates RIVER');
 findBtn('Draw').dispatch('click');
 assert.equal(vm.runInContext('UI.activeTab', scope), 'draw', 'Draw tab selected');
 assert.equal(vm.runInContext('UI.tabs.get("draw").style.display', scope), 'block');
@@ -192,6 +207,7 @@ const snap = vm.runInContext(`(() => {
 const parsedHeader = vm.runInContext(`REPORT.parseHeader(${JSON.stringify(snap)})`, scope);
 assert.equal(parsedHeader.hasAny, true, 'header parsed');
 assert.equal(parsedHeader.bendDriveScale, 400, 'header retains bendX');
+assert.equal(parsedHeader.collapseLen, 24, 'header retains loops len');
 assert.equal(parsedHeader.riverView, 'bal_net', 'header retains riverView');
 const liveRiverBefore = vm.runInContext('APP.scene.river', scope);
 vm.runInContext('setPaused(false)', scope);

@@ -448,11 +448,24 @@ const WATER = {
 	ELASTIC_TANGENT: 0.1,
 	// tan²(45°/2): bends gentler than this carry no kink drive
 	ELASTIC_KINK_C0: 0.17,
+	// On closed loops, raise the kink floor to tan²(π/n) so small smooth polygons don't implode
+	CLOSED_KINK_GUARD: true,
+	CLOSED_KINK_SCALE: 1,
 	elasticScratch: null,
 	elasticReach(reach) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 3) return reach;
+		let kinkC0 = WATER.ELASTIC_KINK_C0;
+		let kinkScale = WATER.ELASTIC_KINK;
+		if (reach.closed) {
+			if (WATER.CLOSED_KINK_GUARD) {
+				const half = Math.tan(Math.PI / Math.max(3, n));
+				const circleC0 = half * half + 1e-6;
+				if (circleC0 > kinkC0) kinkC0 = circleC0;
+			}
+			kinkScale *= WATER.CLOSED_KINK_SCALE;
+		}
 		let scratch = WATER.elasticScratch;
 		if (!scratch || scratch.length < n * 2) scratch = WATER.elasticScratch = new Float64Array(n * 2);
 		const ly = n;
@@ -480,9 +493,9 @@ const WATER = {
 			const ty = samples[i + 1].y - samples[i - 1].y;
 			const t2 = tx * tx + ty * ty;
 			if (t2 > 1e-12) {
-				const q = 4 * (lx * lx + lyy * lyy) / t2 - WATER.ELASTIC_KINK_C0;
-				if (q > 0) {
-					const k = WATER.ELASTIC_KINK * activity * (q > 1 ? 1 : q);
+				const q = 4 * (lx * lx + lyy * lyy) / t2 - kinkC0;
+				if (q > 0 && kinkScale > 0) {
+					const k = kinkScale * activity * (q > 1 ? 1 : q);
 					dx += k * lx;
 					dy += k * lyy;
 				}
@@ -618,7 +631,7 @@ const WATER = {
 		// a leftover already shorter than COLLAPSE_LEN is pulled toward its own centre so
 		// it visibly collapses, then merged back into the channel: small fragments glide
 		// closed over time instead of lingering as kinked stubs with gaps
-		RIVER.shrinkSmall(map, river);
+		RIVER.shrinkSmall(map, river, dt);
 		RIVER.collapseSmall(river);
 		// after every reach has migrated: weld pinched necks, cut loops into leftover reaches
 		// and dock crossings, so no rendered frame ever shows the centreline crossing itself

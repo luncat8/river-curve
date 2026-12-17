@@ -423,6 +423,7 @@ function applyPastedText(text) {
 	if (header.depositRate !== null) setLawSlider('deposit-rate', 'DEPOSIT_RATE', header.depositRate);
 	if (header.capacity !== null) setLawSlider('sediment-capacity', 'SEDIMENT_CAPACITY', header.capacity);
 	if (header.sourceSediment !== null) setLawSlider('source-sediment', 'SOURCE_SEDIMENT', header.sourceSediment);
+	applyLoopSettings(header);
 	if (header.recycle !== null) {
 		APP.recycle = header.recycle;
 		UI.setCheckboxValue('recycle', header.recycle);
@@ -545,6 +546,55 @@ function setLawSlider(id, key, value) {
 	UI.setSliderValue(id, value);
 }
 
+const LOOP_PRESETS = {
+	tight: {
+		collapseLen: 18, collapseMerge: 8, collapseRadius: 3.5,
+		shrinkDryOnly: true, shrinkByDt: true, shrinkRate: 0.001, shrinkMax: 0.03,
+		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 1, widthSeedBlend: 0.1,
+	},
+	legacy: {
+		collapseLen: 72, collapseMerge: 16, collapseRadius: 0,
+		shrinkDryOnly: false, shrinkByDt: false, shrinkRate: 0.001, shrinkMax: 0.03,
+		collapseLinger: 12, closedKinkGuard: false, closedKinkScale: 1, widthSeedBlend: 1,
+	},
+	off: {
+		collapseLen: 0, collapseMerge: 0, collapseRadius: 0,
+		shrinkDryOnly: true, shrinkByDt: true, shrinkRate: 0, shrinkMax: 0.03,
+		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 0, widthSeedBlend: 0,
+	},
+};
+
+function applyLoopSettings(cfg) {
+	if (!cfg) return;
+	const setNum = (field, target, key, id) => {
+		if (cfg[field] !== null && cfg[field] !== undefined) {
+			target[key] = cfg[field];
+			UI.setSliderValue(id, cfg[field]);
+		}
+	};
+	const setBool = (field, target, key, id) => {
+		if (cfg[field] !== null && cfg[field] !== undefined) {
+			target[key] = !!cfg[field];
+			UI.setCheckboxValue(id, !!cfg[field]);
+		}
+	};
+	setNum('collapseLen', RIVER, 'COLLAPSE_LEN', 'collapse-len');
+	setNum('collapseMerge', RIVER, 'COLLAPSE_MERGE', 'collapse-merge');
+	if (RIVER.COLLAPSE_LEN > 0 && RIVER.COLLAPSE_MERGE > RIVER.COLLAPSE_LEN) {
+		RIVER.COLLAPSE_MERGE = RIVER.COLLAPSE_LEN;
+		UI.setSliderValue('collapse-merge', RIVER.COLLAPSE_MERGE);
+	}
+	setNum('collapseRadius', RIVER, 'COLLAPSE_RADIUS', 'collapse-radius');
+	setBool('shrinkDryOnly', RIVER, 'SHRINK_DRY_ONLY', 'shrink-dry-only');
+	setBool('shrinkByDt', RIVER, 'SHRINK_BY_DT', 'shrink-by-dt');
+	setNum('shrinkRate', RIVER, 'SHRINK_RATE', 'shrink-rate');
+	setNum('shrinkMax', RIVER, 'SHRINK_MAX', 'shrink-max');
+	setNum('collapseLinger', RIVER, 'COLLAPSE_LINGER', 'collapse-linger');
+	setBool('closedKinkGuard', WATER, 'CLOSED_KINK_GUARD', 'closed-kink-guard');
+	setNum('closedKinkScale', WATER, 'CLOSED_KINK_SCALE', 'closed-kink-scale');
+	setNum('widthSeedBlend', RIVER, 'WIDTH_SEED_BLEND', 'width-seed-blend');
+}
+
 function refreshView() {
 	if (APP.overlay && APP.overlay.active) rebuildOverlay(false);
 	draw();
@@ -579,6 +629,17 @@ function captureSettings() {
 		recycle: APP.recycle,
 		capacity: LAW.SEDIMENT_CAPACITY,
 		depositRate: LAW.DEPOSIT_RATE,
+		collapseLen: RIVER.COLLAPSE_LEN,
+		collapseMerge: RIVER.COLLAPSE_MERGE,
+		collapseRadius: RIVER.COLLAPSE_RADIUS,
+		shrinkDryOnly: RIVER.SHRINK_DRY_ONLY,
+		shrinkByDt: RIVER.SHRINK_BY_DT,
+		shrinkRate: RIVER.SHRINK_RATE,
+		shrinkMax: RIVER.SHRINK_MAX,
+		collapseLinger: RIVER.COLLAPSE_LINGER,
+		closedKinkGuard: WATER.CLOSED_KINK_GUARD,
+		closedKinkScale: WATER.CLOSED_KINK_SCALE,
+		widthSeedBlend: RIVER.WIDTH_SEED_BLEND,
 		mapView: RENDER.mapView,
 		riverView: RENDER.riverView,
 	};
@@ -783,7 +844,89 @@ function wire() {
 		},
 	});
 
-	// Tab 2: Draw tool & overlay solver
+	// Tab 2: Cut-off loop shrink, elastic kink & birth-width tuning
+	UI.tab('loops', 'Loops');
+	UI.section('Presets');
+	UI.buttons({
+		id: 'loop-presets',
+		options: [
+			{ id: 'tight', label: 'Tight', onClick: () => { applyLoopSettings(LOOP_PRESETS.tight); refreshView(); } },
+			{ id: 'legacy', label: 'Legacy', onClick: () => { applyLoopSettings(LOOP_PRESETS.legacy); refreshView(); } },
+			{ id: 'off', label: 'Off', onClick: () => { applyLoopSettings(LOOP_PRESETS.off); refreshView(); } },
+		],
+	});
+
+	UI.section('Loop shrink & collapse');
+	UI.slider({
+		id: 'collapse-len', label: 'Collapse arc len', min: 0, max: 100, step: 1, value: RIVER.COLLAPSE_LEN,
+		format: v => v === 0 ? 'off' : `${v} c`,
+		onInput: v => {
+			RIVER.COLLAPSE_LEN = v;
+			if (v > 0 && RIVER.COLLAPSE_MERGE > v) {
+				RIVER.COLLAPSE_MERGE = v;
+				UI.setSliderValue('collapse-merge', v);
+			}
+		},
+	});
+	UI.slider({
+		id: 'collapse-merge', label: 'Merge arc len', min: 0, max: 40, step: 1, value: RIVER.COLLAPSE_MERGE,
+		format: v => `${v} c`,
+		onInput: v => {
+			RIVER.COLLAPSE_MERGE = v;
+			if (RIVER.COLLAPSE_LEN > 0 && v > RIVER.COLLAPSE_LEN) {
+				RIVER.COLLAPSE_LEN = v;
+				UI.setSliderValue('collapse-len', v);
+			}
+		},
+	});
+	UI.slider({
+		id: 'collapse-radius', label: 'Max radius (centroid)', min: 0, max: 30, step: 0.5, value: RIVER.COLLAPSE_RADIUS,
+		format: v => v === 0 ? 'off' : `${v.toFixed(1)} c`,
+		onInput: v => { RIVER.COLLAPSE_RADIUS = v; },
+	});
+	UI.checkbox({
+		id: 'shrink-dry-only', label: 'Shrink dry loops only (Q = 0)', value: RIVER.SHRINK_DRY_ONLY,
+		onInput: v => { RIVER.SHRINK_DRY_ONLY = v; },
+	});
+	UI.slider({
+		id: 'shrink-rate', label: 'Shrink rate', min: 0, max: 0.005, step: 0.0001, value: RIVER.SHRINK_RATE,
+		format: v => v.toFixed(4),
+		onInput: v => { RIVER.SHRINK_RATE = v; },
+	});
+	UI.checkbox({
+		id: 'shrink-by-dt', label: 'Scale shrink rate by dt', value: RIVER.SHRINK_BY_DT,
+		onInput: v => { RIVER.SHRINK_BY_DT = v; },
+	});
+	UI.slider({
+		id: 'shrink-max', label: 'Shrink max / step', min: 0, max: 0.1, step: 0.005, value: RIVER.SHRINK_MAX,
+		format: v => `${v.toFixed(3)} c`,
+		onInput: v => { RIVER.SHRINK_MAX = v; },
+	});
+	UI.slider({
+		id: 'collapse-linger', label: 'Linger ticks', min: 1, max: 60, step: 1, value: RIVER.COLLAPSE_LINGER,
+		format: v => `${v} (${v * RIVER.COLLAPSE_PERIOD})`,
+		onInput: v => { RIVER.COLLAPSE_LINGER = v; },
+	});
+
+	UI.section('Loop elastic & width');
+	UI.checkbox({
+		id: 'closed-kink-guard', label: 'Guard circle kink (2π/n)', value: WATER.CLOSED_KINK_GUARD,
+		onInput: v => { WATER.CLOSED_KINK_GUARD = v; },
+	});
+	UI.slider({
+		id: 'closed-kink-scale', label: 'Closed kink scale', min: 0, max: 1, step: 0.05, value: WATER.CLOSED_KINK_SCALE,
+		format: v => `${Math.round(v * 100)}%`,
+		onInput: v => { WATER.CLOSED_KINK_SCALE = v; },
+	});
+	UI.slider({
+		id: 'width-seed-blend', label: 'Birth width ease', min: 0, max: 1, step: 0.05, value: RIVER.WIDTH_SEED_BLEND,
+		format: v => v >= 1 ? 'snap' : v <= 0 ? 'keep' : `${Math.round(v * 100)}%`,
+		onInput: v => { RIVER.WIDTH_SEED_BLEND = v; },
+	});
+	const loopNote = UI.box('loopNote', 'note');
+	loopNote.textContent = 'A radius 2–3 cell loop has arc 2πr ≈ 13–19 c (diameter 2–3 c ≈ 6–9 c). Set Collapse arc len to 0 to disable shrink/merge.';
+
+	// Tab 3: Draw tool & overlay solver
 	UI.tab('draw', 'Draw');
 	UI.section('Tool');
 	UI.segment({
