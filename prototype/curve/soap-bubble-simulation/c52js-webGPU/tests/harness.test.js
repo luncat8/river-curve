@@ -65,7 +65,13 @@ test('offscreen readback uses row-padded RGBA pixels and can run against the rec
   const corner = 0;
   assert.equal(result.rgba[center], 160);
   assert.equal(result.rgba[corner], 12);
-  assert.equal(device.calls.some((call) => call.name === 'copyTextureToBuffer'), true);
+  const copy = device.calls.find((call) => call.name === 'copyTextureToBuffer');
+  assert.ok(copy, 'readPixels encodes copyTextureToBuffer');
+  // GPUImageCopyBuffer has `required GPUBuffer buffer` — omitting it throws
+  // "TypeError: Required member is undefined." in real browsers (Chrome 151 did).
+  assert.ok(copy.args[1].buffer, 'copy destination carries its required buffer member');
+  assert.equal(copy.args[1].buffer.label, 'harness-readback');
+  assert.equal(copy.args[1].bytesPerRow % 256, 0, 'bytesPerRow keeps the 256-byte copy pitch');
   target.dispose();
 });
 

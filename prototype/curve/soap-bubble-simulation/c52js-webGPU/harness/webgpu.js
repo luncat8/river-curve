@@ -144,9 +144,11 @@
 		async function readPixels() {
 			var encoder = device.createCommandEncoder();
 			if (typeof encoder.copyTextureToBuffer !== 'function') return null;
+			// destination is a GPUImageCopyBuffer: `buffer` is a required WebIDL member —
+			// omitting it throws "TypeError: Required member is undefined." before any copy runs
 			encoder.copyTextureToBuffer(
 				{ texture: texture },
-				{ offset: 0, bytesPerRow: bytesPerRow, rowsPerImage: height },
+				{ buffer: buffer, offset: 0, bytesPerRow: bytesPerRow, rowsPerImage: height },
 				{ offset: 0, size: [width, height, 1] });
 			device.queue.submit([encoder.finish()]);
 			if (device.queue && typeof device.queue.onSubmittedWorkDone === 'function') {
