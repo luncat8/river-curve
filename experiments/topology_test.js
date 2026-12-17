@@ -524,4 +524,117 @@ const assertSettled = (river, label) => {
 	assert.equal(RIVER.findCrossReachWeld(brv), null, 'bridge endpoint near another reach is not re-split');
 }
 
+// 11) remnant breeding & bridge ping-pong guards (dual-end dock, penultimate weld, T-snap, dedup/cap)
+{
+	// 11a) dual-end bridge holds both independent targets and preserves both endpoint joints
+	const r0 = mkReach([[10, 20], [30, 20], [50, 20]]);
+	const r1 = mkReach([[10, 40], [30, 40], [50, 40]]);
+	r1.closed = true; r1.dock = { to: 0, first: false, last: false };
+	const br = mkReach([[30, 20.4], [30, 26], [30, 32], [30, 39.5]]);
+	br.closed = true; br.discharge = 0;
+	const rv = { reaches: [r0, r1, br] };
+	RIVER.dockFollow(rv);
+	RIVER.releaseStaleJoints(rv);
+	assert.equal(RIVER.dockFirst(br.dock), 0, 'bridge head docks to r0');
+	assert.equal(RIVER.dockLast(br.dock), 1, 'bridge tail docks to r1 independently');
+	assert.equal(br.dock.to, 0, 'legacy primary dock.to tracks lower-index target');
+	assert.equal(br.dock.first, true);
+	assert.equal(br.dock.last, false);
+	assert.equal(br.samples[0].joint, true, 'bridge head joint stays alive');
+	assert.equal(br.samples[br.samples.length - 1].joint, true, 'bridge tail joint stays alive');
+	// absorbing r1 repoints tail cleanly to r0
+	RIVER.setDock(r1, 0, 0, rv.reaches, 1);
+	RIVER.absorbReach(rv, 1, 0, false);
+	assert.equal(RIVER.dockFirst(br.dock), 0);
+	assert.equal(RIVER.dockLast(br.dock), 0, 'absorbing r1 repoints bridge tail to r0');
+
+	// 11b) findCrossReachWeld skips penultimate vertex (iB = last - 2, tB = 1) within 2 * DOCK_R of mouth
+	const t0 = mkReach([[10, 20], [30, 20], [50, 20]]);
+	const t1 = mkReach([[10, 40], [30, 40], [50, 40]]);
+	const acute = mkReach([[30, 20], [30, 25], [30, 30], [30, 35], [30, 38.8], [31.5, 40]]);
+	acute.closed = true;
+	RIVER.setDock(acute, 0, 0);
+	const arv = { reaches: [t0, t1, acute] };
+	RIVER.buildTopoGrid(map, arv);
+	assert.equal(RIVER.findCrossReachWeld(arv), null, 'penultimate vertex near tail is not proximity-split');
+
+	// 11c) applyCrossReachCut snaps & docks an endpoint crossing within TOUCH instead of splitting a stub
+	const s0 = mkReach([[10, 30], [30, 30], [50, 30]]);
+	const s1 = mkReach([[30, 29.6], [30, 33], [30, 36], [30, 39], [30, 42], [30, 45], [30, 48]]);
+	s1.closed = true;
+	const srv = { reaches: [s0, s1] };
+	const hit = { kind: 3, rA: 0, iA: 0, tA: 1, rB: 1, iB: 0, tB: 0.12, ax: 30, ay: 30, bx: 30, by: 30 };
+	assert.equal(RIVER.applyCrossReachCut(map, srv, hit), true);
+	assert.equal(srv.reaches.length, 2, 'endpoint T-crossing does not spawn a stub reach');
+	assert.ok(Math.hypot(s1.samples[0].x - 30, s1.samples[0].y - 30) < 1e-6, 'mouth snapped directly to hit');
+	assert.equal(RIVER.dockFirst(s1.dock), 0, 'snapped mouth docked to through reach');
+
+	// 11d) absorbDegenerate drops all-joint split shavings without archiving, conserving mass
+	const host = mkReach([[10, 20], [30, 20], [50, 20]]);
+	const stub = mkReach([[28, 20], [29.2, 21.8], [30.4, 20]]);
+	stub.closed = true; stub.dock = { to: 0, first: true, last: true };
+	stub.samples[0].joint = true; stub.samples[2].joint = true;
+	stub.samples[1].load = 2.5;
+	const drv = { reaches: [host, stub] };
+	const m0 = mass(drv.reaches);
+	assert.equal(RIVER.absorbDegenerate(drv), true);
+	assert.equal(drv.reaches.length, 1);
+	assert.equal((drv.remnants || []).length, 0, 'all-joint stub is not archived as a remnant');
+	assert.ok(Math.abs(mass(drv.reaches) - m0) < 1e-9, 'absorbDegenerate conserves mass');
+
+	// 11e) preserveChannel deduplicates jittered & reversed copies, keeps distinct loops, enforces REMNANT_CAP
+	const pr = { reaches: [] };
+	const poly = [[10, 10], [14, 16], [18, 10]].map(([x, y]) => ({ x, y, w: 2, speed: 0, kappa: 0 }));
+	const jitter = [[10.2, 10.1], [14.1, 15.8], [17.9, 10.2]].map(([x, y]) => ({ x, y, w: 2, speed: 0, kappa: 0 }));
+	const rev = [...poly].reverse();
+	const other = [[10, 10], [14, 4], [18, 10]].map(([x, y]) => ({ x, y, w: 2, speed: 0, kappa: 0 }));
+	RIVER.preserveChannel(pr, poly, 0, 2);
+	RIVER.preserveChannel(pr, jitter, 0, 2);
+	RIVER.preserveChannel(pr, rev, 0, 2);
+	assert.equal(pr.remnants.length, 1, 'jittered and reversed duplicates are suppressed');
+	RIVER.preserveChannel(pr, other, 0, 2);
+	assert.equal(pr.remnants.length, 2, 'distinct loop sharing endpoints is still preserved');
+	const prevCap = RIVER.REMNANT_CAP;
+	RIVER.REMNANT_CAP = 3;
+	for (let k = 0; k < 5; k++) {
+		const y = 30 + k * 5;
+		RIVER.preserveChannel(pr, [{ x: 10, y, w: 2, speed: 0, kappa: 0 }, { x: 15, y, w: 2, speed: 0, kappa: 0 }], 0, 1);
+	}
+	assert.equal(pr.remnants.length, 3, 'REMNANT_CAP caps archived remnants (FIFO)');
+	assert.equal(pr.remnants[0].samples[0].y, 40, 'oldest remnants evicted first');
+	RIVER.REMNANT_CAP = prevCap;
+
+	// 11f) closed-loop non-straddling mouth-segment pair does not churn TOPO_PASS_CAP
+	const stem = mkReach([[10, 67.35], [30.13, 67.35], [50, 67.35]]);
+	const loop = mkReach([
+		[31.73, 66.61], [34, 65], [36, 63], [38, 61], [40, 62], [41, 65],
+		[40, 68], [38, 70], [35, 70], [32.9, 68.28], [30.13, 67.35],
+	]);
+	loop.closed = true; loop.discharge = 0;
+	loop.dock = { to: 0, first: false, last: true };
+	const cap0 = RIVER.topoStats.cap;
+	const lrv = { reaches: [stem, loop] };
+	RIVER.resolveTopology(map, lrv);
+	assert.equal(RIVER.topoStats.cap, cap0, 'closed-loop mouth-segment weld does not hit TOPO_PASS_CAP');
+
+	// 11g) mutual cross-connection between sibling branches stays acyclic on primary dock.to
+	const m = mkReach([[0, 0], [50, 0]]);
+	const b1 = mkReach([[10, 0], [20, 20], [30, 20]]); b1.closed = true;
+	const b2 = mkReach([[40, 0], [30, 15], [20, 20]]); b2.closed = true;
+	const mrv = { reaches: [m, b1, b2] };
+	RIVER.setDock(b1, 0, 2, mrv.reaches, 1);
+	RIVER.setDock(b2, 0, 1, mrv.reaches, 2);
+	assert.equal(RIVER.dockLast(b1.dock), 2);
+	assert.equal(RIVER.dockLast(b2.dock), 1);
+	assert.equal(b1.dock.to, 0);
+	assert.equal(b2.dock.to, 0);
+	assert.equal(RIVER.dockReaches(mrv.reaches, 1, 2), false);
+	// floating 2-loop keeps both geometric pins without creating a dock.to cycle
+	RIVER.setDock(b1, 2, -1, mrv.reaches, 1);
+	RIVER.setDock(b2, 1, -1, mrv.reaches, 2);
+	assert.equal(RIVER.dockFirst(b1.dock), 2);
+	assert.equal(RIVER.dockFirst(b2.dock), 1);
+	assert.ok(!(b1.dock.to === 2 && b2.dock.to === 1), 'primary dock.to never forms a 2-cycle');
+}
+
 console.log('topology_fixtures=pass');
