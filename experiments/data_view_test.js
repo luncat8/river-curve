@@ -1,4 +1,4 @@
-// owns: fixtures for prototype/curve/river-central-line-data-view.html
+// owns: fixtures for archive/river-central-line-data-view.html
 // edit for: parser, overlay graph splitting, conductance laws, solver, hit-test and balance-factor checks
 
 'use strict';
@@ -25,7 +25,7 @@ function loadRootScripts(target) {
 	for (const s of ROOT_SCRIPTS) vm.runInContext(s.code, target, { filename: s.rel });
 }
 
-const html = fs.readFileSync(require.resolve('../prototype/curve/river-central-line-data-view.html'), 'utf8');
+const html = fs.readFileSync(require.resolve('../archive/river-central-line-data-view.html'), 'utf8');
 const script = html.split('<script>')[1].split('</script>')[0];
 const ctx = vm.createContext({
 	document: { getElementById: () => ({ addEventListener() {} }) },

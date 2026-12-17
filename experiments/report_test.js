@@ -58,7 +58,7 @@ assert.ok(!text.includes('NaN'), 'report contains finite measurements');
 	assert.ok(all.includes('series#2 x=') && all.includes('series#2 y='), 'report: remnant geometry');
 	assert.ok(all.includes('series#2 w=') && all.includes('series#2 v='), 'report: remnant width and speed');
 	assert.ok(!all.includes('NaN'), 'report: no NaN in the extra block');
-	const html = fs.readFileSync(require.resolve('../prototype/curve/river-central-line-data-view.html'), 'utf8');
+	const html = fs.readFileSync(require.resolve('../archive/river-central-line-data-view.html'), 'utf8');
 	const script = html.split('<script>')[1].split('</script>')[0];
 	const context = vm.createContext({ document: { getElementById: () => ({ addEventListener() {} }) }, alert() {} });
 	vm.runInContext(script, context);

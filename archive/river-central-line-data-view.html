@@ -172,11 +172,11 @@
 <div id="res" class="panel"></div>
 <div id="tooltip" class="tooltip"></div>
 
-<script src="../../map.js"></script>
-<script src="../../law.js"></script>
-<script src="../../curve.js"></script>
-<script src="../../river.js"></script>
-<script src="../../water.js"></script>
+<script src="../map.js"></script>
+<script src="../law.js"></script>
+<script src="../curve.js"></script>
+<script src="../river.js"></script>
+<script src="../water.js"></script>
 <script>
 // owns: offline river report viewer, overlay channel sketcher, flow solver and hover tooltips
 // edit for: report parsing, graph splitting, conductance laws, rendering and inspection
@@ -2667,7 +2667,7 @@ function renderResults() {
 	}
 
 	if (!hasSimModules()) {
-		html += '<p class="warn">Main simulation scripts (../../map.js, law.js, curve.js, river.js, water.js) were not loaded; keep this file inside prototype/curve/ to enable balance factors and direct repo math.</p>';
+		html += '<p class="warn">Main simulation scripts (../map.js, law.js, curve.js, river.js, water.js) were not loaded; keep this file inside archive/ to enable balance factors and direct repo math.</p>';
 	}
 
 	const mode = effectiveColorMode(params);
