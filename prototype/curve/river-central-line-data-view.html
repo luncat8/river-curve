@@ -39,6 +39,12 @@
 	.b-in { background: #0d5e7a; color: #7ce3ff; }
 	.b-out { background: #7a420d; color: #ffd08a; }
 	.b-zero { background: #3b444f; color: #c4ced8; }
+	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; border: 1px solid rgba(255, 255, 255, 0.35); }
+	.tip-active { color: #fff; font-weight: 700; }
+	.sim-row { margin-top: 7px; padding-top: 6px; border-top: 1px dashed #d6dce4; }
+	.sim-row summary { cursor: pointer; font-weight: 600; font-size: 12px; color: #2b3a4a; user-select: none; }
+	.sim-row .sum-note { font-weight: 400; color: #647282; }
+	.sim-row input[type=number] { width: 58px; }
 </style>
 </head>
 <body>
@@ -81,16 +87,37 @@
 	<div class="row">
 		<label>Color by
 			<select id="cmode">
-				<option value="q">Q (solved)</option>
-				<option value="v">v (report)</option>
-				<option value="vs">v (solved)</option>
-				<option value="w">Width (w)</option>
-				<option value="k">Curvature (κ)</option>
-				<option value="ka">|Curvature|</option>
-				<option value="load">Sediment load</option>
-				<option value="saturation">Saturation</option>
-				<option value="slope">Slope</option>
-				<option value="dq">ΔQ (repo − draw)</option>
+				<optgroup label="Flow &amp; geometry">
+					<option value="q">Q (solved)</option>
+					<option value="v">v (report)</option>
+					<option value="vs">v (solved)</option>
+					<option value="w">Width (w)</option>
+					<option value="k">Curvature (κ)</option>
+					<option value="ka">|Curvature|</option>
+					<option value="load">Sediment load</option>
+					<option value="saturation">Saturation</option>
+					<option value="slope">Slope</option>
+					<option value="dq">ΔQ (repo − draw)</option>
+				</optgroup>
+				<optgroup label="Balance factors (0 red · 1 green · 2 blue)">
+					<option value="bal_net">Net balance (E vs D, 0–2)</option>
+					<option value="bal_curv">Curvature erode κ_eff (0–1)</option>
+					<option value="bal_curv_raw">Curvature erode raw κ (0–1)</option>
+					<option value="bal_speed">Water speed (0–2)</option>
+					<option value="bal_sat">Dissolved material (0–2)</option>
+					<option value="bal_bend_dep">Bend deposit r³ (1–2)</option>
+					<option value="bal_gain">Turn-run gain (0–1)</option>
+					<option value="bal_local">Local curvature share (0–1)</option>
+					<option value="bal_cap">Capacity clamp (0–1)</option>
+					<option value="bal_elastic">Elastic activity (0–1)</option>
+				</optgroup>
+			</select>
+		</label>
+		<label>v src
+			<select id="vsrc" title="Velocity source for balance factors">
+				<option value="auto">Auto</option>
+				<option value="report">Report</option>
+				<option value="solved">Solved</option>
 			</select>
 		</label>
 		<label>ds <input id="ds" type="number" value="1" step="any"></label>
@@ -103,12 +130,33 @@
 		<label><input type="checkbox" id="showFlowWidth"> Flow width</label>
 		<label><input type="checkbox" id="showNodes" checked> Nodes</label>
 	</div>
+	<details id="simDetails" class="sim-row">
+		<summary>Sim law <span class="sum-note">(from law.js, curve.js, water.js, river.js)</span></summary>
+		<div class="row" style="margin-top:6px;">
+			<label>dt <input id="simDt" type="number" value="0.25" step="any"></label>
+			<label>erode <input id="simErode" type="number" value="0.01" step="any"></label>
+			<label>bendX <input id="simBendX" type="number" value="250" step="any"></label>
+			<label>κ knee <input id="simCurvKnee" type="number" value="0.02" step="any"></label>
+			<label>κ scale <input id="simCurvScale" type="number" value="0.1" step="any"></label>
+			<label>deposit <input id="simDeposit" type="number" value="0.00025" step="any"></label>
+			<label>dep turn <input id="simDepTurn" type="number" value="0.2" step="any"></label>
+			<label>v<sub>min</sub> <input id="simMinSpeed" type="number" value="0.05" step="any"></label>
+			<label>cap <input id="simCap" type="number" value="0.1" step="any"></label>
+			<label>source sat <input id="simSource" type="number" value="0" min="0" max="1" step="0.05"></label>
+			<button id="simResetBtn" type="button">Reset law</button>
+		</div>
+	</details>
 </div>
 
 <canvas id="c" width="1000" height="620"></canvas>
 <div id="res" class="panel"></div>
 <div id="tooltip" class="tooltip"></div>
 
+<script src="../../map.js"></script>
+<script src="../../law.js"></script>
+<script src="../../curve.js"></script>
+<script src="../../river.js"></script>
+<script src="../../water.js"></script>
 <script>
 // owns: offline river report viewer, overlay channel sketcher, flow solver and hover tooltips
 // edit for: report parsing, graph splitting, conductance laws, rendering and inspection
@@ -147,7 +195,26 @@ const BLUERED = [
 	[0.50, [235, 235, 235]],
 	[1.00, [170, 30, 30]],
 ];
+const RGB_RED = [225, 36, 36];
+const RGB_GREEN = [24, 170, 62];
+const RGB_BLUE = [34, 98, 232];
+const RGB_02 = [[0, RGB_RED], [0.5, RGB_GREEN], [1, RGB_BLUE]];
+const RGB_01 = [[0, RGB_RED], [1, RGB_GREEN]];
+const RGB_12 = [[0, RGB_GREEN], [1, RGB_BLUE]];
+const BALANCE_MODES = {
+	bal_net: { label: 'Net balance (E vs D)', cmin: 0, cmax: 2, stops: RGB_02, ticks: ['0 erode', '1 neutral', '2 deposit'], field: 'net' },
+	bal_curv: { label: 'Curvature erode (κ_eff)', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 erode', '0.5', '1 none'], field: 'curv' },
+	bal_curv_raw: { label: 'Curvature erode (raw κ)', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 erode', '0.5', '1 none'], field: 'curvRaw' },
+	bal_speed: { label: 'Water speed', cmin: 0, cmax: 2, stops: RGB_02, ticks: ['0 erode', '1 neutral', '2 deposit'], field: 'speed' },
+	bal_sat: { label: 'Dissolved material', cmin: 0, cmax: 2, stops: RGB_02, ticks: ['0 clear', '1 neutral', '2 full'], field: 'sat' },
+	bal_bend_dep: { label: 'Bend deposit (r³)', cmin: 1, cmax: 2, stops: RGB_12, ticks: ['1 none', '1.5', '2 deposit'], field: 'bendDep' },
+	bal_gain: { label: 'Turn-run gain', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 full', '0.5', '1 damped'], field: 'gain' },
+	bal_local: { label: 'Local curvature share', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 curved', '0.5', '1 straight'], field: 'local' },
+	bal_cap: { label: 'Capacity clamp', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 open', '0.5', '1 blocked'], field: 'cap' },
+	bal_elastic: { label: 'Elastic activity', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 active', '0.5', '1 resting'], field: 'elastic' },
+};
 const BLANK_DEFAULTS = { Qtot: 120, brushW: 40, depth: 2.5, nBase: 0.03, scale: 2 };
+let simDefaults = null;
 
 const el = {};
 let viewCtx = null;
@@ -178,7 +245,64 @@ const app = {
 	messages: [],
 	pasteTimer: null,
 	switchedToFlowOnce: false,
+	openedSimOnce: false,
 };
+
+function hasSimModules() {
+	return typeof LAW !== 'undefined' && typeof CURVE !== 'undefined' &&
+		typeof RIVER !== 'undefined' && typeof WATER !== 'undefined';
+}
+
+function captureSimDefaults() {
+	if (!hasSimModules()) return null;
+	return {
+		simDt: 0.25,
+		simErode: LAW.ERODE_RATE,
+		simBendX: LAW.BEND_DRIVE_SCALE,
+		simDepTurn: LAW.BEND_DEPOSITION_SCALE,
+		simCurvKnee: LAW.BEND_CURVATURE_KNEE,
+		simCurvScale: LAW.BEND_CURVATURE_SCALE,
+		simDeposit: LAW.DEPOSIT_RATE,
+		simMinSpeed: LAW.MIN_SPEED,
+		simCap: LAW.SEDIMENT_CAPACITY,
+		simSource: LAW.SOURCE_SEDIMENT,
+		bendLoss: RIVER.BEND_LOSS,
+	};
+}
+
+function withSimLaw(opts, fn) {
+	if (!hasSimModules()) return fn();
+	const prevLaw = {
+		ERODE_RATE: LAW.ERODE_RATE,
+		BEND_DRIVE_SCALE: LAW.BEND_DRIVE_SCALE,
+		BEND_DEPOSITION_SCALE: LAW.BEND_DEPOSITION_SCALE,
+		BEND_CURVATURE_KNEE: LAW.BEND_CURVATURE_KNEE,
+		BEND_CURVATURE_SCALE: LAW.BEND_CURVATURE_SCALE,
+		DEPOSIT_RATE: LAW.DEPOSIT_RATE,
+		MIN_SPEED: LAW.MIN_SPEED,
+		SEDIMENT_CAPACITY: LAW.SEDIMENT_CAPACITY,
+		SOURCE_SEDIMENT: LAW.SOURCE_SEDIMENT,
+	};
+	const prevBendLoss = RIVER.BEND_LOSS;
+	if (opts) {
+		if (Number.isFinite(opts.erodeRate)) LAW.ERODE_RATE = opts.erodeRate;
+		if (Number.isFinite(opts.bendDriveScale)) LAW.BEND_DRIVE_SCALE = opts.bendDriveScale;
+		if (Number.isFinite(opts.bendDepositScale)) LAW.BEND_DEPOSITION_SCALE = opts.bendDepositScale;
+		if (Number.isFinite(opts.curvKnee)) LAW.BEND_CURVATURE_KNEE = opts.curvKnee;
+		if (Number.isFinite(opts.curvScale)) LAW.BEND_CURVATURE_SCALE = opts.curvScale;
+		if (Number.isFinite(opts.depositRate)) LAW.DEPOSIT_RATE = opts.depositRate;
+		if (Number.isFinite(opts.minSpeed)) LAW.MIN_SPEED = opts.minSpeed;
+		if (Number.isFinite(opts.capacity)) LAW.SEDIMENT_CAPACITY = opts.capacity;
+		if (Number.isFinite(opts.sourceSediment)) LAW.SOURCE_SEDIMENT = opts.sourceSediment;
+		if (Number.isFinite(opts.bendLoss)) RIVER.BEND_LOSS = opts.bendLoss;
+	}
+	try {
+		return fn();
+	} finally {
+		Object.assign(LAW, prevLaw);
+		RIVER.BEND_LOSS = prevBendLoss;
+	}
+}
 
 function emptyGraph() {
 	return { ok: false, nodes: [], edges: [], adj: [], nIn: -1, nOut: -1, interCount: 0, junctionNames: new Map() };
@@ -197,25 +321,46 @@ function parseNums(str) {
 	return out;
 }
 
+function parseKeyNum(line, key) {
+	const m = line.match(new RegExp(`\\b${key}=([^\\s]+)`));
+	if (!m) return null;
+	const v = Number(m[1]);
+	return Number.isFinite(v) ? v : null;
+}
+
 function parseHeader(text) {
-	const header = { depth: null, q: null, n: null, wMean: null };
+	const header = {
+		dt: null, depth: null, q: null, n: null, wMean: null,
+		erodeRate: null, bendDriveScale: null, bendDepositScale: null,
+		curvKnee: null, curvScale: null, sourceSediment: null,
+		capacity: null, depositRate: null,
+	};
 	let q0 = null;
+	const riverMap = [
+		['q', 'q'], ['n', 'n'], ['wMean', 'wMean'],
+		['erode', 'erodeRate'], ['bendX', 'bendDriveScale'], ['depositTurn', 'bendDepositScale'],
+		['curvKnee', 'curvKnee'], ['curvScale', 'curvScale'], ['source', 'sourceSediment'],
+		['cap', 'capacity'], ['deposit', 'depositRate'],
+	];
 	for (const raw of text.split('\n')) {
 		const line = raw.trim();
+		if (line.startsWith('sim ')) {
+			const dt = parseKeyNum(line, 'dt');
+			if (dt !== null) header.dt = dt;
+			continue;
+		}
 		if (line.startsWith('world ')) {
-			const m = line.match(/\bdepth=([^\s]+)/);
-			if (m && Number.isFinite(Number(m[1]))) header.depth = Number(m[1]);
+			const d = parseKeyNum(line, 'depth');
+			if (d !== null) header.depth = d;
 			continue;
 		}
 		if (!line.startsWith('river ')) continue;
-		const mq = line.match(/\bq=([^\s]+)/);
-		if (mq && Number.isFinite(Number(mq[1]))) header.q = Number(mq[1]);
-		const mq0 = line.match(/\bq0=([^\s]+)/);
-		if (mq0 && Number.isFinite(Number(mq0[1]))) q0 = Number(mq0[1]);
-		const mn = line.match(/\bn=([^\s]+)/);
-		if (mn && Number.isFinite(Number(mn[1]))) header.n = Number(mn[1]);
-		const mw = line.match(/\bwMean=([^\s]+)/);
-		if (mw && Number.isFinite(Number(mw[1]))) header.wMean = Number(mw[1]);
+		for (const [k, field] of riverMap) {
+			const v = parseKeyNum(line, k);
+			if (v !== null) header[field] = v;
+		}
+		const vq0 = parseKeyNum(line, 'q0');
+		if (vq0 !== null) q0 = vq0;
 	}
 	if (header.q === null && q0 !== null) header.q = q0;
 	return header;
@@ -293,24 +438,14 @@ function computeArc(pts) {
 	return arc;
 }
 
-function discreteKappa(pts) {
+function curveKappa(pts) {
 	const n = pts.length;
 	const out = new Float64Array(n);
-	if (n < 3) return out;
-	for (let i = 1; i < n - 1; i++) {
-		const ax = pts[i].x - pts[i - 1].x;
-		const ay = pts[i].y - pts[i - 1].y;
-		const bx = pts[i + 1].x - pts[i].x;
-		const by = pts[i + 1].y - pts[i].y;
-		const la = Math.hypot(ax, ay);
-		const lb = Math.hypot(bx, by);
-		if (!(la > 1e-12) || !(lb > 1e-12)) continue;
-		const cross = (ax * by - ay * bx) / (la * lb);
-		const dot = (ax * bx + ay * by) / (la * lb);
-		out[i] = Math.atan2(cross, dot) / (0.5 * (la + lb));
-	}
-	out[0] = out[1];
-	out[n - 1] = out[n - 2];
+	if (n < 3 || typeof CURVE === 'undefined') return out;
+	const samples = new Array(n);
+	for (let i = 0; i < n; i++) samples[i] = { x: pts[i].x, y: pts[i].y, kappa: 0 };
+	CURVE.updateCurvature(samples);
+	for (let i = 0; i < n; i++) out[i] = samples[i].kappa;
 	return out;
 }
 
@@ -325,7 +460,7 @@ function buildReportPaths(reaches, ds) {
 		for (let i = 0; i < n; i++) wArr[i] = Number.isFinite(wRaw[i]) ? wRaw[i] : 0;
 		const kappa = r.series.kappa && r.series.kappa.length >= n
 			? r.series.kappa.slice(0, n)
-			: discreteKappa(center);
+			: curveKappa(center);
 		paths.push({
 			index: r.index,
 			closed: r.closed,
@@ -337,6 +472,7 @@ function buildReportPaths(reaches, ds) {
 			wArr,
 			kappa,
 			arc: computeArc(center),
+			factors: null,
 		});
 	}
 	return paths;
@@ -370,7 +506,7 @@ function fitBounds(paths, strokes, wScale, cw, ch) {
 		for (let i = 0; i < s.pts.length; i++) include(s.pts[i].x, s.pts[i].y, 0);
 	}
 	if (!Number.isFinite(minX)) return { ox: 0, oy: 0, pxPerUnit: 1, w: cw, h: ch };
-	const padL = 48, padR = 92, padT = 40, padB = 48;
+	const padL = 48, padR = 112, padT = 40, padB = 48;
 	const spanX = maxX - minX || 1;
 	const spanY = maxY - minY || 1;
 	const pxPerUnit = Math.min((cw - padL - padR) / spanX, (ch - padT - padB) / spanY);
@@ -432,7 +568,7 @@ function sampleLinear(arr, k) {
 	return arr[j] + (arr[j + 1] - arr[j]) * (k - j);
 }
 
-function computeConductance(L, W, turn, opts) {
+function computeConductance(L, W, turn, opts, samples) {
 	const d = opts.depth;
 	const n = opts.nBase;
 	const Rc = turn < 0.15 ? 0 : L / turn;
@@ -443,8 +579,13 @@ function computeConductance(L, W, turn, opts) {
 	const area = W * d;
 	const R = area / (W + 2 * d);
 	const K_draw = nEff > 0 ? area * Math.pow(R, 2 / 3) / (nEff * Math.sqrt(L)) : 0;
-	const lEff = Math.max(L, 1e-6) + opts.bendLoss * turn * W;
-	const K_repo = lEff > 0 ? W * Math.pow(d, 5 / 3) / (n * Math.sqrt(lEff)) : 0;
+	let K_repo = 0;
+	if (typeof RIVER !== 'undefined' && samples && samples.length >= 2) {
+		K_repo = withSimLaw(opts, () => RIVER.channelConductance(samples, 0, samples.length - 1, n, 1e-6));
+	} else {
+		const lEff = Math.max(L, 1e-6) + opts.bendLoss * turn * W;
+		K_repo = lEff > 0 ? W * Math.pow(d, 5 / 3) / (n * Math.sqrt(lEff)) : 0;
+	}
 	return { Rc, nEff, K_draw, K_repo };
 }
 
@@ -523,6 +664,7 @@ function reportEdgeMetrics(path, k0, k1, depth) {
 function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 	const pts = [{ x: nodes[A.id].x, y: nodes[A.id].y }];
 	const wPts = item.origin === 'report' ? [sampleLinear(item.wPts, A.k)] : null;
+	const kPts = item.origin === 'report' ? [A.k] : null;
 	if (A.k > 0 && A.k < P.length - 1 && Math.floor(A.k) !== A.k) {
 		const j = Math.floor(A.k), t = A.k - j;
 		const px = P[j].x + t * (P[j + 1].x - P[j].x);
@@ -530,12 +672,14 @@ function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 		if (Math.hypot(px - pts[0].x, py - pts[0].y) > 1e-4) {
 			pts.push({ x: px, y: py });
 			if (wPts) wPts.push(sampleLinear(item.wPts, A.k));
+			if (kPts) kPts.push(A.k);
 		}
 	}
 	for (let j = Math.floor(A.k) + 1; j < B.k; j++) {
 		if (j <= 0 || j >= P.length) continue;
 		pts.push({ x: P[j].x, y: P[j].y });
 		if (wPts) wPts.push(item.wPts[j]);
+		if (kPts) kPts.push(j);
 	}
 	const endNode = nodes[B.id];
 	if (B.k > 0 && B.k < P.length - 1 && Math.floor(B.k) !== B.k) {
@@ -545,10 +689,12 @@ function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 		if (Math.hypot(px - endNode.x, py - endNode.y) > 1e-4) {
 			pts.push({ x: px, y: py });
 			if (wPts) wPts.push(sampleLinear(item.wPts, B.k));
+			if (kPts) kPts.push(B.k);
 		}
 	}
 	pts.push({ x: endNode.x, y: endNode.y });
 	if (wPts) wPts.push(sampleLinear(item.wPts, B.k));
+	if (kPts) kPts.push(B.k);
 
 	let lenWorld = 0, turn = 0, prevH = null, wLenSum = 0;
 	for (let q = 1; q < pts.length; q++) {
@@ -568,7 +714,16 @@ function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 	if (lenWorld < 1e-4) return null;
 	const L = lenWorld * opts.scale;
 	const W = item.origin === 'report' ? (wLenSum / lenWorld) * opts.scale : item.constW;
-	const cond = computeConductance(L, W, turn, opts);
+	const samples = new Array(pts.length);
+	for (let q = 0; q < pts.length; q++) {
+		samples[q] = {
+			x: pts[q].x * opts.scale,
+			y: pts[q].y * opts.scale,
+			w: wPts ? wPts[q] * opts.scale : item.constW,
+			d: opts.depth,
+		};
+	}
+	const cond = computeConductance(L, W, turn, opts, samples);
 	const rep = item.origin === 'report'
 		? reportEdgeMetrics(item.path, A.k, B.k, opts.depth)
 		: { vRep: null, qRep: null, qRepSource: null };
@@ -583,6 +738,7 @@ function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 		path: item.path || null,
 		k0: A.k,
 		k1: B.k,
+		kPts,
 		s0: arcAt(arc, A.k),
 		pts,
 		arc: computeArc(pts),
@@ -600,6 +756,7 @@ function sliceEdge(item, P, arc, nodes, A, B, selfLoop, opts) {
 		active: false,
 		name: null,
 		cache: null,
+		factors: null,
 	};
 }
 
@@ -885,7 +1042,7 @@ function solveNetwork(g, law, Qt, depth) {
 		Q[ei] = qAbs;
 		dhArr[ei] = Math.abs(dh);
 		share[ei] = Qt > 0 ? qAbs / Qt : 0;
-		vel[ei] = e.W * depth > 0 ? qAbs / (e.W * depth) : 0;
+		vel[ei] = typeof LAW !== 'undefined' ? LAW.speed(qAbs, e.W, depth) : (e.W * depth > 0 ? qAbs / (e.W * depth) : 0);
 		dir[ei] = qs >= 0 ? [e.a, e.b] : [e.b, e.a];
 		if (qAbs > Qmax) Qmax = qAbs;
 	}
@@ -1192,8 +1349,287 @@ function safeSubdiv(totalPts, requested) {
 	return Math.max(1, Math.min(requested, Math.floor(MAX_SMOOTH_VERTS / totalPts)));
 }
 
+function clamp01(x) {
+	return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+function balanceColor(score) {
+	return rgb(colorAt(clamp01(score * 0.5), RGB_02));
+}
+
+function balanceDot(score) {
+	return `<span class="dot" style="background:${balanceColor(score)}"></span>`;
+}
+
+function meanOf(arr) {
+	if (!arr || !arr.length) return null;
+	let s = 0, c = 0;
+	for (let i = 0; i < arr.length; i++) {
+		if (Number.isFinite(arr[i])) { s += arr[i]; c++; }
+	}
+	return c ? s / c : null;
+}
+
+// Evaluates erosion-deposition balance factors using the root LAW, CURVE and WATER functions directly.
+function evaluatePolylineFactors(pts, wAt, speedAt, loadAt, satAt, opts, pre) {
+	if (!hasSimModules() || !pts || pts.length < 2) return null;
+	const n = pts.length;
+	const scale = opts.scale || 1;
+	const depth = opts.depth || 0;
+	const dt = opts.dt > 0 ? opts.dt : 0;
+	const samples = new Array(n);
+	for (let i = 0; i < n; i++) {
+		samples[i] = {
+			x: pts[i].x * scale,
+			y: pts[i].y * scale,
+			w: Math.max(0, wAt(i)),
+			d: depth,
+			speed: Math.max(0, speedAt(i)),
+			load: 0,
+			kappa: 0,
+			kappaLag: 0,
+			s: 0,
+			ds: 0,
+		};
+	}
+
+	return withSimLaw(opts, () => {
+		CURVE.measureSpacing(samples);
+		CURVE.updateCurvature(samples);
+		let kappaSrc = 'CURVE';
+		if (pre && pre.kappa) {
+			for (let i = 0; i < n; i++) samples[i].kappa = pre.kappa(i);
+			kappaSrc = pre.kappaSrc || 'report';
+		}
+		CURVE.lagCurvature(samples);
+		let lagSrc = 'CURVE';
+		if (pre && pre.kappaLag) {
+			for (let i = 0; i < n; i++) samples[i].kappaLag = pre.kappaLag(i);
+			lagSrc = pre.lagSrc || 'report';
+		}
+		const gains = pre && pre.gains ? null : CURVE.bendGains(samples);
+
+		const mk = () => new Float64Array(n);
+		const out = {
+			net: mk(), curv: mk(), curvRaw: mk(), speed: mk(), sat: mk(),
+			bendDep: mk(), gain: mk(), local: mk(), cap: mk(), elastic: mk(),
+			kappa: mk(), kappaLag: mk(), kappaEff: mk(), bend: mk(),
+			gainRaw: mk(), localRaw: mk(), r: mk(), r3: mk(),
+			satRaw: mk(), clean: mk(), satDep: mk(), capScale: mk(),
+			erode: mk(), erodeStraight: mk(), erodeBend: mk(),
+			dep: mk(), depWant: mk(), v: mk(), load: mk(), span: mk(), innerWeight: mk(),
+			loadSrc: 'source',
+			vSrc: (pre && pre.vSrc) || 'none',
+			kappaSrc,
+			lagSrc,
+			vEq: LAW.ERODE_RATE > 0 && LAW.DEPOSIT_RATE >= 0 ? Math.sqrt(LAW.DEPOSIT_RATE / LAW.ERODE_RATE) : null,
+		};
+		const cScale = LAW.BEND_CURVATURE_SCALE;
+		let sawReportLoad = false;
+
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			const span = pre && pre.span ? Math.max(0, pre.span(i)) : WATER.sectionLength(samples, i);
+			let load = 0;
+			let satFallback = null;
+			const lv = loadAt ? loadAt(i) : null;
+			const sv = satAt ? satAt(i) : null;
+			if (lv !== null && Number.isFinite(lv)) {
+				load = Math.max(0, lv);
+				sawReportLoad = true;
+			} else if (sv !== null && Number.isFinite(sv)) {
+				satFallback = clamp01(sv);
+				load = satFallback * LAW.SEDIMENT_CAPACITY * span;
+				sawReportLoad = true;
+			} else {
+				load = clamp01(LAW.SOURCE_SEDIMENT) * LAW.SEDIMENT_CAPACITY * span;
+			}
+			s.load = load;
+			const sat = satFallback !== null && !(LAW.SEDIMENT_CAPACITY > 0) ? satFallback : LAW.saturation(load, span);
+			const clean = LAW.balanceFactor(sat);
+			const satDep = LAW.depositionFactor(sat);
+			const gVal = pre && pre.gains ? pre.gains(i) : gains[i];
+			const localTurn = Math.abs(s.kappa);
+			const lagTurn = Math.abs(s.kappaLag);
+			const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
+			const interior = pre && pre.interior ? pre.interior(i) : (i > 0 && i < n - 1);
+			const kappaEff = interior ? s.kappaLag * gVal * localShare : 0;
+			const bend = interior ? LAW.bendCurvature(kappaEff) : 0;
+			const bendRaw = interior ? LAW.bendCurvature(s.kappa) : 0;
+
+			const bendDrive = LAW.erosionDrive(bend, s.speed, dt) * (1 - sat) * LAW.BEND_DRIVE_SCALE;
+			const straightDrive = LAW.ERODE_RATE * s.speed * dt * clean;
+			const offered = straightDrive + bendDrive;
+			const remaining = LAW.SEDIMENT_CAPACITY * span - load;
+			const capScale = !(remaining > 0) ? 0 : offered > remaining ? remaining / offered : 1;
+			const erodeStraight = straightDrive * capScale;
+			const erodeBend = bendDrive * capScale;
+			const erode = erodeStraight + erodeBend;
+
+			const r = LAW.bendResponse(Math.abs(kappaEff) * s.w);
+			const r3 = r * r * r;
+			const depFactor = satDep > r3 ? satDep : r3;
+			const vEff = s.speed > LAW.MIN_SPEED ? s.speed : LAW.MIN_SPEED;
+			const depWant = vEff > 0 && LAW.DEPOSIT_RATE > 0 && depFactor > 0 && dt > 0
+				? LAW.DEPOSIT_RATE * depFactor * dt / vEff : 0;
+			const dep = LAW.depositionBudget(load, s.speed, dt, LAW.DEPOSIT_RATE * depFactor, LAW.MIN_SPEED);
+
+			let speedScore = 1;
+			if (LAW.ERODE_RATE > 0 && LAW.DEPOSIT_RATE > 0) {
+				const vEq2 = LAW.DEPOSIT_RATE / LAW.ERODE_RATE;
+				speedScore = 2 * vEq2 / (s.speed * vEff + vEq2);
+			} else if (LAW.ERODE_RATE > 0) {
+				speedScore = s.speed > 0 ? 0 : 1;
+			} else if (LAW.DEPOSIT_RATE > 0) {
+				speedScore = 2;
+			}
+			const flow = s.speed > 0 && (s.speed + LAW.MIN_SPEED) > 0 ? s.speed / (s.speed + LAW.MIN_SPEED) : 0;
+			const elastic = pre && pre.span ? (0.25 + 0.75 * clean) * flow : WATER.elasticActivity(samples, i);
+
+			out.net[i] = erode + dep > 0 ? 2 * dep / (erode + dep) : 1;
+			out.curv[i] = cScale > 0 ? 1 - clamp01(bend / cScale) : 1;
+			out.curvRaw[i] = cScale > 0 ? 1 - clamp01(bendRaw / cScale) : 1;
+			out.speed[i] = speedScore;
+			out.sat[i] = 2 * sat;
+			out.bendDep[i] = 1 + r3;
+			out.gain[i] = 1 - gVal;
+			out.local[i] = 1 - localShare;
+			out.cap[i] = 1 - capScale;
+			out.elastic[i] = 1 - elastic;
+
+			out.kappa[i] = s.kappa;
+			out.kappaLag[i] = s.kappaLag;
+			out.kappaEff[i] = kappaEff;
+			out.bend[i] = bend;
+			out.gainRaw[i] = gVal;
+			out.localRaw[i] = localShare;
+			out.r[i] = r;
+			out.r3[i] = r3;
+			out.satRaw[i] = sat;
+			out.clean[i] = clean;
+			out.satDep[i] = satDep;
+			out.capScale[i] = capScale;
+			out.erode[i] = erode;
+			out.erodeStraight[i] = erodeStraight;
+			out.erodeBend[i] = erodeBend;
+			out.dep[i] = dep;
+			out.depWant[i] = depWant;
+			out.v[i] = s.speed;
+			out.load[i] = load;
+			out.span[i] = span;
+			out.innerWeight[i] = 0.5 + 0.5 * r;
+		}
+		out.loadSrc = sawReportLoad ? 'report' : 'source';
+		return out;
+	});
+}
+
+function reverseFactorArrays(f) {
+	if (!f) return null;
+	for (const k of Object.keys(f)) {
+		if (f[k] instanceof Float64Array) f[k].reverse();
+	}
+	return f;
+}
+
+function refreshFactors(params) {
+	if (!hasSimModules()) {
+		for (const rp of app.reportPaths) rp.factors = null;
+		for (const e of app.graph.edges) e.factors = null;
+		for (const s of app.strokes) s.factors = null;
+		return;
+	}
+	const isUnitScale = Math.abs(params.scale - 1) < 1e-9;
+	for (const rp of app.reportPaths) {
+		if (rp.remnant) { rp.factors = null; continue; }
+		const hasV = rp.series.v && rp.series.v.length >= rp.center.length;
+		const hasL = rp.series.load && rp.series.load.length >= rp.center.length;
+		const hasS = rp.series.saturation && rp.series.saturation.length >= rp.center.length;
+		const hasK = isUnitScale && rp.series.kappa && rp.series.kappa.length >= rp.center.length;
+		const hasLag = isUnitScale && rp.series.kappaLag && rp.series.kappaLag.length >= rp.center.length;
+		rp.factors = evaluatePolylineFactors(
+			rp.center,
+			i => rp.wArr[i] * params.scale,
+			hasV ? i => rp.series.v[i] : () => 0,
+			hasL ? i => rp.series.load[i] : null,
+			hasS ? i => rp.series.saturation[i] : null,
+			params,
+			{
+				vSrc: hasV ? 'report' : 'none',
+				kappa: hasK ? i => rp.series.kappa[i] : null,
+				kappaSrc: hasK ? 'report' : 'CURVE',
+				kappaLag: hasLag ? i => rp.series.kappaLag[i] : null,
+				lagSrc: hasLag ? 'report' : 'CURVE',
+			}
+		);
+	}
+
+	const sol = app.solPrimary;
+	const useRepV = params.vSrc === 'report' || (params.vSrc === 'auto' && app.strokes.length === 0);
+	for (let ei = 0; ei < app.graph.edges.length; ei++) {
+		const e = app.graph.edges[ei];
+		const rp = e.origin === 'report' ? e.path : null;
+		const rpHasV = rp && rp.series.v && rp.series.v.length > 0 && e.kPts;
+		let speedAt = () => 0;
+		let vSrc = 'none';
+		if (rpHasV && useRepV) {
+			speedAt = i => sampleLinear(rp.series.v, e.kPts[i]);
+			vSrc = 'report';
+		} else if (sol && e.active) {
+			const vs = sol.v[ei];
+			speedAt = () => vs;
+			vSrc = 'solved';
+		} else if (rpHasV && params.vSrc !== 'solved') {
+			speedAt = i => sampleLinear(rp.series.v, e.kPts[i]);
+			vSrc = 'report';
+		}
+
+		const reversed = !!(sol && e.active && sol.dir[ei] && sol.dir[ei][0] === e.b && vSrc !== 'report');
+		const loadAt = rp && e.kPts && rp.series.load && rp.series.load.length
+			? i => sampleLinear(rp.series.load, e.kPts[i]) : null;
+		const satAt = rp && e.kPts && rp.series.saturation && rp.series.saturation.length
+			? i => sampleLinear(rp.series.saturation, e.kPts[i]) : null;
+		const wAt = e.wPts ? i => e.wPts[i] * params.scale : () => e.W;
+
+		const n = e.pts.length;
+		const idx = i => reversed ? n - 1 - i : i;
+		const pts = reversed ? e.pts.slice().reverse() : e.pts;
+		const rf = rp && rp.factors ? rp.factors : null;
+		// Reuse continuous parent reach curvature/lag/gains/span so a junction split does not create artificial breaks.
+		const pre = {
+			vSrc,
+			span: rf && e.kPts ? i => sampleLinear(rf.span, e.kPts[idx(i)]) : null,
+			interior: rp && e.kPts ? i => e.kPts[idx(i)] > 0.5 && e.kPts[idx(i)] < rp.center.length - 1.5 : null,
+			kappa: rf && e.kPts && !reversed ? i => sampleLinear(rf.kappa, e.kPts[i]) : null,
+			kappaSrc: rf && !reversed ? rf.kappaSrc : 'CURVE',
+			kappaLag: rf && e.kPts && !reversed ? i => sampleLinear(rf.kappaLag, e.kPts[i]) : null,
+			lagSrc: rf && !reversed ? rf.lagSrc : 'CURVE',
+			gains: rf && e.kPts && !reversed ? i => sampleLinear(rf.gainRaw, e.kPts[i]) : null,
+		};
+		const f = evaluatePolylineFactors(
+			pts,
+			i => wAt(idx(i)),
+			i => speedAt(idx(i)),
+			loadAt ? i => loadAt(idx(i)) : null,
+			satAt ? i => satAt(idx(i)) : null,
+			params,
+			pre
+		);
+		e.factors = reversed ? reverseFactorArrays(f) : f;
+	}
+
+	if (!app.graph.edges.length) {
+		for (const s of app.strokes) {
+			s.factors = evaluatePolylineFactors(s.pts, () => s.W, () => 0, null, null, params, { vSrc: 'none' });
+		}
+	} else {
+		for (const s of app.strokes) s.factors = null;
+	}
+}
+
 function readParams() {
 	const num = (node, fb) => {
+		if (!node) return fb;
 		const v = parseFloat(node.value);
 		return Number.isFinite(v) ? v : fb;
 	};
@@ -1208,6 +1644,7 @@ function readParams() {
 		bendLoss: Math.max(0, num(el.bendLoss, 0)),
 		scale: Math.max(1e-6, num(el.scale, 1)),
 		cmode: el.cmode.value,
+		vSrc: el.vsrc ? el.vsrc.value : 'auto',
 		ds: Math.max(1e-6, num(el.ds, 1)),
 		ws: Math.max(0, num(el.ws, 1)),
 		sub: Math.max(1, Math.min(12, parseInt(el.sub.value, 10) || 1)),
@@ -1217,6 +1654,16 @@ function readParams() {
 		showLabels: el.showLabels.checked,
 		showFlowWidth: el.showFlowWidth.checked,
 		showNodes: el.showNodes.checked,
+		dt: Math.max(0, num(el.simDt, 0.25)),
+		erodeRate: Math.max(0, num(el.simErode, 0.01)),
+		bendDriveScale: Math.max(0, num(el.simBendX, 250)),
+		bendDepositScale: Math.max(0, num(el.simDepTurn, 0.2)),
+		curvKnee: Math.max(0, num(el.simCurvKnee, 0.02)),
+		curvScale: Math.max(1e-9, num(el.simCurvScale, 0.1)),
+		depositRate: Math.max(0, num(el.simDeposit, 2.5e-4)),
+		minSpeed: Math.max(1e-9, num(el.simMinSpeed, 0.05)),
+		capacity: Math.max(0, num(el.simCap, 0.1)),
+		sourceSediment: clamp01(num(el.simSource, 0)),
 	};
 }
 
@@ -1315,8 +1762,30 @@ function drawHaloText(ctx, txt, x, y, font, fill) {
 	ctx.fillText(txt, x, y);
 }
 
-function drawColorbar(ctx, stops, cmin, cmax, title) {
-	const x = CW - 38, y = 26, w = 16, h = 160;
+function drawColoredPolyline(ctx, pts, vals, norm, stops, width, view, fallback) {
+	if (pts.length < 2) return;
+	ctx.lineWidth = width;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	if (!vals || !norm) {
+		ctx.strokeStyle = fallback || '#b8c8d8';
+		tracePolyline(ctx, pts, view);
+		ctx.stroke();
+		return;
+	}
+	for (let i = 0; i < pts.length - 1; i++) {
+		const a = vals[i], b = vals[i + 1];
+		const v = Number.isFinite(a) && Number.isFinite(b) ? 0.5 * (a + b) : (Number.isFinite(a) ? a : b);
+		ctx.strokeStyle = Number.isFinite(v) ? rgb(colorAt(norm(v), stops)) : (fallback || '#b8c8d8');
+		ctx.beginPath();
+		ctx.moveTo(view.ox + pts[i].x * view.pxPerUnit, view.oy + pts[i].y * view.pxPerUnit);
+		ctx.lineTo(view.ox + pts[i + 1].x * view.pxPerUnit, view.oy + pts[i + 1].y * view.pxPerUnit);
+		ctx.stroke();
+	}
+}
+
+function drawColorbar(ctx, stops, cmin, cmax, title, ticks) {
+	const x = CW - 34, y = 26, w = 16, h = 160;
 	const grad = ctx.createLinearGradient(0, y + h, 0, y);
 	for (let i = 0; i <= 20; i++) grad.addColorStop(i / 20, rgb(colorAt(i / 20, stops)));
 	ctx.fillStyle = grad;
@@ -1328,8 +1797,10 @@ function drawColorbar(ctx, stops, cmin, cmax, title) {
 	ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
 	ctx.textAlign = 'right';
 	const ys = [y, y + h * 0.5, y + h];
-	const vals = [cmax, 0.5 * (cmin + cmax), cmin];
-	for (let i = 0; i < 3; i++) ctx.fillText(fmtNum(vals[i]), x - 5, ys[i] + 3.5);
+	const labels = ticks && ticks.length === 3
+		? [ticks[2], ticks[1], ticks[0]]
+		: [fmtNum(cmax), fmtNum(0.5 * (cmin + cmax)), fmtNum(cmin)];
+	for (let i = 0; i < 3; i++) ctx.fillText(labels[i], x - 5, ys[i] + 3.5);
 	ctx.textAlign = 'right';
 	ctx.font = 'bold 11px system-ui, sans-serif';
 	ctx.fillStyle = '#111';
@@ -1398,6 +1869,13 @@ function effectiveColorMode(params) {
 }
 
 function computeColorSpec(mode, params) {
+	const bm = BALANCE_MODES[mode];
+	if (bm) {
+		if (!hasSimModules()) return null;
+		const span = bm.cmax - bm.cmin;
+		const norm = x => span > 0 ? clamp01((x - bm.cmin) / span) : 0.5;
+		return { mode, title: bm.label, stops: bm.stops, cmin: bm.cmin, cmax: bm.cmax, norm, ticks: bm.ticks, balance: bm };
+	}
 	const labels = {
 		q: `Q (${params.law})`,
 		v: 'v (report)',
@@ -1492,6 +1970,7 @@ function renderStatic() {
 	const view = app.view;
 	const params = readParams();
 	const mode = effectiveColorMode(params);
+	const bm = BALANCE_MODES[mode] || null;
 	const isSolvedMode = mode === 'q' || mode === 'vs' || mode === 'dq';
 	const cspec = computeColorSpec(mode, params);
 
@@ -1536,7 +2015,91 @@ function renderStatic() {
 	const sol = app.solPrimary;
 	const zeroQ = Math.max(1e-12, params.Qtot * 1e-7);
 
-	if (isSolvedMode && app.graph.ok && sol && cspec) {
+	if (bm && cspec) {
+		if (app.graph.edges.length) {
+			for (let ei = 0; ei < app.graph.edges.length; ei++) {
+				const e = app.graph.edges[ei];
+				const geom = getCachedEdgeGeom(e, sub);
+				const rawVals = e.factors ? e.factors[bm.field] : null;
+				const vals = rawVals ? resampleLinear(rawVals, sub) : null;
+				const dim = !e.active;
+				ctx.save();
+				if (dim) ctx.globalAlpha = 0.5;
+				if (params.showFlowWidth && sol && e.active) {
+					const lw = 3 + 14 * (sol.Q[ei] / (sol.Qmax || 1));
+					drawColoredPolyline(ctx, geom.pts, vals, cspec.norm, cspec.stops, lw, view, '#b8c8d8');
+				} else if (e.origin === 'report' && geom.wPts) {
+					const banks = offsetBanks(geom.pts, geom.wPts, params.ws);
+					drawBankQuads(ctx, geom.pts, banks.left, banks.right, vals, cspec.norm, cspec.stops, view, '#b8c8d8');
+					if (params.showBanks) {
+						ctx.strokeStyle = '#1d4e6b';
+						ctx.lineWidth = 1.2;
+						tracePolyline(ctx, banks.left, view); ctx.stroke();
+						tracePolyline(ctx, banks.right, view); ctx.stroke();
+					}
+				} else {
+					const lw = Math.max(3, (e.W / params.scale) * view.pxPerUnit * params.ws);
+					if (params.showBanks) {
+						ctx.strokeStyle = '#1d4e6b';
+						ctx.lineWidth = lw + 2;
+						ctx.lineCap = 'round';
+						ctx.lineJoin = 'round';
+						tracePolyline(ctx, geom.pts, view); ctx.stroke();
+					}
+					drawColoredPolyline(ctx, geom.pts, vals, cspec.norm, cspec.stops, lw, view, '#b8c8d8');
+				}
+				if (params.showCenter) {
+					ctx.save();
+					if (e.closed || e.selfLoop) ctx.setLineDash([4, 3]);
+					ctx.strokeStyle = 'rgba(0,0,0,0.42)';
+					ctx.lineWidth = 1;
+					tracePolyline(ctx, geom.pts, view); ctx.stroke();
+					ctx.restore();
+				}
+				ctx.restore();
+				if (params.showArrows && !e.selfLoop && e.active && sol && sol.Q[ei] > zeroQ && sol.dir[ei]) {
+					drawArrowsAlong(ctx, geom.pts, view, sol.dir[ei][0] === e.b, 95, 6.5, '#0d2b45');
+				}
+				if (params.showLabels && e.active && geom.pts.length >= 2) {
+					const mp = geom.pts[geom.pts.length >> 1];
+					const sp = toScreen(mp, view);
+					const mv = meanOf(rawVals);
+					const txt = mv !== null ? `${e.name}: ${mv.toFixed(2)}` : e.name;
+					drawHaloText(ctx, txt, sp.x + 7, sp.y - 7, 'bold 11px system-ui, sans-serif', '#111');
+				}
+			}
+		} else {
+			for (const rp of app.reportPaths) {
+				if (rp.remnant) continue;
+				const pts = smoothPts(rp.center, sub);
+				const wArr = resampleLinear(rp.wArr, sub);
+				const banks = offsetBanks(pts, wArr, params.ws);
+				const rawVals = rp.factors ? rp.factors[bm.field] : null;
+				const vals = rawVals ? resampleLinear(rawVals, sub) : null;
+				drawBankQuads(ctx, pts, banks.left, banks.right, vals, cspec.norm, cspec.stops, view, '#b8c8d8');
+				if (params.showBanks) {
+					ctx.strokeStyle = '#1d4e6b';
+					ctx.lineWidth = 1.25;
+					tracePolyline(ctx, banks.left, view); ctx.stroke();
+					tracePolyline(ctx, banks.right, view); ctx.stroke();
+				}
+				if (params.showCenter) {
+					ctx.save();
+					if (rp.closed) ctx.setLineDash([4, 3]);
+					ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+					ctx.lineWidth = 1;
+					tracePolyline(ctx, pts, view); ctx.stroke();
+					ctx.restore();
+				}
+				if (params.showArrows) drawArrowsAlong(ctx, pts, view, false, 95, 6, '#0d2b45');
+			}
+			for (const s of app.strokes) {
+				const rawVals = s.factors ? s.factors[bm.field] : null;
+				const lw = Math.max(3, (s.W / params.scale) * view.pxPerUnit * params.ws);
+				drawColoredPolyline(ctx, s.pts, rawVals, cspec.norm, cspec.stops, lw, view, '#b8c8d8');
+			}
+		}
+	} else if (isSolvedMode && app.graph.ok && sol && cspec) {
 		for (let ei = 0; ei < app.graph.edges.length; ei++) {
 			const e = app.graph.edges[ei];
 			if (!e.active) continue;
@@ -1649,7 +2212,7 @@ function renderStatic() {
 
 	drawMarker(ctx, app.inlet, view, 'INLET', '#1e8449');
 	drawMarker(ctx, app.outlet, view, 'OUTLET', '#922b21');
-	if (cspec) drawColorbar(ctx, cspec.stops, cspec.cmin, cspec.cmax, cspec.title);
+	if (cspec) drawColorbar(ctx, cspec.stops, cspec.cmin, cspec.cmax, cspec.title, cspec.ticks);
 	drawScaleBar(ctx, view, params.scale, app.reportPaths.length > 0);
 }
 
@@ -1838,14 +2401,47 @@ function appendReportSeriesRows(rp, segIdx, t, params, u) {
 	return html;
 }
 
+function appendBalanceRows(f, k, mode) {
+	if (!f) return '';
+	const at = arr => sampleLinear(arr, k);
+	const isBal = Boolean(BALANCE_MODES[mode]);
+	const net = at(f.net), curv = at(f.curv), speed = at(f.speed), sat = at(f.sat);
+	if (!isBal) {
+		return `<div class="tip-sec">${tipRow('balance', `${balanceDot(net)}${net.toFixed(2)} · κ ${curv.toFixed(2)} · v ${speed.toFixed(2)} · sat ${sat.toFixed(2)}`)}</div>`;
+	}
+	const row = (mKey, label, score, detail) => {
+		const cls = mode === mKey ? ' class="tip-active"' : '';
+		return `<div class="tip-row"><span class="tip-k"${cls}>${balanceDot(score)}${label}</span><span${cls}>${score.toFixed(3)} <span class="tip-sub">(${detail})</span></span></div>`;
+	};
+	const vEqTxt = f.vEq !== null ? `v_eq=${fmtNum(f.vEq)}` : 'v_eq=—';
+	const depWant = at(f.depWant), dep = at(f.dep);
+	const depLim = depWant > dep * 1.001 + 1e-12 ? `, load-lim` : '';
+	let html = `<div class="tip-sec">`;
+	html += row('bal_net', 'Net balance', net, `E=${fmtNum(at(f.erode))}, D=${fmtNum(dep)}${depLim}`);
+	html += row('bal_curv', 'Curvature κ_eff', curv, `κ_eff=${fmtSigned(at(f.kappaEff))}, bend=${fmtNum(at(f.bend))}`);
+	html += row('bal_curv_raw', 'Curvature raw', at(f.curvRaw), `κ=${fmtSigned(at(f.kappa))}, lag=${fmtSigned(at(f.kappaLag))}`);
+	html += row('bal_speed', 'Water speed', speed, `v=${fmtNum(at(f.v))}, ${vEqTxt}`);
+	html += row('bal_sat', 'Dissolved mat', sat, `sat=${at(f.satRaw).toFixed(3)}, clean=${at(f.clean).toFixed(2)}, depF=${at(f.satDep).toFixed(2)}`);
+	html += row('bal_bend_dep', 'Bend deposit', at(f.bendDep), `r=${at(f.r).toFixed(3)}, r³=${at(f.r3).toFixed(3)}, inW=${at(f.innerWeight).toFixed(2)}`);
+	html += row('bal_gain', 'Turn-run gain', at(f.gain), `gain=${at(f.gainRaw).toFixed(3)}`);
+	html += row('bal_local', 'Local share', at(f.local), `share=${at(f.localRaw).toFixed(3)}`);
+	html += row('bal_cap', 'Capacity clamp', at(f.cap), `scale=${at(f.capScale).toFixed(3)}, str=${fmtNum(at(f.erodeStraight))}, bnd=${fmtNum(at(f.erodeBend))}`);
+	html += row('bal_elastic', 'Elastic activity', at(f.elastic), `act=${(1 - at(f.elastic)).toFixed(3)}`);
+	html += `<div class="tip-sub" style="margin-top:3px;">src: v=${f.vSrc}, load=${f.loadSrc}, κ=${f.kappaSrc}, lag=${f.lagSrc}</div>`;
+	html += '</div>';
+	return html;
+}
+
 function formatSegmentTooltip(h, params) {
 	const u = unitInfo(app.reportPaths.length > 0, params.scale);
 	const offTxt = h.dPx > 1 ? ` · Δ${h.dPx.toFixed(0)}px` : '';
+	const mode = effectiveColorMode(params);
 
 	if (h.kind === 'reportSeg') {
 		const tag = h.rp.remnant ? 'remnant' : h.rp.closed ? 'closed' : 'open';
 		let html = `<div class="tip-head">r${h.rp.index} <span class="tip-sub">${tag}${offTxt}</span></div>`;
 		html += appendReportSeriesRows(h.rp, h.segIdx, h.t, params, u);
+		html += appendBalanceRows(h.rp.factors, h.segIdx + h.t, mode);
 		return html;
 	}
 	if (h.kind === 'strokeSeg') {
@@ -1853,7 +2449,8 @@ function formatSegmentTooltip(h, params) {
 		const a = s.pts[h.segIdx], b = s.pts[h.segIdx + 1];
 		return `<div class="tip-head">Stroke S${h.si + 1} <span class="tip-sub">unsolved · seg ${h.segIdx}→${h.segIdx + 1}${offTxt}</span></div>` +
 			tipRow('W', `${fmtNum(s.W)}${u.len}`) +
-			tipRow('seg ds', `${fmtNum(dist(a, b) * params.scale)}${u.len}`);
+			tipRow('seg ds', `${fmtNum(dist(a, b) * params.scale)}${u.len}`) +
+			appendBalanceRows(s.factors, h.segIdx + h.t, mode);
 	}
 
 	const g = app.graph;
@@ -1892,6 +2489,7 @@ function formatSegmentTooltip(h, params) {
 	html += tipRow('R_c / turn', `${e.Rc > 0 ? fmtNum(e.Rc) + u.len : 'straight'} / ${e.turn.toFixed(2)} rad`);
 	html += tipRow('n_eff / K', `${fmtNum(e.nEff)} / ${fmtNum(K)}`);
 	if (h.reportMatch) html += '</div>';
+	html += appendBalanceRows(e.factors, h.segIdx + h.t, mode);
 	return html;
 }
 
@@ -1968,6 +2566,42 @@ function renderResults() {
 		el.legend.textContent = '';
 	}
 
+	if (!hasSimModules()) {
+		html += '<p class="warn">Main simulation scripts (../../map.js, law.js, curve.js, river.js, water.js) were not loaded; keep this file inside prototype/curve/ to enable balance factors and direct repo math.</p>';
+	}
+
+	const mode = effectiveColorMode(params);
+	const bm = BALANCE_MODES[mode] || null;
+	if (bm && hasSimModules()) {
+		const sets = app.graph.edges.length
+			? app.graph.edges.filter(e => e.factors).map(e => e.factors)
+			: app.reportPaths.filter(rp => rp.factors).map(rp => rp.factors)
+				.concat(app.strokes.filter(s => s.factors).map(s => s.factors));
+		let fMin = Infinity, fMax = -Infinity, erodeN = 0, depN = 0, totalN = 0;
+		for (const f of sets) {
+			const arr = f[bm.field];
+			for (let i = 0; i < arr.length; i++) {
+				const v = arr[i];
+				if (!Number.isFinite(v)) continue;
+				if (v < fMin) fMin = v;
+				if (v > fMax) fMax = v;
+				totalN++;
+				if (v < 0.999) erodeN++;
+				else if (v > 1.001) depN++;
+			}
+		}
+		const vEq = params.erodeRate > 0 ? Math.sqrt(params.depositRate / params.erodeRate) : null;
+		const vNote = params.vSrc === 'auto' ? (app.strokes.length ? 'auto→solved' : 'auto→report') : params.vSrc;
+		html += '<div class="summary">';
+		html += `<span><b>${bm.label}</b> (${bm.cmin}–${bm.cmax})</span>`;
+		if (totalN) html += `<span><b>Range</b>: ${fMin.toFixed(3)} … ${fMax.toFixed(3)}</span>`;
+		if (totalN) html += `<span><b>&lt;1 erode</b>: ${(100 * erodeN / totalN).toFixed(0)}%</span>`;
+		if (totalN && bm.cmax > 1) html += `<span><b>&gt;1 deposit</b>: ${(100 * depN / totalN).toFixed(0)}%</span>`;
+		html += `<span><b>v<sub>eq</sub></b>: ${vEq !== null ? fmtNum(vEq) : '—'}</span>`;
+		html += `<span><b>v src</b>: ${vNote}</span>`;
+		html += '</div>';
+	}
+
 	if (sol) {
 		const active = [];
 		for (let ei = 0; ei < g.edges.length; ei++) if (g.edges[ei].active) active.push(ei);
@@ -1993,10 +2627,12 @@ function renderResults() {
 		html += '</div>';
 
 		const anyRep = active.some(ei => g.edges[ei].qRep !== null);
+		const showBalCol = hasSimModules() && (bm || active.some(ei => g.edges[ei].factors));
 		html += '<table><thead><tr><th>Channel</th><th>Origin</th><th>Direction</th><th>L</th><th>W</th><th>R<sub>c</sub></th><th>n<sub>eff</sub></th>' +
 			`<th>Q (${params.law})</th><th>Share</th><th>v</th>` +
 			(alt ? `<th>Q (${altLabel})</th><th>ΔQ (r−d)</th>` : '') +
-			(anyRep ? '<th>Q (rep)</th>' : '') + '</tr></thead><tbody>';
+			(anyRep ? '<th>Q (rep)</th>' : '') +
+			(showBalCol ? `<th>${bm ? bm.field : 'Bal'}</th>` : '') + '</tr></thead><tbody>';
 
 		for (const ei of active) {
 			const e = g.edges[ei];
@@ -2012,6 +2648,10 @@ function renderResults() {
 				html += `<td>${fmtNum(alt.Q[ei])}</td><td>${fmtSigned(dq)}</td>`;
 			}
 			if (anyRep) html += `<td>${e.qRep !== null ? fmtNum(e.qRep) : '—'}</td>`;
+			if (showBalCol) {
+				const mv = e.factors ? meanOf(e.factors[bm ? bm.field : 'net']) : null;
+				html += `<td>${mv !== null ? balanceDot(mv) + mv.toFixed(2) : '—'}</td>`;
+			}
 			html += '</tr>';
 		}
 		html += '</tbody></table>';
@@ -2030,7 +2670,8 @@ function renderResults() {
 		html += '<p class="note">Paste a simulation report above, or drag on the canvas to draw channels. Drag INLET/OUTLET markers to move them; hover any node for in/out currents or any segment for details.</p>';
 	} else {
 		const dNote = hasReport ? (app.depthFromReport ? ' (depth from report header)' : ' (depth from input)') : '';
-		html += `<p class="note">Drawn strokes intersect pasted reaches and create junctions. In Inspect mode the tooltip snaps to the nearest segment anywhere on the canvas.${dNote}</p>`;
+		const bNote = bm ? ' Offline balance budgets E/D are pre-terrain (no heightmap/bank-wall cap).' : '';
+		html += `<p class="note">Drawn strokes intersect pasted reaches and create junctions. In Inspect mode the tooltip snaps to the nearest segment anywhere on the canvas.${dNote}${bNote}</p>`;
 	}
 	el.res.innerHTML = html;
 }
@@ -2122,6 +2763,7 @@ function recompute(noFallback) {
 		app.solPrimary = app.solAlt = app.solDraw = app.solRepo = null;
 	}
 
+	refreshFactors(params);
 	app.hover = null;
 	renderStatic();
 	renderFrame();
@@ -2129,11 +2771,27 @@ function recompute(noFallback) {
 	if (el.tooltip) el.tooltip.style.display = 'none';
 }
 
+function resetSimInputs() {
+	if (!simDefaults) return;
+	for (const [k, v] of Object.entries(simDefaults)) {
+		if (el[k]) el[k].value = v;
+	}
+}
+
 function applyHeaderDefaults(header, paths) {
+	resetSimInputs();
 	app.depthFromReport = header.depth !== null;
 	if (header.depth !== null) el.depth.value = header.depth;
 	if (header.q !== null) el.Qtot.value = header.q;
 	if (header.n !== null) el.nBase.value = header.n;
+	const simFields = [
+		['dt', 'simDt'], ['erodeRate', 'simErode'], ['bendDriveScale', 'simBendX'],
+		['bendDepositScale', 'simDepTurn'], ['curvKnee', 'simCurvKnee'], ['curvScale', 'simCurvScale'],
+		['depositRate', 'simDeposit'], ['capacity', 'simCap'], ['sourceSediment', 'simSource'],
+	];
+	for (const [hk, id] of simFields) {
+		if (header[hk] !== null && el[id]) el[id].value = header[hk];
+	}
 	let wMean = header.wMean;
 	if (wMean === null) {
 		let sum = 0, cnt = 0;
@@ -2159,7 +2817,9 @@ function buildReport(silent, seedHeader) {
 			app.view = { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH };
 			app.inlet = app.outlet = null;
 			for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
+			resetSimInputs();
 			el.cmode.value = 'q';
+			if (el.vsrc) el.vsrc.value = 'auto';
 		}
 		recompute(false);
 		return;
@@ -2204,10 +2864,15 @@ function pointerScreen(e) {
 function init() {
 	const ids = ['input', 'go', 'autoBtn', 'fitBtn', 'undoBtn', 'clearDrawnBtn', 'clearAllBtn', 'exportBtn',
 		'legend', 'Qtot', 'brushW', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale',
-		'cmode', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
-		'showFlowWidth', 'showNodes', 'c', 'res', 'tooltip'];
+		'cmode', 'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
+		'showFlowWidth', 'showNodes', 'simDetails', 'simDt', 'simErode', 'simBendX', 'simCurvKnee',
+		'simCurvScale', 'simDeposit', 'simDepTurn', 'simMinSpeed', 'simCap', 'simSource', 'simResetBtn',
+		'c', 'res', 'tooltip'];
 	for (const id of ids) el[id] = $(id);
 	if (!el.c || typeof el.c.getContext !== 'function') return;
+
+	simDefaults = captureSimDefaults();
+	resetSimInputs();
 
 	dpr = Math.min(window.devicePixelRatio || 1, 2);
 	el.c.width = CW * dpr;
@@ -2260,7 +2925,9 @@ function init() {
 		app.switchedToFlowOnce = false;
 		app.view = { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH };
 		for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
+		resetSimInputs();
 		el.cmode.value = 'q';
+		if (el.vsrc) el.vsrc.value = 'auto';
 		recompute(false);
 	});
 	el.exportBtn.addEventListener('click', () => {
@@ -2282,8 +2949,27 @@ function init() {
 			recompute(false);
 			return;
 		}
+		if (BALANCE_MODES[el.cmode.value] && !app.openedSimOnce && el.simDetails) {
+			el.simDetails.open = true;
+			app.openedSimOnce = true;
+		}
 		renderStatic();
 		renderFrame();
+		renderResults();
+	});
+	const refreshBal = () => {
+		refreshFactors(readParams());
+		renderStatic();
+		renderFrame();
+		renderResults();
+	};
+	if (el.vsrc) el.vsrc.addEventListener('change', refreshBal);
+	for (const id of ['simDt', 'simErode', 'simBendX', 'simCurvKnee', 'simCurvScale', 'simDeposit', 'simDepTurn', 'simMinSpeed', 'simCap', 'simSource']) {
+		if (el[id]) el[id].addEventListener('change', refreshBal);
+	}
+	if (el.simResetBtn) el.simResetBtn.addEventListener('click', () => {
+		resetSimInputs();
+		recompute(false);
 	});
 	el.ds.addEventListener('change', () => { if (app.reportPaths.length) buildReport(true, false); });
 	for (const id of ['ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels', 'showFlowWidth', 'showNodes']) {

@@ -1,5 +1,5 @@
 // owns: fixtures for prototype/curve/river-central-line-data-view.html
-// edit for: parser, overlay graph splitting, conductance laws, solver and hit-test checks
+// edit for: parser, overlay graph splitting, conductance laws, solver, hit-test and balance-factor checks
 
 'use strict';
 
@@ -19,6 +19,12 @@ const WATER = require('../water.js');
 global.WATER = WATER;
 const REPORT = require('../report.js');
 
+const ROOT_SCRIPTS = ['../map.js', '../law.js', '../curve.js', '../river.js', '../water.js']
+	.map(rel => ({ rel, code: fs.readFileSync(require.resolve(rel), 'utf8') }));
+function loadRootScripts(target) {
+	for (const s of ROOT_SCRIPTS) vm.runInContext(s.code, target, { filename: s.rel });
+}
+
 const html = fs.readFileSync(require.resolve('../prototype/curve/river-central-line-data-view.html'), 'utf8');
 const script = html.split('<script>')[1].split('</script>')[0];
 const ctx = vm.createContext({
@@ -34,6 +40,7 @@ const ctx = vm.createContext({
 	Array,
 	Object,
 });
+loadRootScripts(ctx);
 vm.runInContext(script, ctx);
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got ${a}, expected ${b} (±${tol})`);
@@ -306,15 +313,21 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	const defaults = {
 		Qtot: { value: '120' }, brushW: { value: '40' }, depth: { value: '2.5' }, nBase: { value: '0.03' },
 		law: { value: 'draw' }, compare: { checked: false }, kc: { value: '2' }, bendLoss: { value: '0.5' },
-		scale: { value: '2' }, cmode: { value: 'q' }, ds: { value: '1' }, ws: { value: '1' }, sub: { value: '1' },
+		scale: { value: '2' }, cmode: { value: 'q' }, vsrc: { value: 'auto' }, ds: { value: '1' }, ws: { value: '1' }, sub: { value: '1' },
 		showBanks: { checked: true }, showCenter: { checked: true }, showArrows: { checked: true },
 		showLabels: { checked: true }, showFlowWidth: { checked: false }, showNodes: { checked: true },
+		simDetails: { open: false },
+		simDt: { value: '0.25' }, simErode: { value: '0.01' }, simBendX: { value: '250' },
+		simCurvKnee: { value: '0.02' }, simCurvScale: { value: '0.1' }, simDeposit: { value: '0.00025' },
+		simDepTurn: { value: '0.2' }, simMinSpeed: { value: '0.05' }, simCap: { value: '0.1' }, simSource: { value: '0' },
 	};
 	const byId = new Map();
 	const allIds = ['input', 'go', 'autoBtn', 'fitBtn', 'undoBtn', 'clearDrawnBtn', 'clearAllBtn', 'exportBtn',
 		'legend', 'Qtot', 'brushW', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale',
-		'cmode', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
-		'showFlowWidth', 'showNodes', 'c', 'res', 'tooltip'];
+		'cmode', 'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
+		'showFlowWidth', 'showNodes', 'simDetails', 'simDt', 'simErode', 'simBendX', 'simCurvKnee',
+		'simCurvScale', 'simDeposit', 'simDepTurn', 'simMinSpeed', 'simCap', 'simSource', 'simResetBtn',
+		'c', 'res', 'tooltip'];
 	for (const id of allIds) byId.set(id, makeEl(id === 'c' ? 'canvas' : 'input', id, defaults[id]));
 	byId.get('c').getContext = () => makeCtx2d();
 	const modeBtns = ['draw', 'inspect', 'inlet', 'outlet'].map(m => makeEl('button', '', { dataset: { mode: m } }));
@@ -337,6 +350,7 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 		clearTimeout: noop,
 		Math, Number, Float64Array, Int32Array, Uint8Array, Map, Set, Array, Object,
 	});
+	loadRootScripts(domCtx);
 	vm.runInContext(script, domCtx);
 	assert.ok(byId.get('res').innerHTML.includes('Paste a simulation report'), 'blank init renders guidance');
 
@@ -386,8 +400,50 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 		byId.get('cmode').value = cm;
 		byId.get('cmode').emit('change');
 	}
+	assert.equal(byId.get('simDetails').open, false, 'simDetails stays closed before picking a balance mode');
+	const balModes = ['bal_net', 'bal_curv', 'bal_curv_raw', 'bal_speed', 'bal_sat', 'bal_bend_dep', 'bal_gain', 'bal_local', 'bal_cap', 'bal_elastic'];
+	for (const cm of balModes) {
+		byId.get('cmode').value = cm;
+		byId.get('cmode').emit('change');
+		assert.ok(!byId.get('res').innerHTML.includes('NaN'), `no NaN in results for ${cm}`);
+	}
+	assert.equal(byId.get('simDetails').open, true, 'simDetails auto-opens once on first balance mode');
 	byId.get('showFlowWidth').checked = false;
-	byId.get('showFlowWidth').emit('change');
+	byId.get('cmode').value = 'bal_net';
+	byId.get('cmode').emit('change');
+	assert.ok(byId.get('res').innerHTML.includes('pre-terrain'), 'balance mode notes pre-terrain budgets');
+
+	// Verify continuous kappaLag/gain/span across the split report junction (s[20])
+	const splitCheck = vm.runInContext(`(() => {
+		const rp = app.reportPaths[0];
+		const mid = app.graph.edges.find(e => e.origin === 'report' && e.k0 > 5 && e.k1 < rp.center.length - 5);
+		if (!mid || !mid.factors || !rp.factors) return null;
+		const k = mid.kPts[0];
+		return {
+			k,
+			edgeSpan: mid.factors.span[0],
+			rpSpan: sampleLinear(rp.factors.span, k),
+			edgeLag: mid.factors.kappaLag[0],
+			rpLag: sampleLinear(rp.factors.kappaLag, k),
+			edgeGain: mid.factors.gainRaw[0],
+			rpGain: sampleLinear(rp.factors.gainRaw, k),
+		};
+	})()`, domCtx);
+	assert.ok(splitCheck, 'found split interior report edge');
+	near(splitCheck.edgeSpan, splitCheck.rpSpan, 1e-12, 'split edge preserves parent span at junction');
+	near(splitCheck.edgeLag, splitCheck.rpLag, 1e-12, 'split edge preserves parent kappaLag at junction');
+	near(splitCheck.edgeGain, splitCheck.rpGain, 1e-12, 'split edge preserves parent gain at junction');
+
+	// Exercise vsrc toggle and sim law reset
+	for (const vs of ['report', 'solved', 'auto']) {
+		byId.get('vsrc').value = vs;
+		byId.get('vsrc').emit('change');
+	}
+	byId.get('simErode').value = '0.09';
+	byId.get('simErode').emit('change');
+	byId.get('simResetBtn').emit('click');
+	assert.equal(Number(byId.get('simErode').value), LAW.ERODE_RATE, 'simResetBtn restores LAW.ERODE_RATE');
+	assert.equal(vm.runInContext('LAW.ERODE_RATE', domCtx), LAW.ERODE_RATE, 'LAW.ERODE_RATE never left mutated');
 
 	// Hover junction node and verify IN/OUT current tooltip
 	cv.emit('pointermove', p0);
@@ -396,10 +452,11 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	assert.ok(tipHtml.includes('IN') && tipHtml.includes('OUT') && tipHtml.includes('ΣQ_in'), 'node tooltip lists IN/OUT currents and balance');
 	assert.ok(!tipHtml.includes('NaN'), 'node tooltip contains no NaN');
 
-	// Hover drawn bypass midpoint and verify segment tooltip
+	// Hover drawn bypass midpoint and verify segment tooltip includes balance breakdown
 	cv.emit('pointermove', pm);
 	const segHtml = byId.get('tooltip').innerHTML;
 	assert.ok(segHtml.includes('drawn') && segHtml.includes('Q ('), 'segment tooltip lists drawn edge flow');
+	assert.ok(segHtml.includes('Net balance') && segHtml.includes('tip-active') && segHtml.includes('class="dot"'), 'balance tooltip shows active color-dotted breakdown');
 	assert.ok(!segHtml.includes('NaN'), 'segment tooltip contains no NaN');
 
 	// Switch to inspect mode and hover far corner
@@ -414,6 +471,154 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	byId.get('clearAllBtn').emit('click');
 	assert.equal(vm.runInContext('app.reportPaths.length', domCtx), 0, 'clear all removes report');
 	assert.equal(byId.get('Qtot').value, 120, 'clear all restores blank Q default');
+	assert.equal(byId.get('vsrc').value, 'auto', 'clear all resets vsrc to auto');
+}
+
+// 8. Balance-factor parity with root LAW, CURVE, WATER, RIVER + RGB ramp & edge guards
+{
+	assert.equal(ctx.hasSimModules(), true, 'root simulation scripts loaded in ctx');
+
+	// Non-uniform-width edge: K_repo delegates directly to RIVER.channelConductance
+	const samples = [
+		{ x: 0, y: 0, w: 2, d: 0.05 },
+		{ x: 2, y: 0, w: 2, d: 0.05 },
+		{ x: 22, y: 0, w: 10, d: 0.05 },
+	];
+	const kSim = RIVER.channelConductance(samples, 0, 2, 0.04, 1e-6);
+	const cViaSim = ctx.computeConductance(22, 6, 0, { depth: 0.05, nBase: 0.04, kc: 2, bendLoss: RIVER.BEND_LOSS }, samples);
+	near(cViaSim.K_repo, kSim, 1e-12, 'K_repo delegates directly to RIVER.channelConductance');
+
+	// parseHeader captures all REPORT.settings law fields
+	const settingsText = REPORT.settings({
+		speed: 1, paused: false, steps: 5, dt: 0.125,
+		scene: 'curved', seed: 1, noise: 0, tilt: 0.15, depth: 0.06, sourceDrop: 0.2,
+		q: 0.03, roughness: 0.035, erodeRate: 0.02, bendScale: 180, depositTurn: 0.35,
+		curvKnee: 0.015, curvScale: 0.08, sourceSediment: 0.25, recycle: false, capacity: 0.2, depositRate: 0.001,
+		mapView: 'height', riverView: 'speed',
+	});
+	const hs = ctx.parseHeader(settingsText);
+	near(hs.dt, 0.125, 1e-12, 'header dt');
+	near(hs.erodeRate, 0.02, 1e-12, 'header erode');
+	near(hs.bendDriveScale, 180, 1e-12, 'header bendX');
+	near(hs.bendDepositScale, 0.35, 1e-12, 'header depositTurn');
+	near(hs.curvKnee, 0.015, 1e-12, 'header curvKnee');
+	near(hs.curvScale, 0.08, 1e-12, 'header curvScale');
+	near(hs.sourceSediment, 0.25, 1e-12, 'header source');
+	near(hs.capacity, 0.2, 1e-12, 'header cap');
+	near(hs.depositRate, 0.001, 1e-12, 'header deposit');
+
+	// Curved centerline parity against direct CURVE/LAW/WATER calls
+	const n = 41;
+	const pts = [];
+	const direct = [];
+	for (let i = 0; i < n; i++) {
+		const y = i * 2;
+		const x = 14 * Math.sin(y * Math.PI / 40);
+		pts.push({ x, y });
+		direct.push({ x, y, w: 3, d: 0.05, speed: 0.18, load: 0.06, kappa: 0, kappaLag: 0, s: 0, ds: 0 });
+	}
+	CURVE.measureSpacing(direct);
+	CURVE.updateCurvature(direct);
+	CURVE.lagCurvature(direct);
+	const gains = CURVE.bendGains(direct);
+	const baseOpts = {
+		scale: 1, depth: 0.05, dt: 0.25,
+		erodeRate: LAW.ERODE_RATE, bendDriveScale: LAW.BEND_DRIVE_SCALE,
+		bendDepositScale: LAW.BEND_DEPOSITION_SCALE, curvKnee: LAW.BEND_CURVATURE_KNEE,
+		curvScale: LAW.BEND_CURVATURE_SCALE, depositRate: LAW.DEPOSIT_RATE,
+		minSpeed: LAW.MIN_SPEED, capacity: LAW.SEDIMENT_CAPACITY, sourceSediment: 0,
+	};
+	const f = ctx.evaluatePolylineFactors(pts, () => 3, () => 0.18, () => 0.06, null, baseOpts);
+	for (const i of [0, 10, 20, 30, 40]) {
+		near(f.kappa[i], direct[i].kappa, 1e-12, `kappa[${i}] parity`);
+		near(f.kappaLag[i], direct[i].kappaLag, 1e-12, `kappaLag[${i}] parity`);
+		near(f.gainRaw[i], gains[i], 1e-12, `gain[${i}] parity`);
+		near(f.span[i], WATER.sectionLength(direct, i), 1e-12, `span[${i}] parity`);
+		near(f.satRaw[i], LAW.saturation(0.06, f.span[i]), 1e-12, `sat[${i}] parity`);
+		near(1 - f.elastic[i], WATER.elasticActivity(direct, i), 1e-12, `elastic[${i}] parity`);
+	}
+	assert.equal(f.curv[0], 1, 'endpoint curvature is inactive (1 = none)');
+	assert.equal(f.curv[40], 1, 'last endpoint curvature is inactive (1 = none)');
+
+	// Exact RGB scale endpoints and zero-rate guards
+	assert.equal(ctx.balanceColor(0), 'rgb(225,36,36)', '0 maps to red');
+	assert.equal(ctx.balanceColor(1), 'rgb(24,170,62)', '1 maps to green');
+	assert.equal(ctx.balanceColor(2), 'rgb(34,98,232)', '2 maps to blue');
+	const specCurv = ctx.computeColorSpec('bal_curv', {});
+	const specDep = ctx.computeColorSpec('bal_bend_dep', {});
+	const specNet = ctx.computeColorSpec('bal_net', {});
+	assert.equal(ctx.rgb(ctx.colorAt(specCurv.norm(1), specCurv.stops)), 'rgb(24,170,62)', 'bal_curv 1 is exact green');
+	assert.equal(ctx.rgb(ctx.colorAt(specCurv.norm(0), specCurv.stops)), 'rgb(225,36,36)', 'bal_curv 0 is exact red');
+	assert.equal(ctx.rgb(ctx.colorAt(specDep.norm(1), specDep.stops)), 'rgb(24,170,62)', 'bal_bend_dep 1 is exact green');
+	assert.equal(ctx.rgb(ctx.colorAt(specDep.norm(2), specDep.stops)), 'rgb(34,98,232)', 'bal_bend_dep 2 is exact blue');
+	assert.equal(ctx.rgb(ctx.colorAt(specNet.norm(1), specNet.stops)), 'rgb(24,170,62)', 'bal_net 1 is exact green');
+
+	const straight = [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 4, y: 0 }];
+	const vEq = Math.sqrt(LAW.DEPOSIT_RATE / LAW.ERODE_RATE);
+	const fsEq = ctx.evaluatePolylineFactors(straight, () => 4, () => vEq, null, () => 0.5, baseOpts);
+	near(fsEq.curv[1], 1, 1e-12, 'straight curvature = 1 (zero erosion)');
+	near(fsEq.curvRaw[1], 1, 1e-12, 'straight raw curvature = 1');
+	near(fsEq.bendDep[1], 1, 1e-12, 'straight bendDep = 1 (no bend dep)');
+	near(fsEq.speed[1], 1, 1e-12, 'v = v_eq speed score = 1 (neutral)');
+	near(fsEq.sat[1], 1, 1e-12, 'sat = 0.5 score = 1 (neutral)');
+
+	const fsClear = ctx.evaluatePolylineFactors(straight, () => 4, () => 0, null, () => 0, baseOpts);
+	near(fsClear.speed[1], 2, 1e-12, 'v = 0 speed score = 2 (deposit)');
+	near(fsClear.sat[1], 0, 1e-12, 'sat = 0 score = 0 (clear)');
+	near(fsClear.net[1], 1, 1e-12, 'E=0 and D=0 -> net = 1 (neutral)');
+
+	const fsFull = ctx.evaluatePolylineFactors(straight, () => 4, () => 5, null, () => 1, baseOpts);
+	near(fsFull.sat[1], 2, 1e-12, 'sat = 1 score = 2 (full saturated)');
+	assert.ok(fsFull.speed[1] < 0.01, 'very high v -> speed score near 0 (erode)');
+	near(fsFull.cap[1], 1, 1e-12, 'full saturation blocks erosion (cap score = 1)');
+	near(fsFull.erode[1], 0, 1e-12, 'full saturation yields zero erosion');
+	near(fsFull.net[1], 2, 1e-12, 'E=0 and D>0 -> net = 2 (deposit)');
+
+	// Zero-rate guards
+	const fNoDep = ctx.evaluatePolylineFactors(straight, () => 4, () => 0.2, null, () => 0, Object.assign({}, baseOpts, { depositRate: 0 }));
+	near(fNoDep.speed[1], 0, 1e-12, 'depositRate=0, v>0 -> speed=0');
+	near(fNoDep.net[1], 0, 1e-12, 'E>0, D=0 -> net=0');
+	const fNoErode = ctx.evaluatePolylineFactors(straight, () => 4, () => 0.2, null, () => 0, Object.assign({}, baseOpts, { erodeRate: 0 }));
+	near(fNoErode.speed[1], 2, 1e-12, 'erodeRate=0 -> speed=2');
+	const fBothZero = ctx.evaluatePolylineFactors(straight, () => 4, () => 0.2, null, () => 0, Object.assign({}, baseOpts, { erodeRate: 0, depositRate: 0 }));
+	near(fBothZero.speed[1], 1, 1e-12, 'both rates 0 -> speed=1');
+}
+
+// 9. withSimLaw restores globals on throw, and reversed flow reorients kappaLag downstream
+{
+	const origErode = vm.runInContext('LAW.ERODE_RATE', ctx);
+	const origBend = vm.runInContext('RIVER.BEND_LOSS', ctx);
+	assert.throws(() => {
+		ctx.withSimLaw({ erodeRate: 9.9, bendLoss: 7.7 }, () => {
+			assert.equal(vm.runInContext('LAW.ERODE_RATE', ctx), 9.9);
+			assert.equal(vm.runInContext('RIVER.BEND_LOSS', ctx), 7.7);
+			throw new Error('boom');
+		});
+	}, /boom/);
+	assert.equal(vm.runInContext('LAW.ERODE_RATE', ctx), origErode, 'LAW.ERODE_RATE restored after throw');
+	assert.equal(vm.runInContext('RIVER.BEND_LOSS', ctx), origBend, 'RIVER.BEND_LOSS restored after throw');
+
+	// Single sharp kink near start: forward flow lags curvature downstream (high index), reversed lags upstream (low index)
+	const kink = [];
+	for (let i = 0; i < 15; i++) kink.push({ x: i < 5 ? i * 2 : 10, y: i < 5 ? 0 : (i - 5) * 2 });
+	const opts = { scale: 1, depth: 0.05, dt: 0.25 };
+	const fwd = ctx.evaluatePolylineFactors(kink, () => 3, () => 0.2, null, null, opts);
+	const rev = ctx.reverseFactorArrays(ctx.evaluatePolylineFactors(kink.slice().reverse(), () => 3, () => 0.2, null, null, opts));
+	assert.ok(Math.abs(fwd.kappaLag[10]) > Math.abs(fwd.kappaLag[2]), 'forward flow carries lag downstream of kink');
+	assert.ok(Math.abs(rev.kappaLag[2]) > Math.abs(rev.kappaLag[10]), 'reversed flow carries lag toward lower index');
+}
+
+// 10. Standalone load without root scripts (matches report_test.js environment) degrades gracefully
+{
+	const bare = vm.createContext({
+		document: { getElementById: () => ({ addEventListener() {} }) },
+		alert() {},
+		Math, Number, Float64Array, Int32Array, Uint8Array, Map, Set, Array, Object,
+	});
+	vm.runInContext(script, bare);
+	assert.equal(bare.hasSimModules(), false, 'bare context reports hasSimModules=false');
+	assert.equal(bare.computeColorSpec('bal_net', {}), null, 'bal_net returns null without root scripts');
+	assert.equal(bare.evaluatePolylineFactors([{ x: 0, y: 0 }, { x: 1, y: 0 }], () => 1, () => 0, null, null, {}), null);
 }
 
 console.log('data_view_fixtures=pass');
