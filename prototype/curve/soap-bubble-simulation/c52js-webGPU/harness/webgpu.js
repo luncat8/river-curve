@@ -144,11 +144,19 @@
 		async function readPixels() {
 			var encoder = device.createCommandEncoder();
 			if (typeof encoder.copyTextureToBuffer !== 'function') return null;
-			// destination is a GPUImageCopyBuffer: `buffer` is a required WebIDL member —
-			// omitting it throws "TypeError: Required member is undefined." before any copy runs
+			// GPUImageCopyBuffer.buffer is required by WebIDL. Build the descriptor explicitly
+			// and guard it here so a future refactor fails with a useful message before entering
+			// the browser binding (which otherwise only reports "Required member is undefined").
+			var destination = {
+				buffer: buffer,
+				offset: 0,
+				bytesPerRow: bytesPerRow,
+				rowsPerImage: height
+			};
+			if (!destination.buffer) throw new Error('readPixels: GPUImageCopyBuffer.buffer was not initialized');
 			encoder.copyTextureToBuffer(
 				{ texture: texture },
-				{ buffer: buffer, offset: 0, bytesPerRow: bytesPerRow, rowsPerImage: height },
+				destination,
 				{ offset: 0, size: [width, height, 1] });
 			device.queue.submit([encoder.finish()]);
 			if (device.queue && typeof device.queue.onSubmittedWorkDone === 'function') {
