@@ -59,12 +59,33 @@ no-WebGPU fallback; Canvas2D fallback is untouched.
   `RENDER.ensureTerrainImage` path now serves only the Canvas2D fallback.
   Gate passed: smoke + WGSL parse; CPU terrain-image cost removed from the
   WebGPU frame.
-- **P2 — heightmap compute.** Noise generation, erosion exchange, bed smoothing
-  and slumping as compute kernels writing the height storage buffer directly,
-  so heights never leave the GPU and `mapVersion` uploads disappear. Target:
-  1024×1024 generation < 100 ms, zero per-frame height traffic. Zoom is then
-  just a viewport over a resident texture (segment density scales via
-  `H_TARGET`, world size independent of map size).
+- **P2 — heightmap compute (in progress).** Seeded fBm generation, global
+  min/max reduction and normalization now run in WGSL and match `MAP.generate`
+  on Chrome/NVIDIA at 1024² (max absolute delta `2.98e-8`). Browser evidence:
+  CPU generation 308.670 ms versus GPU compute + readback wall 25.940 ms; the
+  GPU timestamp for the generation/reduction/normalize pass was 0.196608 ms.
+  The prototype still reads heights back and leaves CPU state authoritative;
+  it can retain the normalized storage buffer, and the production renderer
+  consumes a version-matched buffer directly (CPU upload remains fallback).
+  A GPU terrain transaction now serializes up to 256 ordered carve/deposit
+  edits, then runs wet-channel diffusion and bank talus slumping before one final
+  map readback. The integrated browser workload exercises 32 edits plus the
+  smoothing/slump stage against `EROSION.applyBrush` and `EROSION.smoothRiverBed`.
+  Chrome/NVIDIA passed the combined particle gate: 12 controlled production
+  `EROSION.exchangeParticle` operations, real wet mask/smoothing, exact final
+  terrain and per-brush ledger parity; suite PASS 13/13, no GPU errors. A further
+  renderer-owned mirror path is now wired and hardware-validated: opt-in CPU brush
+  capture replays into the resident terrain buffer without a per-frame readback,
+  and falls back to a full CPU upload for unsupported edits. Chrome/NVIDIA passed
+  the full visual suite at 40/40: the production renderer consumed the GPU-resident
+  height buffer (4/245760 px diff, max channel Δ 1) and replayed 12 particle brush
+  transactions plus smoothing into its mirror with max CPU/GPU height Δ 0. CPU
+  simulation remains authoritative. `clampBudget` is not replayable and takes
+  fallback. Zero per-frame height traffic is now the steady state for supported
+  edits.
+  Target: 1024×1024 generation < 100 ms, zero per-frame height traffic. Zoom is
+  then just a viewport over a resident height buffer/texture (segment density
+  scales via `H_TARGET`, world size independent of map size).
 - **P3 — coupled particles + cloth + gas compute.** Fixed-capacity SoA buffers
   (nodes, edges, faces, particles). One compute encoder per substep: spatial
   hash build → particle advection/contact → particle→node force scatter →

@@ -155,8 +155,8 @@ struct VO {
 }
 `,
 
-	// terrain colouring on GPU: heights (+ baseline) are data textures, the ramp/shade/contour
-	// math that used to run per-pixel on CPU in RENDER.ensureTerrainImage runs here instead
+	// terrain colouring on GPU: heights (+ baseline) are read-only storage buffers, and the
+	// ramp/shade/contour math formerly in RENDER.ensureTerrainImage runs in this fragment shader
 	WGSL_HTEX: `
 struct U {
 	scale : f32, tx : f32, ty : f32, cw : f32,
@@ -166,8 +166,8 @@ struct U {
 	tEro : f32, tPad0 : f32, tPad1 : f32, tPad2 : f32,
 }
 @group(0) @binding(0) var<uniform> u : U;
-@group(0) @binding(1) var hTex : texture_2d<f32>;
-@group(0) @binding(2) var h0Tex : texture_2d<f32>;
+@group(0) @binding(1) var<storage, read> hValues : array<f32>;
+@group(0) @binding(2) var<storage, read> h0Values : array<f32>;
 
 struct VO {
 	@builtin(position) pos : vec4<f32>,
@@ -185,7 +185,9 @@ struct VO {
 }
 fn hAt(c : vec2<i32>) -> f32 {
 	let m = vec2<i32>(i32(u.tNx) - 1, i32(u.tNy) - 1);
-	return textureLoad(hTex, clamp(c, vec2<i32>(0), m), 0).r;
+	let q = clamp(c, vec2<i32>(0), m);
+	let index = u32(q.x + q.y * i32(u.tNx));
+	return hValues[index];
 }
 fn groundAt(c : vec2<i32>) -> f32 {
 	let last = max(u.tNy - 1.0, 1.0);
@@ -229,7 +231,7 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 	var cell = vec2<i32>(i32(i.uv.x * u.tNx), i32(i.uv.y * u.tNy));
 	cell = clamp(cell, vec2<i32>(0), vec2<i32>(nx - 1, ny - 1));
 	let h = hAt(cell);
-	let h0 = textureLoad(h0Tex, cell, 0).r;
+	let h0 = h0Values[u32(cell.x + cell.y * nx)];
 	let lt = vec2<i32>(max(cell.x - 1, 0), cell.y);
 	let rt = vec2<i32>(min(cell.x + 1, nx - 1), cell.y);
 	let up = vec2<i32>(cell.x, max(cell.y - 1, 0));
@@ -321,11 +323,22 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 			this.tVer = -1;
 			this.tView = '';
 			this.tEro = null;
+			this.tGpuHeightmap = null;
 			this.hTex = null;
 			this.h0Tex = null;
+			this.hTexOwned = false;
+			this.hTexMap = null;
+			this.hTexMapVersion = -1;
+			this.lastTerrainReplay = false;
+			this.lastTerrainBrushCount = 0;
+			this.lastTerrainSmooth = false;
+			this.terrainReplayCount = 0;
+			this.terrainReplayError = null;
+			this.h0TexOwned = false;
+			this.hWidth = 0;
+			this.hHeight = 0;
 			this.bgHtex = null;
 			this.bglHtex = null;
-			this.hStage = null;
 			this.cw = 0;
 			this.ch = 0;
 			this.pipes = null;
@@ -387,8 +400,8 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 				const bglHtex = device.createBindGroupLayout({
 					entries: [
 						{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-						{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
-						{ binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+						{ binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+						{ binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
 					],
 				});
 				const htexLayout = device.createPipelineLayout({ bindGroupLayouts: [bglHtex] });
@@ -455,8 +468,12 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 			this.state = 'failed';
 			if (this.msaaTex) { this.msaaTex.destroy(); this.msaaTex = null; }
 			if (this.depthTex) { this.depthTex.destroy(); this.depthTex = null; }
-			if (this.hTex) { this.hTex.destroy(); this.hTex = null; }
-			if (this.h0Tex) { this.h0Tex.destroy(); this.h0Tex = null; }
+			if (this.hTexOwned && this.hTex) this.hTex.destroy();
+			if (this.h0TexOwned && this.h0Tex && this.h0Tex !== this.hTex) this.h0Tex.destroy();
+			this.hTex = null;
+			this.h0Tex = null;
+			this.hTexOwned = false;
+			this.h0TexOwned = false;
 			if (this.ubuf) { this.ubuf.destroy(); this.ubuf = null; }
 			if (this.color.gpuBuf) { this.color.gpuBuf.destroy(); this.color.gpuBuf = null; }
 			if (this.tex.gpuBuf) { this.tex.gpuBuf.destroy(); this.tex.gpuBuf = null; }
@@ -502,41 +519,97 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 			if (mesh.bytes > 0) this.device.queue.writeBuffer(mesh.gpuBuf, 0, mesh.u8, 0, mesh.bytes);
 		}
 
-		// heights (and the erosion baseline) go up as raw f32 data; colouring is the HTEX fragment shader's job.
-		// rows are padded to the 256-byte writeTexture pitch rule in a reused staging buffer
-		uploadHeights(map, erosion) {
+		// Height data lives in read-only storage buffers for the fragment shader. A
+		// matching GPU-generated buffer can be bound directly; CPU state remains the
+		// authoritative simulation, with supported brush/smoothing deltas replayed
+		// into this renderer-owned mirror and a full CPU upload as the safe fallback.
+		uploadHeights(map, erosion, mapVersion) {
 			const device = this.device;
 			const w = map.nx;
 			const hgt = map.ny;
-			if (!this.hTex || this.hTex.width !== w || this.hTex.height !== hgt) {
-				if (this.hTex) this.hTex.destroy();
-				if (this.h0Tex) this.h0Tex.destroy();
-				const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
-				this.hTex = device.createTexture({ size: [w, hgt], format: 'r32float', usage });
-				this.h0Tex = device.createTexture({ size: [w, hgt], format: 'r32float', usage });
-				this.bgHtex = device.createBindGroup({
-					layout: this.bglHtex,
-					entries: [
-						{ binding: 0, resource: { buffer: this.ubuf } },
-						{ binding: 1, resource: this.hTex.createView() },
-						{ binding: 2, resource: this.h0Tex.createView() },
-					],
-				});
-			}
-			const pitchF = Math.ceil((w * 4) / 256) * 64;
-			const write = (tex, src) => {
-				if (pitchF === w) {
-					device.queue.writeTexture({ texture: tex }, src, { bytesPerRow: w * 4, rowsPerImage: hgt }, { width: w, height: hgt });
-					return;
+			const byteLength = w * hgt * Float32Array.BYTES_PER_ELEMENT;
+			const resident = map.gpuHeightmap;
+			const canWriteExternal = !erosion || (resident && resident.buffer
+				&& (resident.buffer.usage & GPUBufferUsage.COPY_DST));
+			const external = resident && canWriteExternal && resident.device === device
+				&& resident.nx === w && resident.ny === hgt && resident.mapVersion === mapVersion
+				&& resident.buffer && resident.buffer.size >= byteLength
+				? resident.buffer : null;
+			let replaced = false;
+
+			if (external) {
+				if (this.hTex !== external) {
+					if (this.hTexOwned && this.hTex) this.hTex.destroy();
+					this.hTex = external;
+					this.hTexOwned = false;
+					replaced = true;
 				}
-				const need = pitchF * hgt;
-				if (!this.hStage || this.hStage.length < need) this.hStage = new Float32Array(need);
-				const st = this.hStage;
-				for (let y = 0; y < hgt; y++) st.set(src.subarray(y * w, y * w + w), y * pitchF);
-				device.queue.writeTexture({ texture: tex }, st.subarray(0, need), { bytesPerRow: pitchF * 4, rowsPerImage: hgt }, { width: w, height: hgt });
-			};
-			write(this.hTex, map.heights);
-			write(this.h0Tex, erosion ? erosion.initialHeights : map.heights);
+			} else if (!this.hTex || !this.hTexOwned || this.hTex.size !== byteLength) {
+				if (this.hTexOwned && this.hTex) this.hTex.destroy();
+				this.hTex = device.createBuffer({
+					size: byteLength,
+					usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+					label: 'terrain-height-storage',
+				});
+				this.hTexOwned = true;
+				replaced = true;
+			}
+
+			let replayed = false;
+			let captured = null;
+			const sameMapNextVersion = !replaced && this.hTexMap === map && this.hTexMapVersion + 1 === mapVersion;
+			if (erosion && erosion.gpuCapture && sameMapNextVersion && !this.terrainReplayError) {
+				captured = EROSION.endGpuCapture(erosion);
+				const hasWork = captured.brushes.length > 0 || !!captured.smoothing;
+				if (!captured.unsupported && hasWork && typeof ErosionCompute !== 'undefined'
+					&& typeof device.createComputePipeline === 'function' && GPUBufferUsage.STORAGE !== undefined) {
+					ErosionCompute.applyBrushBatch(device, this.hTex, w, hgt, captured.brushes,
+						captured.smoothing, { readback: false }).catch(err => {
+						this.terrainReplayError = err;
+						this.tVer = -1;
+					});
+					replayed = true;
+				}
+			}
+			if (!external && !replayed) {
+				device.queue.writeBuffer(this.hTex, 0, map.heights);
+				this.terrainReplayError = null;
+			}
+			this.lastTerrainReplay = replayed;
+			this.lastTerrainBrushCount = replayed && captured ? captured.brushes.length : 0;
+			this.lastTerrainSmooth = replayed && captured ? !!captured.smoothing : false;
+			if (replayed) this.terrainReplayCount++;
+			this.hTexMap = map;
+			this.hTexMapVersion = mapVersion;
+			if (erosion && typeof EROSION.beginGpuCapture === 'function') EROSION.beginGpuCapture(erosion);
+
+			const baseline = !erosion ? (external || this.hTex) : null;
+			if (baseline) {
+				if (this.h0TexOwned && this.h0Tex && this.h0Tex !== this.hTex) this.h0Tex.destroy();
+				this.h0Tex = baseline;
+				this.h0TexOwned = false;
+			} else {
+				if (!this.h0Tex || this.h0Tex === this.hTex || !this.h0TexOwned || this.h0Tex.size !== byteLength) {
+					if (this.h0TexOwned && this.h0Tex && this.h0Tex !== this.hTex) this.h0Tex.destroy();
+					this.h0Tex = device.createBuffer({
+						size: byteLength,
+						usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+						label: 'terrain-baseline-storage',
+					});
+					this.h0TexOwned = true;
+				}
+				device.queue.writeBuffer(this.h0Tex, 0, erosion.initialHeights);
+			}
+			this.hWidth = w;
+			this.hHeight = hgt;
+			this.bgHtex = device.createBindGroup({
+				layout: this.bglHtex,
+				entries: [
+					{ binding: 0, resource: { buffer: this.ubuf } },
+					{ binding: 1, resource: { buffer: this.hTex } },
+					{ binding: 2, resource: { buffer: this.h0Tex } },
+				],
+			});
 		}
 
 		render(sim, view, opts) {
@@ -710,11 +783,13 @@ fn deltaRamp(t : f32) -> vec3<f32> {
 			if (hasTerrain) {
 				const erosion = isErosion ? sim.erosion : null;
 				const mode = mapView === 'delta' && !erosion ? 'total' : mapView;
-				if (this.tMap !== sim.map || this.tVer !== sim.mapVersion || this.tEro !== erosion || !this.hTex) {
-					this.uploadHeights(sim.map, erosion);
+				if (this.tMap !== sim.map || this.tVer !== sim.mapVersion || this.tEro !== erosion
+					|| this.tGpuHeightmap !== sim.map.gpuHeightmap || !this.hTex) {
+					this.uploadHeights(sim.map, erosion, sim.mapVersion);
 					this.tMap = sim.map;
 					this.tVer = sim.mapVersion;
 					this.tEro = erosion;
+					this.tGpuHeightmap = sim.map.gpuHeightmap || null;
 				}
 				this.tView = mode;
 				U[16] = mode === 'height' ? 0 : mode === 'total' ? 1 : mode === 'delta' ? 2 : 3;

@@ -34,10 +34,12 @@ code { background: #151d28; padding: 1px 5px; border-radius: 4px; }
 <body>
 <h1>Plateau WebGPU smoke · c52js-webGPU</h1>
 <p class="sub">Real-browser suites for the soap-film sim: device + production shader compilation,
-CPU sim invariants/timing, the GPU heightmap shader against known height fields (P1 oracle),
-and the production renderer read back offscreen. CPU, GPU, queue-wait and readback times are
+CPU sim invariants/timing, the P1 GPU heightmap renderer oracle, the P2 heightmap compute
+prototype against MAP.generate, and P2 GPU carve/deposit brush transactions against the CPU ledger.
+The production renderer is read back offscreen. CPU, GPU, queue-wait and readback times are
 labelled separately — <code>queue.onSubmittedWorkDone()</code> is queue completion, not GPU
-execution; GPU execution is the timestamp-query line where the adapter offers it.</p>
+execution. The timestamp probe batches 128 production terrain draws into one pass to exceed
+short-interval timestamp quantization; it reports total and per-draw GPU time.</p>
 <div class="ctl" id="controls"></div>
 <div class="ctl">
 	<button id="copy" class="sec" type="button">Copy log</button>
@@ -64,6 +66,8 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 <script src="harness/clipboard.js"></script>
 <script src="harness/harness.js"></script>
 <script src="harness/webgpu.js"></script>
+<script src="harness/heightmap.js"></script>
+<script src="erosion-compute.js"></script>
 <script>
 'use strict';
 (function () {
@@ -150,6 +154,9 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 	}
 
 	/* ---------------- terrain: production HTEX shader vs known height fields ---------------- */
+	// Timestamp-query precision can quantize a single terrain draw to zero. Keep the
+	// timed pass substantial and repeatable; only the timing probe uses this multiplier.
+	var TIMESTAMP_DRAW_REPEATS = 128;
 	function makeHtexRenderer(device, format, W, H) {
 		var mod = device.createShaderModule({ code: WEBGPU.WGSL_HTEX });
 		var pipeline = device.createRenderPipeline({
@@ -159,9 +166,9 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 			primitive: { topology: 'triangle-list', cullMode: 'none' },
 		});
 		var ubuf = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-		var usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
-		var hTex = device.createTexture({ size: [W, H], format: 'r32float', usage: usage });
-		var h0Tex = device.createTexture({ size: [W, H], format: 'r32float', usage: usage });
+		var usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+		var hTex = device.createBuffer({ size: W * H * 4, usage: usage, label: 'smoke-terrain-heights' });
+		var h0Tex = device.createBuffer({ size: W * H * 4, usage: usage, label: 'smoke-terrain-baseline' });
 		var vbuf = device.createBuffer({ size: 6 * 20, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
 		var verts = new ArrayBuffer(6 * 20), fv = new Float32Array(verts), uv = new Uint8Array(verts);
 		var quad = [[0, 0, 0, 0], [W, 0, 1, 0], [W, H, 1, 1], [0, 0, 0, 0], [W, H, 1, 1], [0, H, 0, 1]];
@@ -171,9 +178,13 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 		}
 		device.queue.writeBuffer(vbuf, 0, verts);
 		return {
-			render: function (target, heights, baseline, mode, tilt, ero, timer) {
-				device.queue.writeTexture({ texture: hTex }, heights, { bytesPerRow: W * 4, rowsPerImage: H }, { width: W, height: H });
-				device.queue.writeTexture({ texture: h0Tex }, baseline, { bytesPerRow: W * 4, rowsPerImage: H }, { width: W, height: H });
+			render: function (target, heights, baseline, mode, tilt, ero, timer, drawRepeats, resident) {
+				if (!resident) {
+					device.queue.writeBuffer(hTex, 0, heights);
+					device.queue.writeBuffer(h0Tex, 0, baseline);
+				}
+				var heightBuffer = resident ? resident.buffer : hTex;
+				var baselineBuffer = resident ? (resident.baseline || resident.buffer) : h0Tex;
 				var u = new Float32Array(24);
 				u[0] = 1; u[3] = W; u[4] = H; u[16] = mode; u[17] = W; u[18] = H; u[19] = tilt; u[20] = ero;
 				device.queue.writeBuffer(ubuf, 0, u);
@@ -181,8 +192,8 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 					layout: pipeline.getBindGroupLayout(0),
 					entries: [
 						{ binding: 0, resource: { buffer: ubuf } },
-						{ binding: 1, resource: hTex.createView() },
-						{ binding: 2, resource: h0Tex.createView() },
+						{ binding: 1, resource: { buffer: heightBuffer } },
+						{ binding: 2, resource: { buffer: baselineBuffer } },
 					],
 				});
 				var desc = { colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] };
@@ -190,7 +201,9 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 				var enc = device.createCommandEncoder();
 				var pass = enc.beginRenderPass(desc);
 				pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.setVertexBuffer(0, vbuf);
-				pass.draw(6); pass.end();
+				var repeats = Math.max(1, Math.floor(drawRepeats || 1));
+				for (var draw = 0; draw < repeats; draw++) pass.draw(6);
+				pass.end();
 				device.queue.submit([enc.finish()]);
 			},
 			dispose: function () { hTex.destroy(); h0Tex.destroy(); ubuf.destroy(); vbuf.destroy(); },
@@ -211,20 +224,274 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 			var flat0 = new Float32Array(n), flatTop = new Float32Array(n).fill(0.15), mid = new Float32Array(n).fill(0.05);
 			// known-field oracles (ramps ported from render.js TERRAIN_RAMP/DELTA_RAMP into WGSL_HTEX)
 			var t0 = performance.now();
-			hr.render(target, flat0, flat0, 0, 0, 0, timer);
+			hr.render(target, flat0, flat0, 0, 0, 0, timer, TIMESTAMP_DRAW_REPEATS);
 			var submitMs = performance.now() - t0;
 			var w0 = performance.now();
 			await s.device.queue.onSubmittedWorkDone();
 			var queueMs = performance.now() - w0;
 			var gpuMs = null;
-			if (timer) { try { gpuMs = await timer.resolveMs(); } catch (err) { ctx.note('timing', 'timestamp resolve failed: ' + err.message); } }
+			var gpuStatus = 'timestamp-query unavailable on this device';
+			if (timer) {
+				try {
+					gpuMs = await timer.resolveMs();
+					gpuStatus = gpuMs === null ? 'timestamp interval rounded to zero (below effective resolution)' : '';
+				} catch (err) {
+					gpuStatus = 'timestamp-query resolve failed: ' + err.message;
+					ctx.note('timing', gpuStatus);
+				}
+			}
 			var r0 = performance.now();
 			var img = await target.readPixels();
 			var readMs = performance.now() - r0;
-			ctx.note('timing', 'HTEX render CPU submit (JS+writeTexture+submit, excl. GPU exec): ' + submitMs.toFixed(3) + ' ms');
+			ctx.note('timing', 'HTEX timing workload: ' + TIMESTAMP_DRAW_REPEATS + ' full-screen production-shader draws in one pass');
+			ctx.note('timing', 'HTEX render CPU submit (JS+writeTexture+encode ' + TIMESTAMP_DRAW_REPEATS + ' draws+submit, excl. GPU exec): ' + submitMs.toFixed(3) + ' ms');
 			ctx.note('timing', 'HTEX queue completion wait (onSubmittedWorkDone; queue+driver+exec, not GPU exec alone): ' + queueMs.toFixed(3) + ' ms');
-			ctx.note('timing', gpuMs !== null ? ('HTEX GPU execution (timestamp-query): ' + gpuMs.toFixed(6) + ' ms') : 'HTEX GPU execution: timestamp-query unavailable on this device');
+			ctx.note('timing', gpuMs !== null
+				? ('HTEX GPU execution (' + TIMESTAMP_DRAW_REPEATS + ' draws, timestamp-query): ' + gpuMs.toFixed(6)
+					+ ' ms total · ' + (gpuMs / TIMESTAMP_DRAW_REPEATS).toFixed(6) + ' ms/draw')
+				: 'HTEX GPU execution: ' + gpuStatus);
 			ctx.note('timing', 'HTEX readback (copy+queue wait+map): ' + readMs.toFixed(3) + ' ms');
+
+			// P2 prototype: generate the seeded heightfield, global extrema, and normalized
+			// heights on the GPU, then read back only for comparison with the current CPU sim.
+			// Default to the planned 1024² target; allow smaller/larger manual probes via
+			// ?heightmapSize=N (clamped to keep one-dimensional dispatch within device limits).
+			var computeSize = Math.max(1, Math.min(2047, Math.floor(Number(q && q.get('heightmapSize')) || 1024)));
+			var computeCount = computeSize * computeSize;
+			var cpuMap = {
+				nx: computeSize, ny: computeSize, depth: 0,
+				heights: new Float32Array(computeCount),
+				reserve: new Float32Array(computeCount),
+			};
+			var cpuGenStart = performance.now();
+			MAP.generate(cpuMap, 23, 0.15);
+			var cpuGenMs = performance.now() - cpuGenStart;
+			var computeTimer = null;
+			try { computeTimer = WebGPUHarness.createTimestampTimer(s.device); } catch (err) { ctx.note('timing', 'heightmap timestamp timer setup failed: ' + err.message); }
+			var computeStart = performance.now();
+			var gpuResult = null;
+			var gpuHeights = null;
+			var computeGpuMs = null;
+			var computeGpuStatus = computeTimer ? 'below effective resolution' : 'timestamp-query unavailable';
+			var computeErr = null;
+			try {
+				gpuResult = await HeightmapCompute.generate(s.device, computeSize, computeSize, 23, 0.15, {
+					retainGpuBuffer: true,
+					gradients: MAP.GRADIENTS,
+					octaves: MAP.NOISE_OCTAVES,
+					baseScale: MAP.NOISE_SCALE,
+					lacunarity: MAP.NOISE_LACUNARITY,
+					gain: MAP.NOISE_GAIN,
+					timestampWrites: computeTimer ? computeTimer.writes : null,
+				});
+				gpuHeights = gpuResult.heights;
+				if (computeTimer) {
+					computeGpuMs = await computeTimer.resolveMs();
+					computeGpuStatus = computeGpuMs === null ? 'below effective resolution' : '';
+				}
+			} catch (err) {
+				computeErr = err;
+				computeGpuStatus = 'compute or timestamp resolve failed: ' + err.message;
+			} finally {
+				if (computeTimer) computeTimer.dispose();
+			}
+			var computeWallMs = performance.now() - computeStart;
+			ctx.note('timing', 'heightmap scale benchmark: ' + computeSize + '×' + computeSize + ' · ' + computeCount + ' cells');
+			ctx.note('timing', 'heightmap generation CPU MAP.generate: ' + cpuGenMs.toFixed(3) + ' ms');
+			ctx.note('timing', 'heightmap GPU compute + readback wall (includes queue wait + map): ' + computeWallMs.toFixed(3) + ' ms');
+			ctx.note('timing', computeGpuMs !== null
+				? ('heightmap GPU compute (generation + extrema reduction + normalize): ' + computeGpuMs.toFixed(6) + ' ms')
+				: 'heightmap GPU compute timestamp: ' + computeGpuStatus);
+			if (computeErr) {
+				ctx.check('terrain', 'GPU heightmap compute pipeline runs', false, computeErr.message);
+			} else {
+				ctx.check('terrain', 'GPU heightmap output remains resident', !!gpuResult.buffer && gpuResult.nx === computeSize && gpuResult.ny === computeSize,
+					gpuResult.buffer ? (gpuResult.buffer.size + ' bytes · ' + gpuResult.nx + '×' + gpuResult.ny) : 'missing output buffer');
+				var maxHeightDiff = 0, gpuFinite = true;
+				for (var hi = 0; hi < gpuHeights.length; hi++) {
+					if (!Number.isFinite(gpuHeights[hi])) gpuFinite = false;
+					var heightDiff = Math.abs(gpuHeights[hi] - cpuMap.heights[hi]);
+					if (heightDiff > maxHeightDiff) maxHeightDiff = heightDiff;
+				}
+				ctx.check('terrain', 'GPU heightmap compute finite', gpuFinite, 'cells ' + gpuHeights.length);
+				ctx.check('terrain', 'GPU seeded heightmap agrees with CPU reference', maxHeightDiff <= 0.002,
+					'max abs height delta ' + maxHeightDiff.toExponential(3) + ' · tolerance 2.000e-3');
+
+				// Exercise the production HTEX shader with the compute buffer bound directly,
+				// without copying that heightfield into the renderer's CPU-upload buffers.
+				var scaleTarget = null, scaleRenderer = null;
+				try {
+					scaleTarget = WebGPUHarness.createOffscreenTarget(s.device, 'rgba8unorm', computeSize, computeSize);
+					scaleRenderer = makeHtexRenderer(s.device, 'rgba8unorm', computeSize, computeSize);
+					scaleRenderer.render(scaleTarget, cpuMap.heights, cpuMap.heights, 0, 0, 0, null, 1);
+					await s.device.queue.onSubmittedWorkDone();
+					var cpuTerrainImage = await scaleTarget.readPixels();
+					scaleRenderer.render(scaleTarget, null, null, 0, 0, 0, null, 1, { buffer: gpuResult.buffer });
+					await s.device.queue.onSubmittedWorkDone();
+					var gpuTerrainImage = await scaleTarget.readPixels();
+					var residentDiff = BrowserTest.diffPixels(cpuTerrainImage.rgba, gpuTerrainImage.rgba);
+					// CPU/GPU f32 normalization differs by at most one ULP; allow only a tiny
+					// number of 8-bit ramp-boundary pixels to round to adjacent color values.
+					var pixelTolerance = Math.max(32, Math.ceil(residentDiff.pixels * 0.0001));
+					var residentMatches = residentDiff.diffPx <= pixelTolerance && residentDiff.maxAbs <= 1;
+					ctx.check('terrain', 'production HTEX consumes GPU-resident height buffer', residentMatches,
+						'diffPx ' + residentDiff.diffPx + '/' + residentDiff.pixels + ' (≤' + pixelTolerance + ') · max channel Δ ' + residentDiff.maxAbs);
+
+					// End-to-end P2 transaction: one GPU submission batches 32 ordered
+					// carve/deposit edits; compare final terrain + per-edit ledger to CPU oracle.
+					var cpuBrushMap = {
+						nx: computeSize, ny: computeSize, depth: 0,
+						heights: new Float32Array(cpuMap.heights), reserve: new Float32Array(computeCount),
+					};
+					var cpuBrushLedger = EROSION.create(computeSize, computeSize);
+					var brushCases = [];
+					for (var bi = 0; bi < 32; bi++) {
+						brushCases.push({
+							cx: computeSize * (0.42 + 0.16 * ((bi * 7) % 32) / 31),
+							cy: computeSize * (0.43 + 0.14 * ((bi * 11) % 32) / 31),
+							signedAmount: bi % 2 ? 0.0028 : -0.0035,
+							minHeight: 0.01, maxHeight: 0.45, radius: EROSION.BRUSH_RADIUS,
+						});
+					}
+				var cpuDeltas = new Float64Array(brushCases.length);
+			var cpuBatchStart = performance.now();
+			for (var bi = 0; bi < brushCases.length; bi++) {
+				var brush = brushCases[bi];
+				cpuDeltas[bi] = EROSION.applyBrush(cpuBrushLedger, cpuBrushMap, brush.cx, brush.cy,
+					brush.signedAmount, brush.minHeight, brush.maxHeight, brush.radius);
+			}
+			var cpuBatchMs = performance.now() - cpuBatchStart;
+			var smoothEr = EROSION.create(computeSize, computeSize);
+			var smoothSim = {
+				cx: 0, cy: 0, hx: 1, hy: 1,
+				nx: new Float32Array([-0.18, -0.18, 0.18, 0.18]),
+				ny: new Float32Array([-2, 2, -2, 2]),
+				ea: new Uint32Array([0, 2]), eb: new Uint32Array([1, 3]),
+				eL: new Int32Array([0, 0]), eR: new Int32Array([-1, -1]),
+				ealive: new Uint8Array([1, 1]), friver: new Uint8Array([1]),
+				map: cpuBrushMap,
+				params: { bedSmooth: 0.08, bankSlump: 0.04 },
+			};
+			EROSION.updateWetMask(smoothEr, smoothSim);
+			var smoothWetCells = 0;
+			for (var sm = 0; sm < computeCount; sm++) smoothWetCells += smoothEr.wetMask[sm] ? 1 : 0;
+			var smoothing = { wetMask: smoothEr.wetMask, kWet: 0.08, kSlump: 0.04, talusSlope: EROSION.TALUS_SLOPE };
+			var gpuBatchStart = performance.now();
+			var gpuBrushBatch = null, gpuBatchError = null;
+			try {
+				gpuBrushBatch = await ErosionCompute.applyBrushBatch(s.device, gpuResult.buffer, computeSize, computeSize, brushCases, smoothing);
+			} catch (batchErr) {
+				gpuBatchError = batchErr;
+			}
+			var gpuBatchWallMs = performance.now() - gpuBatchStart;
+			var cpuSmoothStart = performance.now();
+			EROSION.smoothRiverBed(cpuBrushLedger, smoothSim, 1, EROSION.TALUS_SLOPE);
+			var cpuSmoothMs = performance.now() - cpuSmoothStart;
+			var smoothMovedCells = 0;
+			for (var sm = 0; sm < computeCount; sm++) smoothMovedCells += cpuBrushLedger.delta[sm] !== 0 ? 1 : 0;
+			ctx.note('timing', 'GPU terrain transaction observation (load-dependent, includes readback; not a CPU/GPU comparison): '
+				+ brushCases.length + ' ordered carve/deposit edits + wet-bed smoothing/slumping, one submit: '
+				+ gpuBatchWallMs.toFixed(3) + ' ms · CPU oracle measured separately: ' + (cpuBatchMs + cpuSmoothMs).toFixed(3) + ' ms');
+			if (gpuBatchError) {
+				ctx.check('terrain', 'GPU 32-edit carve/deposit batch matches CPU terrain + ledger', false, gpuBatchError.message);
+			} else {
+				var brushMaxDiff = 0, brushFinite = true, ledgerMaxDiff = 0, cpuLedgerTotal = 0, gpuLedgerTotal = 0;
+				for (var bh = 0; bh < computeCount; bh++) {
+					if (!Number.isFinite(gpuBrushBatch.heights[bh])) brushFinite = false;
+					var diffH = Math.abs(gpuBrushBatch.heights[bh] - cpuBrushMap.heights[bh]);
+					if (diffH > brushMaxDiff) brushMaxDiff = diffH;
+				}
+				for (var bd = 0; bd < brushCases.length; bd++) {
+					var ledgerDiff = Math.abs(gpuBrushBatch.measured[bd] - cpuDeltas[bd]);
+					if (ledgerDiff > ledgerMaxDiff) ledgerMaxDiff = ledgerDiff;
+					cpuLedgerTotal += cpuDeltas[bd];
+					gpuLedgerTotal += gpuBrushBatch.measured[bd];
+				}
+				var totalLedgerDiff = Math.abs(gpuLedgerTotal - cpuLedgerTotal);
+				var brushBatchOk = brushFinite && smoothWetCells > 0 && smoothMovedCells > 0
+					&& brushMaxDiff <= 2e-6 && ledgerMaxDiff <= 2e-6 && totalLedgerDiff <= 2e-5;
+				ctx.check('terrain', 'GPU 32-edit erosion + wet-bed smoothing matches CPU terrain + ledger', brushBatchOk,
+					'wet cells ' + smoothWetCells + ' · smoothed cells ' + smoothMovedCells
+					+ ' · max height Δ ' + brushMaxDiff.toExponential(3) + ' · max per-edit ledger Δ ' + ledgerMaxDiff.toExponential(3)
+					+ ' · total ledger Δ ' + totalLedgerDiff.toExponential(3));
+			}
+
+			// Couple the GPU transaction to actual production particle sediment exchange.
+			// Capture each brush emitted by EROSION.exchangeParticle, run the CPU terrain
+			// update, then replay that same ordered transaction (plus its real wet mask)
+			// from the pre-step resident map and compare both terrain and sediment ledger.
+			var particleSim = SIM.create(536, 1048,
+				Object.assign(SIM.defaultParams(), SIM.erosionDefaults()), 29);
+			particleSim.reset('erosion');
+			var particleInitial = new Float32Array(particleSim.map.heights);
+			var particleErosion = particleSim.erosion;
+			EROSION.beginGpuCapture(particleErosion);
+			var particleParams = particleSim.params;
+			var particleCount = 12;
+			var particleSedimentFinite = true;
+			for (var pi = 0; pi < particleCount; pi++) {
+				var deposit = pi >= particleCount / 2;
+				var particle = {
+					x: particleSim.cx + ((pi % 4) - 1.5) * 16,
+					y: particleSim.cy + (Math.floor(pi / 4) - 1) * 12,
+					vx: 68, vy: 14, bend: pi % 2 ? 0.12 : -0.12,
+					bankW: 0, bankX: 0, bankY: 0,
+					sediment: deposit ? particleParams.sedimentCapacity * 1.5 : 0,
+				};
+				EROSION.exchangeParticle(particleErosion, particleSim, particle, particleParams.maxSpeed * 0.8, 0.05);
+				if (!Number.isFinite(particle.sediment)) particleSedimentFinite = false;
+			}
+			EROSION.smoothRiverBed(particleErosion, particleSim, 0.05, EROSION.TALUS_SLOPE);
+			var particleCapture = EROSION.endGpuCapture(particleErosion);
+			var particleGpuBuffer = null;
+			var particleTransactionError = null;
+			var particleGpuResult = null;
+			try {
+				if (particleCapture.unsupported) throw new Error('particle path emitted unsupported brush/clamp mode');
+				if (!particleCapture.brushes.length || !particleCapture.smoothing) throw new Error('particle exchange produced no replayable terrain transaction');
+				particleGpuBuffer = s.device.createBuffer({
+					size: particleInitial.byteLength,
+					usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+					label: 'particle-erosion-transaction-test',
+				});
+				s.device.queue.writeBuffer(particleGpuBuffer, 0, particleInitial);
+				particleGpuResult = await ErosionCompute.applyBrushBatch(s.device, particleGpuBuffer,
+					particleSim.map.nx, particleSim.map.ny, particleCapture.brushes, particleCapture.smoothing);
+			} catch (particleErr) {
+				particleTransactionError = particleErr;
+			}
+			var particlePass = false, particleDetail = '';
+			if (particleTransactionError) {
+				particleDetail = particleTransactionError.message;
+			} else {
+				var particleHeightDiff = 0, particleLedgerDiff = 0, particleWet = 0, particleMoved = 0;
+				for (var ph = 0; ph < particleGpuResult.heights.length; ph++) {
+					particleHeightDiff = Math.max(particleHeightDiff,
+						Math.abs(particleGpuResult.heights[ph] - particleSim.map.heights[ph]));
+					particleWet += particleCapture.smoothing.wetMask[ph] ? 1 : 0;
+					particleMoved += particleErosion.delta[ph] !== 0 ? 1 : 0;
+				}
+				for (var pl = 0; pl < particleCapture.brushes.length; pl++) {
+					particleLedgerDiff = Math.max(particleLedgerDiff,
+						Math.abs(particleGpuResult.measured[pl] - particleCapture.brushes[pl].measured));
+				}
+				particlePass = particleSedimentFinite && particleWet > 0 && particleMoved > 0
+					&& particleHeightDiff <= 2e-6 && particleLedgerDiff <= 2e-6;
+				particleDetail = 'particle exchanges ' + particleCount + ' · brush transactions ' + particleCapture.brushes.length
+					+ ' · wet/smoothed cells ' + particleWet + '/' + particleMoved
+					+ ' · max terrain Δ ' + particleHeightDiff.toExponential(3)
+					+ ' · max particle-ledger Δ ' + particleLedgerDiff.toExponential(3);
+			}
+			ctx.check('terrain', 'GPU transaction replays production particle sediment + bed smoothing', particlePass, particleDetail);
+			if (particleGpuBuffer) particleGpuBuffer.destroy();
+				} catch (err) {
+					ctx.check('terrain', 'production HTEX consumes GPU-resident height buffer', false, err.message);
+				} finally {
+					if (scaleRenderer) scaleRenderer.dispose();
+					if (scaleTarget) scaleTarget.dispose();
+				}
+			}
+			if (gpuResult) gpuResult.dispose();
 			var c = pxAt(img.rgba, W, W >> 1, H >> 1);
 			ctx.check('terrain', 'flat h=0 → ramp base (16,26,36)', nearPx(c, [16, 26, 36], 3), 'got ' + c.join(','));
 			hr.render(target, flatTop, flatTop, 0, 0, 0, null);
@@ -264,6 +531,22 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 		for (var i = 0; i < rgba.length; i += 4) { out[i] = rgba[i + 2]; out[i + 1] = rgba[i + 1]; out[i + 2] = rgba[i]; out[i + 3] = rgba[i + 3]; }
 		return out;
 	}
+	async function readGpuHeightBuffer(device, buffer, count) {
+		var bytes = count * Float32Array.BYTES_PER_ELEMENT;
+		var readback = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+		try {
+			var encoder = device.createCommandEncoder({ label: 'terrain-mirror-validation-readback' });
+			encoder.copyBufferToBuffer(buffer, 0, readback, 0, bytes);
+			device.queue.submit([encoder.finish()]);
+			await readback.mapAsync(GPUMapMode.READ);
+			var values = new Float32Array(count);
+			values.set(new Float32Array(readback.getMappedRange(), 0, count));
+			readback.unmap();
+			return values;
+		} finally {
+			readback.destroy();
+		}
+	}
 	async function renderProduction(ctx, scene, W, H, simW, simH, params, thumbLabel) {
 		var canvas = document.createElement('canvas');
 		canvas.width = W; canvas.height = H;
@@ -274,13 +557,72 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 		BrowserTest.hookDevice(renderer.device);
 		var sim = SIM.create(simW, simH, params, 99);
 		sim.reset(scene);
-		for (var f = 0; f < 45; f++) { scriptSim(sim, f); sim.frame(1 / 60); }
 		// present into a harness offscreen target instead of the swapchain (swapchains lack COPY_SRC)
 		var target = WebGPUHarness.createOffscreenTarget(renderer.device, renderer.format, W, H);
 		renderer.ctx = { configure: function () {}, getCurrentTexture: function () { return { createView: function () { return target.view; } }; } };
 		var view = { scale: Math.min(W / sim.W, H / sim.H), ox: 0, oy: 0, dpr: 1, w: W, h: H };
 		view.ox = (W - sim.W * view.scale) * 0.5; view.oy = (H - sim.H * view.scale) * 0.5;
 		var opts = { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false };
+		if (SIM.isRiverScene(scene)) {
+			var resident = null;
+			try {
+				resident = await HeightmapCompute.generate(renderer.device, sim.map.nx, sim.map.ny,
+					sim.mapSeed, sim.mapNoise, { gradients: MAP.GRADIENTS, retainGpuBuffer: true });
+				sim.map.gpuHeightmap = {
+					device: resident.device, buffer: resident.buffer,
+					nx: resident.nx, ny: resident.ny, mapVersion: sim.mapVersion,
+				};
+				renderer.render(sim, view, opts);
+				await renderer.device.queue.onSubmittedWorkDone();
+				var directShot = await target.readPixels();
+				sim.map.gpuHeightmap = null;
+				renderer.render(sim, view, opts);
+				await renderer.device.queue.onSubmittedWorkDone();
+				var uploadedShot = await target.readPixels();
+				var directDiff = BrowserTest.diffPixels(directShot.rgba, uploadedShot.rgba);
+				var directTolerance = Math.max(32, Math.ceil(directDiff.pixels * 0.0001));
+				var directMatches = directDiff.diffPx <= directTolerance && directDiff.maxAbs <= 1;
+				ctx.check('visual', scene + ' production renderer consumes resident GPU height buffer', directMatches,
+					'diffPx ' + directDiff.diffPx + '/' + directDiff.pixels + ' (≤' + directTolerance + ') · max channel Δ ' + directDiff.maxAbs);
+				if (SIM.isErosionScene(scene)) {
+					// The first CPU-backed draw armed the recorder. Let the production particle
+					// exchange and bed smoother modify the map, then require renderer to replay
+					// that change on its resident storage buffer without a CPU terrain upload.
+					for (var ri = 0; ri < 12; ri++) {
+						var deposit = ri >= 6;
+						var rp = {
+							x: sim.cx + ((ri % 4) - 1.5) * 16,
+							y: sim.cy + (Math.floor(ri / 4) - 1) * 12,
+							vx: 68, vy: 14, bend: ri % 2 ? 0.12 : -0.12,
+							bankW: 0, bankX: 0, bankY: 0,
+							sediment: deposit ? sim.params.sedimentCapacity * 1.5 : 0,
+					};
+						EROSION.exchangeParticle(sim.erosion, sim, rp, sim.params.maxSpeed * 0.8, 0.05);
+					}
+					EROSION.smoothRiverBed(sim.erosion, sim, 0.05, EROSION.TALUS_SLOPE);
+					sim.mapVersion++;
+					sim.erosion.dirty = false;
+					renderer.render(sim, view, opts);
+					await renderer.device.queue.onSubmittedWorkDone();
+					var mirrorRead = await readGpuHeightBuffer(renderer.device, renderer.hTex, sim.map.heights.length);
+					var mirrorMaxDiff = 0;
+					for (var mi = 0; mi < mirrorRead.length; mi++) {
+						mirrorMaxDiff = Math.max(mirrorMaxDiff, Math.abs(mirrorRead[mi] - sim.map.heights[mi]));
+					}
+					var mirrorPass = renderer.lastTerrainReplay && renderer.lastTerrainBrushCount > 0
+						&& renderer.lastTerrainSmooth && mirrorMaxDiff <= 2e-6;
+					ctx.check('visual', scene + ' renderer replays particle terrain to resident GPU mirror', mirrorPass,
+						'GPU brush transactions ' + renderer.lastTerrainBrushCount + ' · smoothing ' + renderer.lastTerrainSmooth
+						+ ' · max CPU/GPU height Δ ' + mirrorMaxDiff.toExponential(3));
+				}
+			} catch (err) {
+				sim.map.gpuHeightmap = null;
+				ctx.check('visual', scene + ' production renderer consumes resident GPU height buffer', false, err.message);
+			} finally {
+				if (resident) resident.dispose();
+			}
+		}
+		for (var f = 0; f < 45; f++) { scriptSim(sim, f); sim.frame(1 / 60); }
 		var t0 = performance.now();
 		renderer.render(sim, view, opts);
 		var submitMs = performance.now() - t0;
@@ -344,7 +686,7 @@ execution; GPU execution is the timestamp-query line where the adapter offers it
 			{ id: 'all', label: 'Run all checks', desc: 'device + sim + terrain + visual' },
 			{ id: 'device', label: 'Run device', desc: 'adapter, device, production shader compilation' },
 			{ id: 'sim', label: 'Run sim (CPU)', desc: 'sim invariants + CPU frame timing' },
-			{ id: 'terrain', label: 'Run terrain (GPU)', desc: 'WGSL_HTEX oracles + GPU timing' },
+			{ id: 'terrain', label: 'Run terrain (GPU)', desc: 'P2 compute + carve/deposit brush oracles vs CPU' },
 			{ id: 'visual', label: 'Run visual', desc: 'production renderer offscreen readback' },
 		],
 		run: run,

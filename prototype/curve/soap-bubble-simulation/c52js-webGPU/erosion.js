@@ -43,6 +43,26 @@ const EROSION = {
 			deposited: 0,
 			exported: 0,
 			dirty: false,
+			gpuCapture: false,
+			gpuBrushes: null,
+			gpuSmoothing: null,
+			gpuCaptureUnsupported: false,
+		};
+	},
+
+	beginGpuCapture(er) {
+		er.gpuCapture = true;
+		er.gpuBrushes = [];
+		er.gpuSmoothing = null;
+		er.gpuCaptureUnsupported = false;
+	},
+
+	endGpuCapture(er) {
+		er.gpuCapture = false;
+		return {
+			brushes: er.gpuBrushes || [],
+			smoothing: er.gpuSmoothing,
+			unsupported: er.gpuCaptureUnsupported,
 		};
 	},
 
@@ -170,6 +190,15 @@ const EROSION = {
 		}
 		if (measured !== 0)
 			er.dirty = true;
+		if (er.gpuCapture && measured !== 0) {
+			if (clampBudget || r > 7 || er.gpuBrushes.length >= 256) {
+				er.gpuCaptureUnsupported = true;
+			} else if (!er.gpuCaptureUnsupported) {
+				er.gpuBrushes.push({
+					cx: x, cy: y, signedAmount, minHeight, maxHeight, radius: r, measured,
+				});
+			}
+		}
 		return measured;
 	},
 
@@ -411,6 +440,16 @@ const EROSION = {
 		}
 		if (moved)
 			er.dirty = true;
+		if (er.gpuCapture) {
+			if (er.gpuSmoothing) {
+				er.gpuCaptureUnsupported = true;
+			} else {
+				er.gpuSmoothing = {
+					wetMask: new Uint8Array(wet),
+					kWet, kSlump, talusSlope,
+				};
+			}
+		}
 	},
 
 	measure(er, sim) {

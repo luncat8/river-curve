@@ -110,6 +110,9 @@
 				var start = view.getBigUint64(0, true);
 				var end = view.getBigUint64(8, true);
 				readBuffer.unmap();
+				// Some drivers quantize short passes to identical timestamps. Do not publish
+				// that as a measured 0 ms; null means the interval is below effective resolution.
+				if (end <= start) return null;
 				return Number(end - start) / 1000000;
 			},
 			dispose: function () {
@@ -154,10 +157,13 @@
 				rowsPerImage: height
 			};
 			if (!destination.buffer) throw new Error('readPixels: GPUImageCopyBuffer.buffer was not initialized');
+			// The third argument is GPUExtent3D (width/height/depthOrArrayLayers), not
+			// GPUImageCopyTexture (origin/size). A `size` member leaves required `width`
+			// undefined and triggers the same WebIDL TypeError in real browsers.
 			encoder.copyTextureToBuffer(
 				{ texture: texture },
 				destination,
-				{ offset: 0, size: [width, height, 1] });
+				{ width: width, height: height, depthOrArrayLayers: 1 });
 			device.queue.submit([encoder.finish()]);
 			if (device.queue && typeof device.queue.onSubmittedWorkDone === 'function') {
 				await device.queue.onSubmittedWorkDone();
