@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Channel Network with Intersections</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #222; }
+  h1 { font-size: 1.4em; margin: 4px 0 10px; }
+  .panel { background: #fff; border: 1px solid #ccd; padding: 10px; margin-bottom: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
+  button { padding: 5px 12px; cursor: pointer; border: 1px solid #ccd; background: #fff; font-size: 0.9em; margin-right: 4px; }
+  button:hover { background: #eef2f8; }
+  button.primary { background: #3a7bd5; color: #fff; border-color: #3a7bd5; }
+  button.primary:hover { background: #2a5fb5; }
+  button.active { background: #3a7bd5; color: #fff; border-color: #3a7bd5; }
+  label { font-size: 0.9em; display: inline-flex; align-items: center; gap: 4px; }
+  input[type=number] { width: 76px; padding: 2px 4px; border: 1px solid #ccd; }
+  canvas { border: 1px solid #ccd; background: #fafafa; display: block; max-width: 100%; height: auto; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+  th, td { border: 1px solid #ccd; padding: 4px 6px; text-align: center; font-size: 0.88em; }
+  th { background: #eef2f8; }
+  .note { font-size: 0.85em; color: #555; margin-top: 6px; }
+  .info { color: #1f618d; font-size: 0.9em; margin: 4px 0; }
+  .warn { color: #b03a2e; font-size: 0.9em; margin: 4px 0; }
+  .tooltip { position: fixed; background: rgba(0,0,0,0.85); color: #fff; padding: 5px 9px; border-radius: 4px; font-size: 0.82em; pointer-events: none; z-index: 100; line-height: 1.5; }
+</style>
+</head>
+<body>
+
+<h1>Draw a channel network</h1>
+
+<div id="bar" class="panel">
+  <div class="row">
+    <button class="modeBtn active" data-mode="draw">Draw channel</button>
+    <button class="modeBtn" data-mode="inlet">Set inlet</button>
+    <button class="modeBtn" data-mode="outlet">Set outlet</button>
+    <button onclick="autoNodesAndCompute()">Auto nodes</button>
+    <button onclick="undo()">Undo stroke</button>
+    <button onclick="clearAll()">Clear all</button>
+  </div>
+  <div class="row">
+    <label>Total Q [m³/s] <input id="Qtot" type="number" value="120"></label>
+    <label>Brush width [m] <input id="brushW" type="number" value="40"></label>
+    <label>Depth [m] <input id="depth" type="number" value="2.5" step="0.1"></label>
+    <label>Manning n <input id="nBase" type="number" value="0.03" step="0.001"></label>
+    <label>k<sub>c</sub> <input id="kc" type="number" value="2" step="0.5"></label>
+    <label>Scale [m per px] <input id="scale" type="number" value="2" step="0.5"></label>
+    <label><input type="checkbox" id="showFlow" checked> Flow colors</label>
+    <label><input type="checkbox" id="showArrows" checked> Arrows</label>
+    <label><input type="checkbox" id="showLabels" checked> Labels</label>
+    <button id="export" class="primary">Export PNG</button>
+  </div>
+</div>
+
+<canvas id="cv" width="1000" height="620"></canvas>
+<div id="res" class="panel"></div>
+<div class="tooltip" id="tooltip" style="display:none"></div>
+
+<script>
+'use strict';
+
+const cv  = document.getElementById("cv");
+const ctx = cv.getContext("2d");
+const tooltip = document.getElementById("tooltip");
+
+const SNAP       = 60;   // px : stroke end capture radius at inlet/outlet
+const MERGE      = 10;   // px : node merge radius
+const NODE_GRAB  = 22;   // px : drag radius for inlet/outlet
+const RESAMPLE   = 15;   // px : stroke resampling step for graph
+const SMOOTH_SUB = 6;    // render smoothing subdivision
+
+let mode = "draw";
+let strokes = [];        // { pts: [{x,y}], W }
+let current = null, drawing = false, dragNode = null;
+let inlet = null, outlet = null;
+let messages = [];
+
+/* Graph state, rebuilt on every compute() */
+let nodesG = [], edges = [], adj = [], nIn = -1, nOut = -1;
+let interCount = 0;
+let junctionNames = new Map();
+
+const val  = id => parseFloat(document.getElementById(id).value);
+const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+/* ---------- Mode buttons ---------- */
+document.querySelectorAll(".modeBtn").forEach(b => {
+  b.onclick = () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll(".modeBtn").forEach(x => x.classList.toggle("active", x === b));
+  };
+});
+
+/* ---------- Pointer input ---------- */
+function pos(e) {
+  const r = cv.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) * cv.width  / r.width,
+    y: (e.clientY - r.top ) * cv.height / r.height
+  };
+}
+
+cv.onpointerdown = e => {
+  const p = pos(e);
+  if (inlet  && dist(p, inlet ) < NODE_GRAB) { dragNode = "inlet";  cv.setPointerCapture(e.pointerId); return; }
+  if (outlet && dist(p, outlet) < NODE_GRAB) { dragNode = "outlet"; cv.setPointerCapture(e.pointerId); return; }
+
+  if (mode === "inlet")       { inlet  = p; compute(); }
+  else if (mode === "outlet") { outlet = p; compute(); }
+  else {
+    drawing = true;
+    current = { pts: [p], W: val("brushW") };
+    cv.setPointerCapture(e.pointerId);
+  }
+  draw();
+};
+
+cv.onpointermove = e => {
+  const p = pos(e);
+  if (dragNode) {
+    if (dragNode === "inlet") inlet = p; else outlet = p;
+    draw(); return;
+  }
+  if (!drawing) return;
+  const last = current.pts[current.pts.length - 1];
+  if (dist(p, last) > 2) { current.pts.push(p); draw(); }
+};
+
+cv.onpointerup = () => {
+  if (dragNode) { dragNode = null; compute(); return; }
+  if (!drawing) return;
+  drawing = false;
+  if (current.pts.length > 3) strokes.push(current);
+  current = null;
+  compute();
+};
+
+function undo()     { strokes.pop(); compute(); }
+function clearAll() { strokes = []; inlet = null; outlet = null; compute(); }
+
+/* ---------- Auto node placement ---------- */
+function autoNodes() {
+  const ends = [];
+  strokes.forEach(s => ends.push(s.pts[0], s.pts[s.pts.length - 1]));
+  if (ends.length < 2) return false;
+  const clusters = [];
+  ends.forEach(p => {
+    const c = clusters.find(c => dist(p, c) < SNAP);
+    if (c) { c.n++; c.x += (p.x - c.x) / c.n; c.y += (p.y - c.y) / c.n; }
+    else clusters.push({ x: p.x, y: p.y, n: 1 });
+  });
+  clusters.sort((a, b) => b.n - a.n);
+  if (clusters.length < 2) return false;
+  const [a, b] = clusters;
+  if (a.x <= b.x) { inlet = { x: a.x, y: a.y }; outlet = { x: b.x, y: b.y }; }
+  else            { inlet = { x: b.x, y: b.y }; outlet = { x: a.x, y: a.y }; }
+  return true;
+}
+
+function autoNodesAndCompute() {
+  if (autoNodes()) {
+    messages = ["Nodes placed at the most common stroke ends. Drag the INLET / OUTLET markers to adjust."];
+    compute(true);
+  } else {
+    messages = ["Automatic placement needs at least two separate stroke ends."];
+    clearResults(); draw(); renderResults(null);
+  }
+}
+
+/* ============================================================
+   Geometry
+   ============================================================ */
+
+function resample(pts, step) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++)
+    if (dist(pts[i], out[out.length - 1]) >= step) out.push(pts[i]);
+  if (out.length < 2) out.push(pts[pts.length - 1]);
+  return out;
+}
+
+function segInt(p1, p2, p3, p4) {
+  const rx = p2.x - p1.x, ry = p2.y - p1.y;
+  const sx = p4.x - p3.x, sy = p4.y - p3.y;
+  const den = rx * sy - ry * sx;
+  if (Math.abs(den) < 1e-9) return null;
+  const qx = p3.x - p1.x, qy = p3.y - p1.y;
+  const t = (qx * sy - qy * sx) / den;
+  const u = (qx * ry - qy * rx) / den;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return { t, u, x: p1.x + t * rx, y: p1.y + t * ry };
+}
+
+function closestOnSeg(p, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y;
+  const L2 = vx * vx + vy * vy;
+  if (L2 < 1e-9) return { t: 0, d: dist(p, a), x: a.x, y: a.y };
+  let t = ((p.x - a.x) * vx + (p.y - a.y) * vy) / L2;
+  t = Math.max(0, Math.min(1, t));
+  const x = a.x + t * vx, y = a.y + t * vy;
+  return { t, d: Math.hypot(p.x - x, p.y - y), x, y };
+}
+
+function addNode(p, r) {
+  for (let i = 0; i < nodesG.length; i++)
+    if (dist(nodesG[i], p) < r) return i;
+  nodesG.push({ x: p.x, y: p.y });
+  return nodesG.length - 1;
+}
+
+function endNode(p) {
+  if (nIn  >= 0 && dist(p, inlet ) < SNAP) return nIn;
+  if (nOut >= 0 && dist(p, outlet) < SNAP) return nOut;
+  return addNode(p, MERGE);
+}
+
+/* ============================================================
+   Graph construction
+   ============================================================ */
+
+function buildGraph(sc, d, nb, kc) {
+  nodesG = []; edges = []; adj = []; interCount = 0;
+  junctionNames = new Map();
+
+  nIn  = inlet  ? addNode(inlet,  0.5) : -1;
+  nOut = outlet ? addNode(outlet, 0.5) : -1;
+  if (nIn < 0 || nOut < 0 || nIn === nOut) return { ok: false };
+
+  const ps   = strokes.map(s => resample(s.pts, RESAMPLE));
+  const cuts = ps.map(() => []);
+  const endIds = ps.map(P => [endNode(P[0]), endNode(P[P.length - 1])]);
+
+  ps.forEach((P, i) => {
+    cuts[i].push({ k: 0,            id: endIds[i][0] });
+    cuts[i].push({ k: P.length - 1, id: endIds[i][1] });
+  });
+
+  /* T-junctions: a stroke endpoint landing on another stroke */
+  for (let i = 0; i < ps.length; i++) {
+    for (let e = 0; e < 2; e++) {
+      const p  = e === 0 ? ps[i][0] : ps[i][ps[i].length - 1];
+      const id = endIds[i][e];
+      for (let k = 0; k < ps.length; k++) {
+        if (k === i) continue;
+        const Q = ps[k];
+        for (let j = 0; j < Q.length - 1; j++) {
+          const pr = closestOnSeg(p, Q[j], Q[j + 1]);
+          if (pr.d < MERGE) cuts[k].push({ k: j + pr.t, id });
+        }
+      }
+    }
+  }
+
+  /* Proper crossings between different strokes */
+  const interNodes = new Set();
+  for (let i = 0; i < ps.length; i++) {
+    for (let k = i + 1; k < ps.length; k++) {
+      const A = ps[i], B = ps[k];
+      for (let j = 0; j < A.length - 1; j++) {
+        for (let l = 0; l < B.length - 1; l++) {
+          const r = segInt(A[j], A[j + 1], B[l], B[l + 1]);
+          if (!r) continue;
+          const id = addNode({ x: r.x, y: r.y }, MERGE);
+          cuts[i].push({ k: j + r.t, id });
+          cuts[k].push({ k: l + r.u, id });
+          interNodes.add(id);
+        }
+      }
+    }
+  }
+  interCount = interNodes.size;
+
+  /* Split strokes into edges */
+  ps.forEach((P, i) => {
+    const cs = cuts[i].slice().sort((a, b) => a.k - b.k);
+    for (let c = 0; c < cs.length - 1; c++) {
+      const A = cs[c], B = cs[c + 1];
+      if (A.id === B.id) continue;
+
+      const pts = [nodesG[A.id]];
+      if (A.k > 0 && A.k < P.length - 1 && Math.floor(A.k) !== A.k) {
+        const j = Math.floor(A.k), t = A.k - j;
+        pts.push({ x: P[j].x + t * (P[j + 1].x - P[j].x),
+                   y: P[j].y + t * (P[j + 1].y - P[j].y) });
+      }
+      for (let j = Math.floor(A.k) + 1; j < B.k; j++)
+        if (j > 0 && j < P.length) pts.push(P[j]);
+      if (B.k > 0 && B.k < P.length - 1 && Math.floor(B.k) !== B.k) {
+        const j = Math.floor(B.k), t = B.k - j;
+        pts.push({ x: P[j].x + t * (P[j + 1].x - P[j].x),
+                   y: P[j].y + t * (P[j + 1].y - P[j].y) });
+      }
+      pts.push(nodesG[B.id]);
+
+      let Lpx = 0, turn = 0, prevH = null;
+      for (let q = 1; q < pts.length; q++) {
+        Lpx += dist(pts[q], pts[q - 1]);
+        const h = Math.atan2(pts[q].y - pts[q - 1].y, pts[q].x - pts[q - 1].x);
+        if (prevH !== null) {
+          let dh = h - prevH;
+          while (dh >  Math.PI) dh -= 2 * Math.PI;
+          while (dh < -Math.PI) dh += 2 * Math.PI;
+          turn += Math.abs(dh);
+        }
+        prevH = h;
+      }
+      if (Lpx < 1) continue;
+
+      const L  = Lpx * sc;
+      const W  = strokes[i].W;
+      const Rc = turn < 0.15 ? 0 : L / turn;
+      const A_ = W * d;
+      const R  = A_ / (W + 2 * d);
+      const nEffv = nb * (Rc > 0 ? 1 + kc * (W / Rc) : 1);
+      const K  = A_ * Math.pow(R, 2 / 3) / (nEffv * Math.sqrt(L));
+
+      edges.push({
+        a: A.id, b: B.id, pts, stroke: i, W, L, Rc, turn,
+        nEff: nEffv, K, active: false, Q: 0, dir: null, name: null,
+        share: 0, v: 0
+      });
+    }
+  });
+
+  /* Adjacency */
+  adj = nodesG.map(() => []);
+  edges.forEach((e, idx) => {
+    if (e.a !== e.b) { adj[e.a].push(idx); adj[e.b].push(idx); }
+  });
+
+  /* Reachability from inlet */
+  const seen = new Array(nodesG.length).fill(false);
+  const queue = [nIn];
+  seen[nIn] = true;
+  while (queue.length) {
+    const v = queue.shift();
+    adj[v].forEach(ei => {
+      const e = edges[ei];
+      const w = e.a === v ? e.b : e.a;
+      if (!seen[w]) { seen[w] = true; queue.push(w); }
+    });
+  }
+  if (!seen[nOut]) return { ok: false };
+
+  edges.forEach(e => { e.active = (e.a !== e.b) && seen[e.a] && seen[e.b]; });
+
+  /* Names */
+  let cc = 0;
+  edges.forEach(e => { if (e.active) e.name = "C" + (++cc); });
+  let jc = 0;
+  for (let v = 0; v < nodesG.length; v++) {
+    if (v === nIn || v === nOut) continue;
+    if (adj[v].some(ei => edges[ei].active)) junctionNames.set(v, "J" + (++jc));
+  }
+
+  return { ok: true, seen };
+}
+
+/* ============================================================
+   Hydraulics
+   ============================================================ */
+
+function flowAB(e, h) {
+  const dh = h[e.a] - h[e.b];
+  return Math.sign(dh) * e.K * Math.sqrt(Math.abs(dh));
+}
+
+function netIn(v, h) {
+  let s = 0;
+  for (const ei of adj[v]) {
+    const e = edges[ei];
+    if (!e.active) continue;
+    const q = flowAB(e, h);
+    s += (e.b === v) ? q : -q;
+  }
+  return s;
+}
+
+function solveAt(Hin, internal) {
+  const h = new Float64Array(nodesG.length);
+  h[nIn] = Hin;
+  h[nOut] = 0;
+  internal.forEach(v => { h[v] = Hin * 0.5; });
+
+  for (let sweep = 0; sweep < 400; sweep++) {
+    let maxd = 0;
+    for (const v of internal) {
+      let lo = 0, hi = Hin;
+      const old = h[v];
+      for (let it = 0; it < 40; it++) {
+        const m = 0.5 * (lo + hi);
+        h[v] = m;
+        if (netIn(v, h) > 0) lo = m; else hi = m;
+      }
+      h[v] = 0.5 * (lo + hi);
+      maxd = Math.max(maxd, Math.abs(h[v] - old));
+    }
+    if (maxd < 1e-6 * Math.max(1, Hin)) break;
+  }
+
+  let Qin = 0;
+  for (const ei of adj[nIn]) {
+    const e = edges[ei];
+    if (!e.active) continue;
+    Qin += (e.a === nIn) ? flowAB(e, h) : -flowAB(e, h);
+  }
+  return { Qin, h };
+}
+
+function solveNetwork(Qt) {
+  const internal = [];
+  for (let v = 0; v < nodesG.length; v++)
+    if (v !== nIn && v !== nOut && adj[v].some(ei => edges[ei].active)) internal.push(v);
+
+  const probe = H => solveAt(H, internal).Qin;
+
+  let hi = 1, guard = 0;
+  while (probe(hi) < Qt && guard++ < 60) hi *= 2;
+
+  let lo = 0;
+  for (let it = 0; it < 45; it++) {
+    const mid = 0.5 * (lo + hi);
+    if (probe(mid) < Qt) lo = mid; else hi = mid;
+  }
+  const Hin = 0.5 * (lo + hi);
+  const { h } = solveAt(Hin, internal);
+
+  const depth = val("depth");
+  const Qs = [];
+  edges.forEach(e => {
+    if (!e.active) { e.Q = 0; e.dir = null; return; }
+    const q = flowAB(e, h);
+    e.Q = Math.abs(q);
+    e.dir = q >= 0 ? [e.a, e.b] : [e.b, e.a];
+    e.share = Qt > 0 ? e.Q / Qt : 0;
+    e.v = e.Q / (e.W * depth);
+    e.head = h;
+    Qs.push(e.Q);
+  });
+
+  return { Hin, Qmax: Math.max(0, ...Qs), heads: h };
+}
+
+/* ============================================================
+   Analysis
+   ============================================================ */
+
+function clearResults() {
+  edges.forEach(e => { e.active = false; e.Q = 0; e.dir = null; });
+}
+
+function compute(noFallback) {
+  const sc = val("scale"), d = val("depth"), nb = val("nBase"), kc = val("kc"), Qt = val("Qtot");
+  if (!noFallback) messages = [];
+
+  let G = buildGraph(sc, d, nb, kc);
+
+  if (!G.ok && !noFallback && strokes.length && autoNodes()) {
+    messages.push("Inlet and outlet were placed at the most common stroke ends. Drag the markers to adjust.");
+    G = buildGraph(sc, d, nb, kc);
+  }
+
+  if (!inlet || !outlet) messages.push("Set both nodes, or press Auto nodes.");
+
+  if (!G.ok) {
+    if (strokes.length && inlet && outlet)
+      messages.push("No path of drawn channels joins the inlet and the outlet yet.");
+    clearResults(); draw(); renderResults(null); return;
+  }
+
+  const sol = solveNetwork(Qt);
+  draw();
+  renderResults(sol);
+}
+
+/* ============================================================
+   Rendering helpers
+   ============================================================ */
+
+/* Catmull-Rom on {x,y} */
+function crXY(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return {
+    x: 0.5 * (2*p1.x + (-p0.x + p2.x)*t + (2*p0.x - 5*p1.x + 4*p2.x - p3.x)*t2 + (-p0.x + 3*p1.x - 3*p2.x + p3.x)*t3),
+    y: 0.5 * (2*p1.y + (-p0.y + p2.y)*t + (2*p0.y - 5*p1.y + 4*p2.y - p3.y)*t2 + (-p0.y + 3*p1.y - 3*p2.y + p3.y)*t3)
+  };
+}
+
+function smoothPolyline(pts, sub) {
+  if (pts.length < 2) return pts.slice();
+  const out = [];
+  const n = pts.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(n - 1, i + 2)];
+    for (let j = 0; j < sub; j++) out.push(crXY(p0, p1, p2, p3, j / sub));
+  }
+  out.push(pts[n - 1]);
+  return out;
+}
+
+/* Turbo colormap (Perceptually uniform, good for flow) */
+const TURBO = [
+  [0.00, [48, 18, 59]],
+  [0.13, [70, 107, 227]],
+  [0.25, [36, 172, 220]],
+  [0.38, [32, 208, 141]],
+  [0.50, [122, 234, 75]],
+  [0.63, [214, 197, 47]],
+  [0.75, [251, 145, 27]],
+  [0.88, [231, 69, 9]],
+  [1.00, [122, 4, 3]]
+];
+
+function turbo(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < TURBO.length - 1; i++) {
+    const [t0, c0] = TURBO[i];
+    const [t1, c1] = TURBO[i + 1];
+    if (t <= t1) {
+      const f = (t - t0) / (t1 - t0 || 1);
+      return [c0[0] + (c1[0] - c0[0]) * f,
+              c0[1] + (c1[1] - c0[1]) * f,
+              c0[2] + (c1[2] - c0[2]) * f];
+    }
+  }
+  return TURBO[TURBO.length - 1][1];
+}
+function rgb(c) { return "rgb(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + ")"; }
+
+function drawGrid() {
+  ctx.strokeStyle = "#eef1f5";
+  ctx.lineWidth = 1;
+  for (let x = 0; x < cv.width; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cv.height); ctx.stroke();
+  }
+  for (let y = 0; y < cv.height; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cv.width, y); ctx.stroke();
+  }
+}
+
+function drawArrow(x, y, ang, size, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.7, -size * 0.6);
+  ctx.lineTo(-size * 0.7,  size * 0.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawPath(pts) {
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.stroke();
+}
+
+function drawMarker(p, txt, col) {
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(p.x, p.y, 10, 0, 2 * Math.PI); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = "bold 12px system-ui";
+  ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 3;
+  ctx.strokeText(txt, p.x + 12, p.y + 4);
+  ctx.fillStyle = "#111";
+  ctx.fillText(txt, p.x + 12, p.y + 4);
+}
+
+function drawColorbar(qmax, title) {
+  const x = cv.width - 78, y = 22, w = 18, h = 160;
+  const grad = ctx.createLinearGradient(0, y + h, 0, y);
+  for (let i = 0; i <= 20; i++) grad.addColorStop(i / 20, rgb(turbo(i / 20)));
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "#888"; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+
+  ctx.fillStyle = "#222";
+  ctx.font = "11px system-ui";
+  ctx.textAlign = "right";
+  const ys = [y, y + h / 2, y + h];
+  [qmax, qmax / 2, 0].forEach((v, i) => ctx.fillText(v.toFixed(1), x - 5, ys[i] + 4));
+  ctx.textAlign = "center";
+  ctx.font = "bold 12px system-ui";
+  ctx.fillStyle = "#111";
+  ctx.fillText(title, x + w / 2, y - 8);
+  ctx.textAlign = "left";
+}
+
+function niceRound(v) {
+  if (!isFinite(v) || v <= 0) return 1;
+  const exp = Math.floor(Math.log10(v));
+  const base = Math.pow(10, exp);
+  const m = v / base;
+  const nice = m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10;
+  return nice * base;
+}
+
+function drawScaleBar() {
+  const sc = val("scale");
+  const nice = niceRound(150 * sc);
+  const px = nice / sc;
+  const x = 22, y = cv.height - 22;
+  ctx.strokeStyle = "#111"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);          ctx.lineTo(x + px, y);
+  ctx.moveTo(x, y - 5);      ctx.lineTo(x, y + 5);
+  ctx.moveTo(x + px, y - 5); ctx.lineTo(x + px, y + 5);
+  ctx.stroke();
+  ctx.fillStyle = "#111";
+  ctx.font = "bold 12px system-ui";
+  ctx.textAlign = "center";
+  ctx.fillText(nice + " m", x + px / 2, y - 9);
+  ctx.textAlign = "left";
+}
+
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  drawGrid();
+
+  const sc = val("scale");
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  /* capture radius around the inlet and outlet */
+  [inlet, outlet].forEach(p => {
+    if (!p) return;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "#c8d0da";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, SNAP, 0, 2 * Math.PI);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  });
+
+  /* raw strokes as a light grey base layer */
+  strokes.forEach(s => {
+    ctx.strokeStyle = "#c8d0da";
+    ctx.lineWidth = Math.max(1, s.W / sc * 0.6);
+    drawPath(s.pts);
+  });
+
+  const showFlow   = document.getElementById("showFlow").checked;
+  const showArrows = document.getElementById("showArrows").checked;
+  const showLabels = document.getElementById("showLabels").checked;
+
+  const activeEdges = edges.filter(e => e.active);
+  const qmax = Math.max(1e-9, ...activeEdges.map(e => e.Q || 0));
+
+  const palette = ["#3a7bd5", "#e67e22", "#27ae60", "#8e44ad", "#c0392b",
+                   "#16a085", "#d35400", "#2c3e50", "#7f8c8d", "#c2185b"];
+  let idx = 0;
+  activeEdges.forEach(e => {
+    const col = showFlow
+      ? rgb(turbo(e.Q / qmax))
+      : palette[idx % palette.length];
+    idx++;
+
+    const smooth = smoothPolyline(e.pts, SMOOTH_SUB);
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3 + 14 * (e.Q / qmax);
+    drawPath(smooth);
+
+    if (showArrows && smooth.length > 2) {
+      const mid = Math.floor(smooth.length / 2);
+      const a = smooth[Math.max(0, mid - 2)];
+      const b = smooth[Math.min(smooth.length - 1, mid + 2)];
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      const reversed = e.dir && e.dir[0] === e.b;
+      drawArrow((a.x + b.x) / 2, (a.y + b.y) / 2,
+                reversed ? ang + Math.PI : ang, 8, col);
+    }
+
+    if (showLabels && smooth.length > 2) {
+      const mid = Math.floor(smooth.length / 2);
+      const lp = smooth[mid];
+      ctx.font = "bold 12px system-ui";
+      ctx.textAlign = "left";
+      const txt = `${e.name}: ${e.Q.toFixed(1)} m³/s`;
+      ctx.strokeStyle = "rgba(255,255,255,0.95)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(txt, lp.x + 8, lp.y - 8);
+      ctx.fillStyle = "#111";
+      ctx.fillText(txt, lp.x + 8, lp.y - 8);
+    }
+  });
+
+  /* junction markers */
+  nodesG.forEach((p, v) => {
+    if (v === nIn || v === nOut) return;
+    const deg = adj[v] ? adj[v].filter(ei => edges[ei].active).length : 0;
+    if (deg >= 3) {
+      ctx.fillStyle = "#fff";
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, 2 * Math.PI);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#111";
+      ctx.font = "bold 11px system-ui";
+      ctx.fillText(junctionNames.get(v) || "", p.x + 8, p.y - 6);
+    }
+  });
+
+  /* the stroke being drawn right now */
+  if (current) {
+    ctx.strokeStyle = "#3a7bd5";
+    ctx.lineWidth = Math.max(2, current.W / sc);
+    drawPath(current.pts);
+  }
+
+  /* inlet / outlet markers */
+  drawMarker(inlet,  "INLET",  "#1e8449");
+  drawMarker(outlet, "OUTLET", "#922b21");
+
+  /* legend & scale bar */
+  if (showFlow && activeEdges.length) drawColorbar(qmax, "Q [m³/s]");
+  drawScaleBar();
+}
+
+/* ============================================================
+   Results panel
+   ============================================================ */
+
+function nodeName(v) {
+  if (v === nIn)  return "Inlet";
+  if (v === nOut) return "Outlet";
+  return junctionNames.get(v) || ("node " + v);
+}
+
+function renderResults(sol) {
+  const res = document.getElementById("res");
+  let html = "";
+  messages.forEach(m => html += `<p class="info">${m}</p>`);
+
+  if (sol) {
+    const active = edges.filter(e => e.active);
+    const junctionCount = junctionNames.size;
+    const Qin = active
+      .filter(e => e.a === nIn || e.b === nIn)
+      .reduce((s, e) => s + e.Q, 0);
+    const Qout = active
+      .filter(e => e.a === nOut || e.b === nOut)
+      .reduce((s, e) => s + e.Q, 0);
+
+    html += `<div class="row" style="gap:20px;">
+      <span><b>Head difference H</b>: ${sol.Hin.toFixed(4)} m</span>
+      <span><b>Intersections</b>: ${interCount}</span>
+      <span><b>Junctions</b>: ${junctionCount}</span>
+      <span><b>Q inlet</b>: ${Qin.toFixed(2)} m³/s</span>
+      <span><b>Q outlet</b>: ${Qout.toFixed(2)} m³/s</span>
+    </div>`;
+
+    html += `<table><thead><tr>
+      <th>Channel</th><th>Stroke</th><th>Direction</th>
+      <th>L [m]</th><th>W [m]</th><th>R<sub>c</sub> [m]</th>
+      <th>n<sub>eff</sub></th><th>Q [m³/s]</th>
+      <th>Share</th><th>v [m/s]</th>
+    </tr></thead><tbody>`;
+
+    active.forEach(e => {
+      const dirTxt = `${nodeName(e.dir[0])} → ${nodeName(e.dir[1])}`;
+      html += `<tr>
+        <td><b>${e.name}</b></td>
+        <td>${e.stroke + 1}</td>
+        <td>${dirTxt}</td>
+        <td>${e.L.toFixed(0)}</td>
+        <td>${e.W.toFixed(0)}</td>
+        <td>${e.Rc > 0 ? e.Rc.toFixed(0) : "straight"}</td>
+        <td>${e.nEff.toFixed(4)}</td>
+        <td><b>${e.Q.toFixed(2)}</b></td>
+        <td><b>${(100 * e.share).toFixed(1)} %</b></td>
+        <td>${e.v.toFixed(3)}</td>
+      </tr>`;
+    });
+    html += `</tbody></table>`;
+
+    if (junctionNames.size) {
+      const parts = [];
+      junctionNames.forEach((name, v) => parts.push(`${name} = ${sol.heads[v].toFixed(3)} m`));
+      html += `<p class="note">Node heads: ${parts.join(" · ")}</p>`;
+    }
+
+    /* diagnostics */
+    const strokeActive = strokes.map(() => false);
+    edges.forEach(e => { if (e.active) strokeActive[e.stroke] = true; });
+    const deadStrokes = strokeActive.map((a, i) => a ? -1 : i + 1).filter(x => x > 0);
+    if (deadStrokes.length) {
+      html += `<p class="warn">Stroke(s) ${deadStrokes.join(", ")} are not connected to the inlet→outlet network. They carry no flow and are drawn in grey.</p>`;
+    }
+
+    const zeroFlow = active.filter(e => e.Q < 1e-6);
+    if (zeroFlow.length) {
+      html += `<p class="note">${zeroFlow.length} active piece(s) carry (almost) no flow — dead-end branches.</p>`;
+    }
+  }
+
+  html += `<p class="note">Length = path length × scale. Curvature = total absolute heading change ÷ path length, converted to an equivalent radius. Width = brush width at the time of drawing. Every junction conserves flow; thicker lines carry more flow. Crossings between strokes and stroke ends landing on another stroke are both turned into junctions.</p>`;
+
+  res.innerHTML = html;
+}
+
+/* ============================================================
+   Hover tooltip
+   ============================================================ */
+
+cv.addEventListener("mousemove", e => {
+  if (!edges.length) { tooltip.style.display = "none"; return; }
+  const r = cv.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * cv.width  / r.width;
+  const my = (e.clientY - r.top ) * cv.height / r.height;
+
+  let best = null, bestD = 12;
+  for (const ed of edges) {
+    if (!ed.active) continue;
+    for (let i = 0; i < ed.pts.length - 1; i++) {
+      const pr = closestOnSeg({ x: mx, y: my }, ed.pts[i], ed.pts[i + 1]);
+      if (pr.d < bestD) { bestD = pr.d; best = ed; }
+    }
+  }
+  if (best) {
+    tooltip.innerHTML =
+      `<b>${best.name}</b><br>` +
+      `Q = ${best.Q.toFixed(2)} m³/s (${(100 * best.share).toFixed(1)} %)<br>` +
+      `L = ${best.L.toFixed(0)} m · W = ${best.W.toFixed(0)} m<br>` +
+      `v = ${best.v.toFixed(3)} m/s`;
+    tooltip.style.display = "block";
+    tooltip.style.left = (e.clientX + 14) + "px";
+    tooltip.style.top  = (e.clientY + 14) + "px";
+  } else {
+    tooltip.style.display = "none";
+  }
+});
+cv.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+
+/* ============================================================
+   Events
+   ============================================================ */
+
+document.querySelectorAll("input[type=number]").forEach(i =>
+  i.addEventListener("change", () => compute())
+);
+
+["showFlow", "showArrows", "showLabels"].forEach(id =>
+  document.getElementById(id).addEventListener("change", () => draw())
+);
+
+document.getElementById("export").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = "channel-network.png";
+  a.href = cv.toDataURL("image/png");
+  a.click();
+});
+
+/* Init */
+draw();
+renderResults(null);
+</script>
+</body>
+</html>

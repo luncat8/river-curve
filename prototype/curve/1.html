@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>River from simulation</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #222; }
+  h3 { font-size: 1.3em; margin: 4px 0 12px; }
+  .panel { background: #fff; border: 1px solid #ccd; padding: 10px; margin-bottom: 10px; }
+  textarea { width: 100%; height: 130px; font-family: monospace; font-size: 12px; padding: 6px; border: 1px solid #ccd; resize: vertical; }
+  label { margin-right: 14px; font-size: 0.9em; display: inline-flex; align-items: center; gap: 4px; }
+  input[type=number] { width: 70px; padding: 2px 4px; border: 1px solid #ccd; }
+  select { padding: 2px 4px; border: 1px solid #ccd; }
+  button { padding: 5px 12px; cursor: pointer; border: 1px solid #ccd; background: #fff; font-size: 0.9em; }
+  button:hover { background: #eef2f8; }
+  button.primary { background: #3a7bd5; color: #fff; border-color: #3a7bd5; }
+  button.primary:hover { background: #2a5fb5; }
+  canvas { border: 1px solid #ccd; background: #fafafa; display: block; max-width: 100%; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 6px; }
+  .warn { color: #b03a2e; font-size: 0.9em; }
+  .info { color: #1f618d; font-size: 0.9em; }
+  .tooltip { position: fixed; background: rgba(0,0,0,0.85); color: #fff; padding: 5px 9px; border-radius: 4px; font-size: 0.82em; pointer-events: none; z-index: 100; line-height: 1.4; }
+</style>
+</head>
+<body>
+
+<h3>River from simulation output</h3>
+
+<div class="panel">
+  <textarea id="input" placeholder="Paste the 'series w=', 'series kappa=' and 'series v=' lines here"></textarea>
+  <div class="row" style="margin-top:8px;">
+    <label>ds <input id="ds" type="number" value="1" step="0.1"></label>
+    <label>Width scale <input id="ws" type="number" value="1" step="0.1"></label>
+    <label>Subdiv <input id="sub" type="number" value="4" step="1" min="1" max="12"></label>
+    <label>Color by
+      <select id="cmode">
+        <option value="v">Velocity</option>
+        <option value="w">Width</option>
+        <option value="k">|Curvature|</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="showBanks" checked> Banks</label>
+    <label><input type="checkbox" id="showCenter" checked> Center</label>
+    <label><input type="checkbox" id="showArrows" checked> Arrows</label>
+    <label><input type="checkbox" id="showLabels"> Values</label>
+    <button id="go" class="primary">Build river</button>
+    <button id="export">Export PNG</button>
+  </div>
+</div>
+
+<canvas id="c" width="1000" height="640"></canvas>
+<div id="stats" class="panel"></div>
+
+<div class="tooltip" id="tooltip" style="display:none"></div>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const tooltip = document.getElementById("tooltip");
+
+let state = null;
+
+/* ---------- Colormaps ---------- */
+const TURBO = [
+  [0.00, [48, 18, 59]],
+  [0.13, [70, 107, 227]],
+  [0.25, [36, 172, 220]],
+  [0.38, [32, 208, 141]],
+  [0.50, [122, 234, 75]],
+  [0.63, [214, 197, 47]],
+  [0.75, [251, 145, 27]],
+  [0.88, [231, 69, 9]],
+  [1.00, [122, 4, 3]]
+];
+const BLUERED = [
+  [0.00, [34, 78, 140]],
+  [0.50, [235, 235, 235]],
+  [1.00, [170, 30, 30]]
+];
+
+function colorAt(t, stops) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i];
+    const [t1, c1] = stops[i + 1];
+    if (t <= t1) {
+      const f = (t - t0) / (t1 - t0 || 1);
+      return [c0[0] + (c1[0] - c0[0]) * f,
+              c0[1] + (c1[1] - c0[1]) * f,
+              c0[2] + (c1[2] - c0[2]) * f];
+    }
+  }
+  return stops[stops.length - 1][1];
+}
+function rgb(c) { return "rgb(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + ")"; }
+
+/* ---------- Parsing ---------- */
+function parseSeries(text, name) {
+  const re = new RegExp("^series\\s+" + name + "\\s*=");
+  const line = text.split("\n").find(l => re.test(l.trim()));
+  if (!line) return null;
+  const values = line.split("=").slice(1).join("=")
+    .replace(/[\[\]]/g, "").trim()
+    .split(/[\s,]+/).map(Number);
+  const firstNaN = values.findIndex(isNaN);
+  return firstNaN < 0 ? values : values.slice(0, firstNaN);
+}
+
+/* ---------- Resampling ---------- */
+function catmullRom(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return [
+    0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+    0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+  ];
+}
+function resampleCR(points, sub) {
+  const out = [], n = points.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(n - 1, i + 2)];
+    for (let j = 0; j < sub; j++) out.push(catmullRom(p0, p1, p2, p3, j / sub));
+  }
+  out.push(points[n - 1]);
+  return out;
+}
+function resampleLinear(arr, sub) {
+  const out = [], n = arr.length;
+  for (let i = 0; i < n - 1; i++) {
+    for (let j = 0; j < sub; j++) {
+      const f = j / sub;
+      out.push(arr[i] + (arr[i + 1] - arr[i]) * f);
+    }
+  }
+  out.push(arr[n - 1]);
+  return out;
+}
+
+/* ---------- Build ---------- */
+function build(silent) {
+  const text = document.getElementById("input").value;
+  const w = parseSeries(text, "w");
+  const k = parseSeries(text, "kappa");
+  const v = parseSeries(text, "v");
+  if (!w || !k) {
+    if (!silent) alert("Paste at least the 'series w=' and 'series kappa=' lines.");
+    return;
+  }
+
+  const ds = parseFloat(document.getElementById("ds").value) || 1;
+  const wsc = parseFloat(document.getElementById("ws").value) || 1;
+  let sub = Math.max(1, Math.min(12, parseInt(document.getElementById("sub").value) || 1));
+  const n = Math.min(w.length, k.length);
+  if (n * sub > 20000) sub = Math.max(1, Math.floor(20000 / n));
+
+  /* 1. Reconstruct centerline */
+  const center = [];
+  let x = 0, y = 0, th = 0;
+  for (let i = 0; i < n; i++) {
+    center.push([x, y]);
+    th += k[i] * ds;
+    x += Math.cos(th) * ds;
+    y += Math.sin(th) * ds;
+  }
+
+  /* 2. Resample for smooth banks */
+  const centerR = resampleCR(center, sub);
+  const wR = resampleLinear(w.slice(0, n), sub);
+  const kR = resampleLinear(k.slice(0, n), sub);
+  const vR = (v && v.length >= 2) ? resampleLinear(v.slice(0, Math.min(v.length, n)), sub) : null;
+  const m = centerR.length;
+
+  /* 3. Offset banks along the normal */
+  const left = [], right = [];
+  for (let i = 0; i < m; i++) {
+    const a = centerR[Math.max(0, i - 1)];
+    const b = centerR[Math.min(m - 1, i + 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1];
+    const len = Math.hypot(tx, ty) || 1;
+    tx /= len; ty /= len;
+    const nx = -ty, ny = tx;
+    const hw = (wR[i] * wsc) / 2;
+    left.push([centerR[i][0] + nx * hw, centerR[i][1] + ny * hw]);
+    right.push([centerR[i][0] - nx * hw, centerR[i][1] - ny * hw]);
+  }
+
+  /* 4. Fit into canvas */
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  left.concat(right).forEach(p => {
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  });
+  const pad = 40;
+  const scale = Math.min((canvas.width - 2 * pad) / (maxX - minX || 1),
+                         (canvas.height - 2 * pad) / (maxY - minY || 1));
+  const toScreen = p => [pad + (p[0] - minX) * scale,
+                         canvas.height - (pad + (p[1] - minY) * scale)];
+
+  /* 5. Arc length */
+  const arc = new Float64Array(m);
+  for (let i = 1; i < m; i++) {
+    arc[i] = arc[i - 1] + Math.hypot(centerR[i][0] - centerR[i - 1][0],
+                                     centerR[i][1] - centerR[i - 1][1]);
+  }
+
+  state = { centerR, left, right, wR, kR, vR, arc, toScreen, scale, m };
+  render();
+  renderStats(n, w, k, v);
+}
+
+/* ---------- Render ---------- */
+function render() {
+  if (!state) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawGrid();
+
+  const { centerR, left, right, wR, kR, vR, toScreen, m } = state;
+  const cmode = document.getElementById("cmode").value;
+
+  let colorData, stops, modeLabel;
+  if (cmode === "v") {
+    if (vR) { colorData = vR; stops = TURBO; modeLabel = "Velocity"; }
+    else { colorData = kR.map(Math.abs); stops = BLUERED; modeLabel = "|Curvature| (no v series)"; }
+  } else if (cmode === "w") {
+    colorData = wR; stops = BLUERED; modeLabel = "Width";
+  } else {
+    colorData = kR.map(Math.abs); stops = BLUERED; modeLabel = "|Curvature|";
+  }
+
+  let cmin = Infinity, cmax = -Infinity;
+  for (const val of colorData) { if (val < cmin) cmin = val; if (val > cmax) cmax = val; }
+  const norm = x => (cmax > cmin) ? (x - cmin) / (cmax - cmin) : 0.5;
+
+  /* Fill: one gradient quad per segment */
+  for (let i = 0; i < m - 1; i++) {
+    const q = [left[i], left[i + 1], right[i + 1], right[i]].map(toScreen);
+    const t0 = norm(colorData[i]), t1 = norm(colorData[i + 1]);
+    const gs = toScreen(centerR[i]), ge = toScreen(centerR[i + 1]);
+
+    let fillStyle;
+    if (Math.hypot(ge[0] - gs[0], ge[1] - gs[1]) < 0.01) {
+      fillStyle = rgb(colorAt(t0, stops));
+    } else {
+      const grad = ctx.createLinearGradient(gs[0], gs[1], ge[0], ge[1]);
+      grad.addColorStop(0, rgb(colorAt(t0, stops)));
+      grad.addColorStop(1, rgb(colorAt(t1, stops)));
+      fillStyle = grad;
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(q[0][0], q[0][1]);
+    for (let j = 1; j < 4; j++) ctx.lineTo(q[j][0], q[j][1]);
+    ctx.closePath();
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    /* hairline stroke hides anti-alias seams between quads */
+    ctx.strokeStyle = rgb(colorAt((t0 + t1) / 2, stops));
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+  }
+
+  /* Banks */
+  if (document.getElementById("showBanks").checked) {
+    const line = (pts, col, lw) => {
+      ctx.beginPath();
+      pts.map(toScreen).forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.stroke();
+    };
+    line(left, "#1d4e6b", 1.4);
+    line(right, "#1d4e6b", 1.4);
+  }
+
+  /* Centerline */
+  if (document.getElementById("showCenter").checked) {
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    centerR.map(toScreen).forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* Direction arrows */
+  if (document.getElementById("showArrows").checked) {
+    const step = Math.max(1, Math.floor(m / 40));
+    for (let i = step; i < m - step; i += step) {
+      const a = toScreen(centerR[i - 1]);
+      const b = toScreen(centerR[i + 1]);
+      const p = toScreen(centerR[i]);
+      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      drawArrow(p[0], p[1], ang, 6, "#0d2b45");
+    }
+  }
+
+  /* Start / end markers */
+  drawMarker(toScreen(centerR[0]), "START", "#1e8449");
+  drawMarker(toScreen(centerR[m - 1]), "END", "#922b21");
+
+  /* Legend, scale bar */
+  drawColorbar(stops, cmin, cmax, modeLabel);
+  drawScaleBar(state.scale);
+
+  /* Value labels */
+  if (document.getElementById("showLabels").checked) {
+    const step = Math.max(1, Math.floor(m / 10));
+    ctx.font = "bold 11px system-ui";
+    ctx.textAlign = "left";
+    for (let i = step; i < m - 1; i += step) {
+      const p = toScreen(centerR[i]);
+      const txt = colorData[i].toFixed(2);
+      ctx.strokeStyle = "rgba(255,255,255,0.95)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(txt, p[0] + 7, p[1] - 7);
+      ctx.fillStyle = "#111";
+      ctx.fillText(txt, p[0] + 7, p[1] - 7);
+    }
+  }
+}
+
+function drawGrid() {
+  ctx.strokeStyle = "#eef1f5";
+  ctx.lineWidth = 1;
+  for (let x = 0; x < canvas.width; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+  }
+  for (let y = 0; y < canvas.height; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+  }
+}
+
+function drawArrow(x, y, ang, size, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(ang);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(size, 0);
+  ctx.lineTo(-size * 0.7, -size * 0.6);
+  ctx.lineTo(-size * 0.7,  size * 0.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawMarker(p, txt, col) {
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(p[0], p[1], 8, 0, 2 * Math.PI); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = "bold 12px system-ui";
+  ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 3;
+  ctx.strokeText(txt, p[0] + 12, p[1] + 4);
+  ctx.fillStyle = "#111";
+  ctx.fillText(txt, p[0] + 12, p[1] + 4);
+}
+
+function drawColorbar(stops, cmin, cmax, title) {
+  const x = canvas.width - 62, y = 22, w = 18, h = 160;
+  const grad = ctx.createLinearGradient(0, y + h, 0, y);
+  for (let i = 0; i <= 20; i++) grad.addColorStop(i / 20, rgb(colorAt(i / 20, stops)));
+  ctx.fillStyle = grad;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = "#888"; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h);
+
+  ctx.fillStyle = "#222";
+  ctx.font = "11px system-ui";
+  ctx.textAlign = "right";
+  const ys = [y, y + h / 2, y + h];
+  [cmax, (cmax + cmin) / 2, cmin].forEach((v, i) => ctx.fillText(v.toFixed(2), x - 5, ys[i] + 4));
+  ctx.textAlign = "center";
+  ctx.font = "bold 12px system-ui";
+  ctx.fillStyle = "#111";
+  ctx.fillText(title, x + w / 2, y - 8);
+  ctx.textAlign = "left";
+}
+
+function drawScaleBar(scale) {
+  const nice = niceRound(120 / scale);
+  const px = nice * scale;
+  const x = 22, y = canvas.height - 22;
+  ctx.strokeStyle = "#111"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);       ctx.lineTo(x + px, y);
+  ctx.moveTo(x, y - 5);   ctx.lineTo(x, y + 5);
+  ctx.moveTo(x + px, y - 5); ctx.lineTo(x + px, y + 5);
+  ctx.stroke();
+  ctx.fillStyle = "#111";
+  ctx.font = "bold 12px system-ui";
+  ctx.textAlign = "center";
+  ctx.fillText(nice + " units", x + px / 2, y - 9);
+  ctx.textAlign = "left";
+}
+
+function niceRound(v) {
+  if (!isFinite(v) || v <= 0) return 1;
+  const exp = Math.floor(Math.log10(v));
+  const base = Math.pow(10, exp);
+  const m = v / base;
+  const nice = m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10;
+  return nice * base;
+}
+
+/* ---------- Stats ---------- */
+function renderStats(n, w, k, v) {
+  const el = document.getElementById("stats");
+  if (!state) { el.innerHTML = ""; return; }
+
+  const totalLen = state.arc[state.arc.length - 1];
+  const wSlice = w.slice(0, n), kSlice = k.slice(0, n);
+  const wmin = Math.min(...wSlice), wmax = Math.max(...wSlice);
+  const wavg = wSlice.reduce((a, b) => a + b, 0) / n;
+  const kmax = Math.max(...kSlice.map(Math.abs));
+  const rmin = kmax > 0 ? 1 / kmax : Infinity;
+
+  let html = `<div class="row" style="gap:24px;">
+    <span><b>Total length</b>: ${totalLen.toFixed(1)} units</span>
+    <span><b>Samples</b>: ${n}</span>
+    <span><b>Width</b>: ${wmin.toFixed(1)} – ${wmax.toFixed(1)} (avg ${wavg.toFixed(1)})</span>
+    <span><b>Max |κ|</b>: ${kmax.toFixed(4)} → min radius ${isFinite(rmin) ? rmin.toFixed(1) : "∞"}</span>
+  </div>`;
+
+  if (v && v.length) {
+    const vmin = Math.min(...v), vmax = Math.max(...v);
+    const vavg = v.reduce((a, b) => a + b, 0) / v.length;
+    html += `<div class="row" style="gap:24px;">
+      <span><b>Velocity</b>: ${vmin.toFixed(2)} – ${vmax.toFixed(2)} (avg ${vavg.toFixed(2)})</span>
+    </div>`;
+  } else {
+    html += `<p class="warn">No 'series v=' line found — velocity coloring is disabled.</p>`;
+  }
+  el.innerHTML = html;
+}
+
+/* ---------- Hover tooltip ---------- */
+canvas.addEventListener("mousemove", e => {
+  if (!state) return;
+  const r = canvas.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * canvas.width / r.width;
+  const my = (e.clientY - r.top) * canvas.height / r.height;
+
+  let best = -1, bestD = 16;
+  for (let i = 0; i < state.m; i++) {
+    const p = state.toScreen(state.centerR[i]);
+    const d = Math.hypot(mx - p[0], my - p[1]);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (best >= 0) {
+    const i = best;
+    const lines = [
+      `s ≈ ${state.arc[i].toFixed(1)}`,
+      `w = ${state.wR[i].toFixed(2)}`,
+      `κ = ${state.kR[i].toFixed(4)}`
+    ];
+    if (state.vR) lines.push(`v = ${state.vR[i].toFixed(2)}`);
+    tooltip.innerHTML = lines.join("<br>");
+    tooltip.style.display = "block";
+    tooltip.style.left = (e.clientX + 14) + "px";
+    tooltip.style.top = (e.clientY + 14) + "px";
+  } else {
+    tooltip.style.display = "none";
+  }
+});
+canvas.addEventListener("mouseleave", () => { tooltip.style.display = "none"; });
+
+/* ---------- Events ---------- */
+document.getElementById("go").addEventListener("click", () => build(false));
+
+document.getElementById("export").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = "river.png";
+  a.href = canvas.toDataURL("image/png");
+  a.click();
+});
+
+["ds", "ws", "sub"].forEach(id =>
+  document.getElementById(id).addEventListener("change", () => { if (state) build(true); })
+);
+["showBanks", "showCenter", "showArrows", "showLabels", "cmode"].forEach(id =>
+  document.getElementById(id).addEventListener("change", () => { if (state) render(); })
+);
+
+/* Auto-build shortly after paste */
+let timer = null;
+document.getElementById("input").addEventListener("input", () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const t = document.getElementById("input").value;
+    if (t.includes("series w") && t.includes("series kappa")) build(true);
+  }, 400);
+});
+</script>
+</body>
+</html>
