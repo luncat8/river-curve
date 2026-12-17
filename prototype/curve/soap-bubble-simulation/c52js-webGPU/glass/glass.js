@@ -128,11 +128,10 @@ const GLASS = {
 		};
 
 		if (opts.canvas && opts.interactive !== false) {
-			inst.detachInput = GLASS_CAMERA.attach(cam, opts.canvas, opts.onOrbit || null);
+			inst.detachInput = GLASS_CAMERA.attach(cam, opts.canvas, opts.onOrbit || null, opts.canOrbit || null);
 		}
 		if (opts.panelHost) {
 			inst.panel = GLASS_PANEL.mount(opts.panelHost, params, {
-				onMode(mode) { GLASS._setMode(inst, mode); },
 				onResetCamera() { GLASS_CAMERA.reset(inst.cam); },
 				onParam(key, val) {
 					inst.params[key] = val;
@@ -203,11 +202,16 @@ const GLASS = {
 	},
 
 	frameScene(sim) {
-		if (GLASS._inst) GLASS._frameScene(GLASS._inst, sim);
+		if (GLASS._inst && GLASS._inst.params.mode === 'live') GLASS._frameScene(GLASS._inst, sim);
 	},
 
 	resetCamera() {
 		if (GLASS._inst) GLASS_CAMERA.reset(GLASS._inst.cam);
+	},
+
+	getMode(inst) {
+		const target = inst || GLASS._inst;
+		return target ? target.params.mode : 'live';
 	},
 
 	setMode(mode) {
@@ -225,6 +229,22 @@ const GLASS = {
 		const target = inst || GLASS._inst;
 		if (!target) return null;
 		return GLASS_CAMERA.rayToGround(target.cam, px, py, width, height, planeY, out);
+	},
+
+	// intersects the camera ray with the 3D dish or displaced river terrain via 3-step height refinement
+	pickGround(px, py, width, height, sim, out, inst) {
+		const target = inst || GLASS._inst;
+		if (!target || !sim || !out) return null;
+		const isRiver = SIM.isRiverScene(sim.scene) && !!sim.map;
+		if (!isRiver) return GLASS_CAMERA.rayToGround(target.cam, px, py, width, height, 0, out);
+		const hScale = target.params.hScale;
+		let planeY = GLASS_GEOM.sampleGroundY(sim, sim.cx, sim.cy, hScale);
+		if (!GLASS_CAMERA.rayToGround(target.cam, px, py, width, height, planeY, out)) return null;
+		for (let i = 0; i < 3; i++) {
+			planeY = GLASS_GEOM.sampleGroundY(sim, out.x, out.y, hScale);
+			if (!GLASS_CAMERA.rayToGround(target.cam, px, py, width, height, planeY, out)) return null;
+		}
+		return out;
 	},
 
 	frameInstance(inst, sim, opts) {

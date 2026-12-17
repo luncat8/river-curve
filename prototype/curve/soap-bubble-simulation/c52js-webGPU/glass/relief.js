@@ -60,27 +60,33 @@ const GLASS_RELIEF = {
 
 	ensureFaces(state, want) {
 		if (want <= state.cap) return;
-		let cap = state.cap > 0 ? state.cap : 16;
+		const oldCap = state.cap;
+		let cap = oldCap > 0 ? oldCap : 16;
 		while (cap < want) cap *= 2;
 		const G2 = GLASS_RELIEF.G2;
-		state.hPool = new Float32Array(cap * G2);
-		state.maskPool = new Uint8Array(cap * G2);
-		state.fIndex = new Int32Array(cap);
-		state.fGroup = new Int32Array(cap);
-		state.fOx = new Float32Array(cap);
-		state.fOy = new Float32Array(cap);
-		state.fDx = new Float32Array(cap);
-		state.fDy = new Float32Array(cap);
-		state.fInvDx = new Float32Array(cap);
-		state.fInvDy = new Float32Array(cap);
-		state.fApex = new Float32Array(cap);
-		state.fApexX = new Float32Array(cap);
-		state.fApexY = new Float32Array(cap);
-		state.fCx = new Float32Array(cap);
-		state.fCy = new Float32Array(cap);
-		state.fReff = new Float32Array(cap);
-		state.fP = new Float32Array(cap);
-		state.fHue = new Float32Array(cap);
+		const grow = (Ctor, prev, len) => {
+			const next = new Ctor(len);
+			if (prev && prev.length > 0) next.set(prev);
+			return next;
+		};
+		state.hPool = grow(Float32Array, state.hPool, cap * G2);
+		state.maskPool = grow(Uint8Array, state.maskPool, cap * G2);
+		state.fIndex = grow(Int32Array, state.fIndex, cap);
+		state.fGroup = grow(Int32Array, state.fGroup, cap);
+		state.fOx = grow(Float32Array, state.fOx, cap);
+		state.fOy = grow(Float32Array, state.fOy, cap);
+		state.fDx = grow(Float32Array, state.fDx, cap);
+		state.fDy = grow(Float32Array, state.fDy, cap);
+		state.fInvDx = grow(Float32Array, state.fInvDx, cap);
+		state.fInvDy = grow(Float32Array, state.fInvDy, cap);
+		state.fApex = grow(Float32Array, state.fApex, cap);
+		state.fApexX = grow(Float32Array, state.fApexX, cap);
+		state.fApexY = grow(Float32Array, state.fApexY, cap);
+		state.fCx = grow(Float32Array, state.fCx, cap);
+		state.fCy = grow(Float32Array, state.fCy, cap);
+		state.fReff = grow(Float32Array, state.fReff, cap);
+		state.fP = grow(Float32Array, state.fP, cap);
+		state.fHue = grow(Float32Array, state.fHue, cap);
 		state.cap = cap;
 		state.allocs++;
 	},
@@ -445,6 +451,7 @@ const GLASS_RELIEF = {
 		}
 		const gain = params && params.membraneGain !== undefined ? params.membraneGain : GLASS_RELIEF.MEMBRANE_GAIN;
 		if (groups && SIM.hasLiveGas(sim.scene)) {
+			GLASS_RELIEF.ensureFaces(state, groups.length);
 			const { nx, ny, fP, farea, fhue } = sim;
 			let slot = 0;
 			for (let g = 0; g < groups.length; g++) {

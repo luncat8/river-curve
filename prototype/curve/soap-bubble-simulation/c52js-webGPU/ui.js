@@ -14,6 +14,12 @@ const UI = {
 		{ id: 'void', label: 'Void' },
 	],
 
+	GLASS_SCENES: [
+		{ id: 'gallery1', label: 'Glass 1' },
+		{ id: 'gallery4', label: 'Glass 4' },
+		{ id: 'gallery32', label: 'Glass 32' },
+	],
+
 	SCENE_NOTES: {
 		banks: 'Bank segments store eroded sediment, exchange it with passing water, drift downhill, and deposit raised point bars as shores shrink.',
 		lab: 'Stress scene: river particles erode terrain while gas bubbles beside the channel hold live pressure (P = n/A) on the same film. LMB adds gas, RMB sinks it.',
@@ -24,6 +30,9 @@ const UI = {
 		drift: 'Loose bubbles in one big cell. Push them together and they weld.',
 		foam: 'Packed bubbles are fed gas until they meet and knit into a mesh.',
 		void: 'One bubble in an empty vessel. Blow more with B.',
+		gallery1: 'Single analytical hollow glass shell for tuning IOR, wall thickness, dispersion and thin film.',
+		gallery4: 'Four analytical hollow glass shells showing multi-shell refraction crossings and tint.',
+		gallery32: 'Cluster of 32 hollow glass shells for checking analytical refraction and reflections.',
 	},
 
 	MAP_VIEWS: [
@@ -334,6 +343,16 @@ const UI = {
 
 		const sceneSec = UI.makeSection('Scene');
 		UI.segs.scene = UI.makeSeg('Scene', UI.SCENES, handlers.onScene, 6, true);
+		for (let i = 0; i < UI.GLASS_SCENES.length; i++) {
+			const g = UI.GLASS_SCENES[i];
+			const btn = UI.el('button', 'seg-btn span-2', g.label);
+			btn.type = 'button';
+			btn.hidden = true;
+			btn.setAttribute('aria-pressed', 'false');
+			btn.addEventListener('click', () => handlers.onScene(g.id));
+			UI.segs.scene.group.appendChild(btn);
+			UI.segs.scene.buttons.set(g.id, btn);
+		}
 		sceneSec.appendChild(UI.segs.scene.group);
 		UI.refs.sceneNote = UI.el('p', 'scene-note');
 		sceneSec.appendChild(UI.refs.sceneNote);
@@ -404,7 +423,9 @@ const UI = {
 		const toolWrap = document.createElement('div');
 		const toolHead = UI.el('div', 'seg-head');
 		toolHead.append(UI.el('span', 'seg-label', 'Primary button / tap'), UI.el('span', 'seg-sub', 'RMB always sinks'));
-		UI.segs.primary = UI.makeSeg('Primary button action', UI.TOOLS, handlers.onPrimary, 4, false);
+		const allTools = [{ id: 'orbit', label: 'rotate' }].concat(UI.TOOLS);
+		UI.segs.primary = UI.makeSeg('Primary button action', allTools, handlers.onPrimary, 4, false);
+		UI.segs.primary.buttons.get('orbit').hidden = true;
 		toolWrap.append(toolHead, UI.segs.primary.group);
 		ptrStack.appendChild(toolWrap);
 		UI.refs.toolWrap = toolWrap;
@@ -563,8 +584,47 @@ const UI = {
 		UI.toggles.fill.set(fill);
 	},
 
-	syncGlass(on) {
-		if (UI.refs.glassInput) UI.refs.glassInput.checked = !!on;
+	syncGlass(on, scene, glassMode) {
+		const active = !!on;
+		const isGallery = active && !!glassMode && glassMode !== 'live';
+		if (UI.refs.glassInput) UI.refs.glassInput.checked = active;
+		if (UI.segs.scene) {
+			for (let i = 0; i < UI.GLASS_SCENES.length; i++) {
+				const btn = UI.segs.scene.buttons.get(UI.GLASS_SCENES[i].id);
+				if (btn) btn.hidden = !active;
+			}
+			const voidBtn = UI.segs.scene.buttons.get('void');
+			if (voidBtn) voidBtn.style.gridColumn = active ? 'span 6' : '';
+			if (scene) UI.setSegValue(UI.segs.scene, isGallery ? glassMode : scene);
+		}
+		if (isGallery) {
+			UI.refs.sceneNote.textContent = UI.SCENE_NOTES[glassMode] || '';
+			UI.refs.resetBtn.textContent = '↻ reset view';
+			UI.sections.terrain.hidden = true;
+			UI.sections.banks.hidden = true;
+			UI.sections.erosion.hidden = true;
+			UI.sections.river.hidden = true;
+			UI.sections.particles.hidden = true;
+			UI.refs.riverPtrNote.hidden = true;
+		}
+		if (UI.segs.primary) {
+			const btns = UI.segs.primary.buttons;
+			const isRiver = !!scene && SIM.isRiverScene(scene);
+			const riverOnly = isRiver && scene !== 'lab';
+			const orbitBtn = btns.get('orbit');
+			if (orbitBtn) orbitBtn.hidden = !active;
+			let cols = active ? 1 : 0;
+			for (let i = 0; i < UI.TOOLS.length; i++) {
+				const id = UI.TOOLS[i].id;
+				const btn = btns.get(id);
+				if (!btn) continue;
+				const show = !isGallery && (!active || !riverOnly || id === 'none');
+				btn.hidden = !show;
+				if (show) cols++;
+			}
+			UI.segs.primary.group.style.gridTemplateColumns = `repeat(${Math.max(cols, 1)}, minmax(0, 1fr))`;
+			UI.refs.toolWrap.hidden = !active && riverOnly;
+		}
 	},
 
 	setCopied(kind) {

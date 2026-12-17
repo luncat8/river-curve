@@ -1,14 +1,7 @@
 // owns: lazy 3D glass sidebar controls populated inside the host container only while the glass view is mounted
-// edit for: mode selector, sun/material/mercury slider specs, layer toggles, timing readout formatting
+// edit for: sun/material/mercury slider specs, thin-film toggle, camera reset and timing readout formatting
 
 const GLASS_PANEL = {
-	MODES: [
-		{ id: 'live', label: 'live' },
-		{ id: 'gallery1', label: '1' },
-		{ id: 'gallery4', label: '4' },
-		{ id: 'gallery32', label: '32' },
-	],
-
 	SLIDERS: [
 		{ key: 'sunAzimuth', label: 'Sun azimuth', min: -Math.PI, max: Math.PI, step: 0.05, format: v => `${Math.round((v * 180) / Math.PI)}°` },
 		{ key: 'sunElevation', label: 'Sun elevation', min: 0.12, max: 1.48, step: 0.03, format: v => `${Math.round((v * 180) / Math.PI)}°` },
@@ -34,28 +27,6 @@ const GLASS_PANEL = {
 		if (!host || typeof document === 'undefined') return null;
 		host.textContent = '';
 		host.hidden = false;
-
-		const modeHead = GLASS_PANEL.el('div', 'seg-head');
-		modeHead.append(GLASS_PANEL.el('span', 'seg-label', 'Stage'), GLASS_PANEL.el('span', 'seg-sub', 'live · gallery'));
-		const seg = GLASS_PANEL.el('div', 'seg');
-		seg.setAttribute('role', 'group');
-		seg.setAttribute('aria-label', 'Glass stage');
-		seg.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
-		const modeBtns = new Map();
-		for (let i = 0; i < GLASS_PANEL.MODES.length; i++) {
-			const m = GLASS_PANEL.MODES[i];
-			const btn = GLASS_PANEL.el('button', 'seg-btn', m.label);
-			btn.type = 'button';
-			btn.addEventListener('click', () => {
-				callbacks.onMode(m.id);
-				sync();
-			});
-			seg.appendChild(btn);
-			modeBtns.set(m.id, btn);
-		}
-		const modeWrap = document.createElement('div');
-		modeWrap.append(modeHead, seg);
-		host.appendChild(modeWrap);
 
 		const actRow = GLASS_PANEL.el('div', 'grid-2');
 		const resetBtn = GLASS_PANEL.el('button', 'btn', 'reset camera');
@@ -100,17 +71,12 @@ const GLASS_PANEL = {
 			sliders.push({ spec, input, val });
 		}
 
-		const note = GLASS_PANEL.el('p', 'note', 'Drag to orbit · wheel to dolly · simulation stays read-only.');
+		const note = GLASS_PANEL.el('p', 'note', 'Pick rotate in Primary button to orbit/zoom, or choose a brush tool to edit in 3D.');
 		const timing = GLASS_PANEL.el('p', 'note', '');
 		host.append(note, timing);
 		let lastTimingAt = 0;
 
 		function sync() {
-			for (const [id, btn] of modeBtns) {
-				const on = params.mode === id;
-				btn.classList.toggle('is-on', on);
-				btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-			}
 			const irOn = params.iridescence > 0;
 			iridBtn.classList.toggle('is-on', irOn);
 			iridBtn.setAttribute('aria-pressed', irOn ? 'true' : 'false');

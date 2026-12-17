@@ -461,3 +461,101 @@ test('all generated terrain, water and glass triangles are finite and CCW upward
 		}
 	}
 });
+
+test('GLASS_RELIEF.ensureFaces preserves prior slots when growing and skips ambient face triangulation', () => {
+	const { SIM, GLASS_RELIEF, GLASS_GEOM, GLASS } = loadGlassSandbox();
+	const sim = SIM.create(1450, 862, SIM.defaultParams(), 1);
+	sim.reset('foam');
+	for (let f = 0; f < 25; f++) sim.frame(1 / 60);
+	const groups = sim.getFaceLoops();
+	const params = GLASS.defaultParams();
+	const rSmall = GLASS_RELIEF.create(4);
+	// simulate mid-loop growth explicitly via direct ensureFaces after seeding a slot
+	rSmall.fGroup[0] = 7;
+	GLASS_RELIEF.ensureFaces(rSmall, 16);
+	assert.equal(rSmall.fGroup[0], 7, 'ensureFaces preserves existing slot data on resize');
+
+	const rRef = GLASS_RELIEF.create(512);
+	GLASS_RELIEF.update(rSmall, sim, groups, params);
+	GLASS_RELIEF.update(rRef, sim, groups, params);
+	assert.equal(rSmall.count, rRef.count);
+	for (let s = 0; s < rRef.count; s++) {
+		assert.equal(rSmall.fGroup[s], rRef.fGroup[s]);
+		assert.equal(rSmall.fIndex[s], rRef.fIndex[s]);
+	}
+	const geom = GLASS_GEOM.create();
+	GLASS_GEOM.buildLive(geom, sim, groups, rSmall, params);
+	assert.ok(geom.glassV.n <= GLASS_GEOM.MAX_GLASS_VERTS * 10, `glassV.n=${geom.glassV.n}`);
+	// ambient face (non-bubble) must not be triangulated
+	const ambientIdx = groups.findIndex(gr => !GLASS.isBubbleFace(sim, gr.face, gr));
+	assert.ok(ambientIdx >= 0);
+	assert.equal(geom.triOff[ambientIdx], -1, 'ambient face skipped by cacheTriangulations');
+});
+
+test('GLASS_RENDERER clamps vertex uploads and buffers to device.limits.maxBufferSize', () => {
+	const { SIM, GLASS } = loadGlassSandbox();
+	const mock = makeMockDevice();
+	mock.device.limits = { maxBufferSize: 16384 };
+	const origCreate = mock.device.createBuffer;
+	mock.device.createBuffer = d => {
+		assert.ok(d.size <= 16384, `buffer ${d.label} exceeded limit: ${d.size}`);
+		return origCreate(d);
+	};
+	const sim = SIM.create(900, 560, SIM.defaultParams(), 99);
+	sim.reset('foam');
+	for (let i = 0; i < 10; i++) sim.frame(1 / 60);
+	GLASS.mount({
+		device: mock.device,
+		ctx: mock.ctx,
+		format: 'bgra8unorm',
+		canvas: { width: 320, height: 240, addEventListener() {}, removeEventListener() {} },
+		sim,
+		interactive: false,
+	});
+	GLASS.frame(sim, {});
+	assert.ok(GLASS._inst.renderer.glassVerts * 40 <= 16384);
+	assert.equal(GLASS._inst.renderer.glassVerts % 3, 0);
+	GLASS.unmount();
+});
+
+test('camera attach obeys canOrbit gate, panel omits separate Stage selector, and pickGround hits dish/terrain', () => {
+	const { SIM, GLASS_CAMERA, GLASS_PANEL, GLASS, document } = loadGlassSandbox();
+	const listeners = {};
+	const canvas = {
+		width: 400,
+		height: 300,
+		addEventListener(k, fn) { listeners[k] = fn; },
+		removeEventListener() {},
+		setPointerCapture() {},
+	};
+	const cam = GLASS_CAMERA.create();
+	GLASS_CAMERA.frameBox(cam, 200, 200, 0, 150, 150);
+	let allow = false;
+	GLASS_CAMERA.attach(cam, canvas, null, () => allow);
+	const yaw0 = cam.yaw;
+	const dist0 = cam.dist;
+	listeners.pointerdown({ button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+	listeners.pointermove({ pointerId: 1, clientX: 150, clientY: 120 });
+	listeners.wheel({ deltaY: 120, preventDefault() {} });
+	assert.equal(cam.yaw, yaw0, 'orbit blocked when canOrbit is false');
+	assert.equal(cam.dist, dist0, 'wheel dolly blocked when canOrbit is false');
+	allow = true;
+	listeners.pointerdown({ button: 0, pointerId: 2, clientX: 100, clientY: 100 });
+	listeners.pointermove({ pointerId: 2, clientX: 150, clientY: 100 });
+	listeners.wheel({ deltaY: 120, preventDefault() {} });
+	assert.notEqual(cam.yaw, yaw0, 'orbit allowed when canOrbit is true');
+	assert.notEqual(cam.dist, dist0, 'wheel dolly allowed when canOrbit is true');
+
+	const host = document.createElement('div');
+	GLASS_PANEL.mount(host, GLASS.defaultParams(), { onResetCamera() {}, onParam() {} });
+	assert.equal(JSON.stringify(host).includes('Glass stage'), false, 'no duplicate Stage selector in panel');
+
+	const mock = makeMockDevice();
+	const sim = SIM.create(536, 900, Object.assign(SIM.defaultParams(), SIM.erosionDefaults()), 99);
+	sim.reset('lab');
+	GLASS.mount({ device: mock.device, ctx: mock.ctx, format: 'bgra8unorm', canvas, sim, interactive: false });
+	const hit = { x: 0, y: 0, t: 0 };
+	assert.ok(GLASS.pickGround(200, 150, 400, 300, sim, hit), 'pickGround hits river terrain');
+	assert.ok(Math.abs(hit.x - sim.cx) < 1 && Math.abs(hit.y - sim.cy) < 1);
+	GLASS.unmount();
+});

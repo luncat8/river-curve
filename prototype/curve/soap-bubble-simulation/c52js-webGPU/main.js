@@ -27,6 +27,7 @@ const APP = {
 	params: null,
 	scene: 'banks',
 	primary: 'add',
+	savedPrimary: 'add',
 	coarse: false,
 	mapViewManual: false,
 	touched: false,
@@ -45,6 +46,7 @@ const APP = {
 	alive: false,
 	glassWant: false,
 	glassOn: false,
+	glassMode: 'live',
 
 	view: { scale: 1, ox: 0, oy: 0, dpr: 1, w: 1, h: 1 },
 	cursor: { x: 0, y: 0, inside: false },
@@ -52,6 +54,7 @@ const APP = {
 	viewOpts: { dots: true, fill: true, mapView: 'height' },
 	frameOpts: { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false },
 	glassFrameOpts: { mapView: 'height' },
+	pickScratch: { x: 0, y: 0, t: 0 },
 	hud: {
 		cells: 0, points: 0, junctions: 0, particles: 0, fps: 60,
 		paused: false, hover: false, p: 1, gas: 0,
@@ -134,8 +137,31 @@ const APP = {
 		}
 	},
 
+	isGalleryScene(id) {
+		return id === 'gallery1' || id === 'gallery4' || id === 'gallery32';
+	},
+
+	isGlassOrbit() {
+		return APP.glassOn && (APP.primary === 'orbit' || APP.isGalleryScene(APP.glassMode));
+	},
+
 	onScene(next) {
+		if (APP.isGalleryScene(next)) {
+			if (!APP.glassOn || typeof GLASS === 'undefined') return;
+			APP.glassMode = next;
+			APP.leave();
+			if (APP.sim) APP.sim.gasMode = 0;
+			if (APP.primary !== 'orbit') APP.savedPrimary = APP.primary;
+			APP.primary = 'orbit';
+			GLASS.setMode(next);
+			UI.syncGlass(true, APP.scene, APP.glassMode);
+			UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+			APP.drawFrame();
+			return;
+		}
+		const wasGallery = APP.glassMode !== 'live';
 		const prev = APP.scene;
+		APP.glassMode = 'live';
 		if (next !== prev && SIM.isRiverScene(next)) {
 			const preset = next === 'banks'
 				? SIM.banksDefaults()
@@ -150,15 +176,39 @@ const APP = {
 			}
 		}
 		APP.scene = next;
-		APP.build(next);
+		if (!wasGallery || next !== prev) APP.build(next);
+		if (APP.glassOn && typeof GLASS !== 'undefined') {
+			if (wasGallery) GLASS.setMode('live');
+			if (SIM.isRiverScene(next) && next !== 'lab' && APP.primary !== 'orbit' && APP.primary !== 'none') {
+				APP.primary = 'orbit';
+			}
+			GLASS.frameScene(APP.sim);
+		}
 		UI.syncParams(APP.params);
 		UI.syncScene(next, APP.viewOpts.mapView, APP.coarse);
+		UI.syncGlass(APP.glassOn, next, APP.glassMode);
 		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(next));
+		APP.refreshHud();
+		if (APP.glassOn) APP.drawFrame();
+	},
+
+	onReset() {
+		if (APP.glassOn && APP.isGalleryScene(APP.glassMode) && typeof GLASS !== 'undefined') {
+			GLASS.resetCamera();
+			APP.drawFrame();
+			return;
+		}
+		APP.build(APP.scene);
 		APP.refreshHud();
 	},
 
 	onPrimary(tool) {
 		APP.primary = tool;
+		if (tool !== 'orbit') APP.savedPrimary = tool;
+		else {
+			APP.leave();
+			if (APP.sim) APP.sim.gasMode = 0;
+		}
 		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
 	},
 
@@ -183,7 +233,11 @@ const APP = {
 		if (!APP.glassWant) {
 			if (APP.glassOn && typeof GLASS !== 'undefined') GLASS.unmount();
 			APP.glassOn = false;
-			UI.syncGlass(false);
+			APP.glassMode = 'live';
+			if (APP.primary === 'orbit') APP.primary = APP.savedPrimary || (APP.coarse ? 'none' : 'add');
+			UI.syncScene(APP.scene, APP.viewOpts.mapView, APP.coarse);
+			UI.syncGlass(false, APP.scene, 'live');
+			UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
 			APP.drawFrame();
 			return;
 		}
@@ -202,9 +256,16 @@ const APP = {
 			canvas: APP.canvas,
 			sim: APP.sim,
 			panelHost: UI.refs.glassHost || null,
+			canOrbit: () => APP.isGlassOrbit(),
 		});
-		if (!APP.glassOn) APP.glassWant = false;
-		UI.syncGlass(APP.glassOn);
+		if (APP.glassOn) {
+			if (APP.primary !== 'orbit') APP.savedPrimary = APP.primary;
+			APP.primary = 'orbit';
+		} else {
+			APP.glassWant = false;
+		}
+		UI.syncGlass(APP.glassOn, APP.scene, APP.glassMode);
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
 		if (APP.glassOn) APP.drawFrame();
 	},
 
@@ -289,7 +350,7 @@ const APP = {
 		const el = (now - APP.last) * 0.001;
 		APP.last = now;
 		if (APP.sim) {
-			APP.sim.frame(el);
+			if (!(APP.glassOn && APP.isGalleryScene(APP.glassMode))) APP.sim.frame(el);
 			APP.drawFrame();
 			if (el > 0 && el < 0.5) {
 				APP.fps += (1 / el - APP.fps) * 0.08;
@@ -336,9 +397,22 @@ const APP = {
 		const sim = APP.sim;
 		if (!sim) return null;
 		const r = APP.canvas.getBoundingClientRect();
-		const v = APP.view;
-		const x = (e.clientX - r.left - v.ox) / v.scale;
-		const y = (e.clientY - r.top - v.oy) / v.scale;
+		let x;
+		let y;
+		if (APP.glassOn && typeof GLASS !== 'undefined') {
+			if (APP.isGalleryScene(APP.glassMode)) return null;
+			const hit = GLASS.pickGround(e.clientX - r.left, e.clientY - r.top, r.width, r.height, sim, APP.pickScratch);
+			if (!hit) {
+				APP.leave();
+				return null;
+			}
+			x = hit.x;
+			y = hit.y;
+		} else {
+			const v = APP.view;
+			x = (e.clientX - r.left - v.ox) / v.scale;
+			y = (e.clientY - r.top - v.oy) / v.scale;
+		}
 		const c = APP.cursor;
 		c.x = x;
 		c.y = y;
@@ -356,19 +430,19 @@ const APP = {
 	wireInput() {
 		const canvas = APP.canvas;
 		canvas.addEventListener('wheel', e => {
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			e.preventDefault();
 			APP.bumpBrush(e.deltaY > 0 ? -3 : 3);
 		}, { passive: false });
 		canvas.addEventListener('pointerenter', APP.releaseFocus);
 		canvas.addEventListener('pointermove', e => {
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			APP.place(e);
 		});
 		canvas.addEventListener('pointerdown', e => {
 			APP.releaseFocus();
 			APP.markTouched();
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			const sim = APP.place(e);
 			if (!sim) return;
 			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(e.pointerId);
@@ -386,17 +460,17 @@ const APP = {
 			}
 		});
 		canvas.addEventListener('pointerup', e => {
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			if (APP.sim && e.buttons === 0) APP.sim.gasMode = 0;
 			if (e.pointerType !== 'mouse') APP.leave();
 		});
 		canvas.addEventListener('pointercancel', () => {
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			if (APP.sim) APP.sim.gasMode = 0;
 			APP.leave();
 		});
 		canvas.addEventListener('pointerleave', () => {
-			if (APP.glassOn) return;
+			if (APP.isGlassOrbit()) return;
 			APP.leave();
 		});
 		canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -418,9 +492,9 @@ const APP = {
 			} else if (typing) {
 				return;
 			} else if (k === 'b') {
-				if (APP.sim && APP.cursor.inside) APP.sim.addBubble(APP.cursor.x, APP.cursor.y);
+				if (!(APP.glassOn && APP.isGalleryScene(APP.glassMode)) && APP.sim && APP.cursor.inside) APP.sim.addBubble(APP.cursor.x, APP.cursor.y);
 			} else if (k === 'r') {
-				APP.build(APP.scene);
+				APP.onReset();
 			} else if (k === '[') {
 				APP.bumpBrush(-4);
 			} else if (k === ']') {
@@ -445,6 +519,7 @@ const APP = {
 		if (!APP.stage || !APP.canvas) return;
 		APP.coarse = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 		APP.primary = APP.coarse ? 'none' : 'add';
+		APP.savedPrimary = APP.primary;
 		APP.scene = APP.START_SCENE;
 		APP.viewOpts.mapView = APP.START_MAP_VIEW;
 		APP.params = Object.assign(SIM.defaultParams(), SIM.banksDefaults());
@@ -454,7 +529,7 @@ const APP = {
 			onBumpSeed: APP.onBumpSeed,
 			onResetRiverDefaults: APP.onResetRiverDefaults,
 			onScene: APP.onScene,
-			onReset: () => { APP.build(APP.scene); APP.refreshHud(); },
+			onReset: APP.onReset,
 			onPrimary: APP.onPrimary,
 			onMapView: APP.onMapView,
 			onDots: APP.onDots,
@@ -468,7 +543,7 @@ const APP = {
 		UI.syncScene(APP.scene, APP.viewOpts.mapView, APP.coarse);
 		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
 		APP.glassWant = typeof GLASS !== 'undefined' && GLASS.wantFromLocation();
-		UI.syncGlass(false);
+		UI.syncGlass(false, APP.scene, 'live');
 		APP.refreshHud();
 
 		APP.alive = true;
@@ -480,7 +555,7 @@ const APP = {
 				return;
 			}
 			APP.glassWant = false;
-			UI.syncGlass(false);
+			UI.syncGlass(false, APP.scene, 'live');
 			APP.ctx2d = APP.canvas.getContext('2d');
 			APP.drawFrame();
 		});
@@ -502,6 +577,7 @@ const APP = {
 		if (APP.glassOn && typeof GLASS !== 'undefined') GLASS.unmount();
 		APP.glassOn = false;
 		APP.glassWant = false;
+		APP.glassMode = 'live';
 		if (APP.gpu) APP.gpu.destroy();
 		if (APP.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(APP.raf);
 		if (APP.ro) APP.ro.disconnect();

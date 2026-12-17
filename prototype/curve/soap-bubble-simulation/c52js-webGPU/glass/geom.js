@@ -10,6 +10,8 @@ const GLASS_GEOM = {
 	GALLERY_STRIDE: 8,
 	CORNER_SEGS: 10,
 	MAX_BEADS: 512,
+	// 150k verts * 40 B = 6 MB, well below the default 256 MB WebGPU maxBufferSize even in dense foam
+	MAX_GLASS_VERTS: 150000,
 	// 128-slot open scratch for K <= 6 barycentric grid: (K+1)*(K+2)/2 = 28 vertices
 	GRID_V_MAX: 36,
 
@@ -254,20 +256,27 @@ const GLASS_GEOM = {
 		return merged;
 	},
 
-	cacheTriangulations(g, groups, nx, ny) {
-		if (g.triGroups === groups) return;
-		g.triGroups = groups;
+	cacheTriangulations(g, groups, relief, nx, ny) {
 		const ng = groups ? groups.length : 0;
-		if (ng > g.triOff.length) {
-			let cap = g.triOff.length;
-			while (cap < ng) cap *= 2;
-			g.triOff = new Int32Array(cap);
-			g.triLen = new Int32Array(cap);
-			g.allocs++;
+		if (g.triGroups !== groups) {
+			g.triGroups = groups;
+			if (ng > g.triOff.length) {
+				let cap = g.triOff.length;
+				while (cap < ng) cap *= 2;
+				g.triOff = new Int32Array(cap);
+				g.triLen = new Int32Array(cap);
+				g.allocs++;
+			}
+			// -1 marks un-triangulated groups so ambient background faces with many holes are skipped
+			g.triOff.fill(-1, 0, ng);
+			g.triLen.fill(0, 0, ng);
+			g.triDataLen = 0;
 		}
-		g.triDataLen = 0;
+		if (!relief || relief.count === 0) return;
 		const scratch = g.triScratch;
-		for (let i = 0; i < ng; i++) {
+		for (let slot = 0; slot < relief.count; slot++) {
+			const i = relief.fGroup[slot];
+			if (i < 0 || i >= ng || g.triOff[i] !== -1) continue;
 			const loops = groups[i].loops;
 			if (!loops || loops.length === 0) {
 				g.triOff[i] = 0;
@@ -790,10 +799,18 @@ const GLASS_GEOM = {
 		GLASS_GEOM.ensureShellCap(g, count);
 		const { nx, ny } = sim;
 		GLASS_GEOM.ensureNodeStamp(g, nx.length);
-		GLASS_GEOM.cacheTriangulations(g, groups, nx, ny);
+		GLASS_GEOM.cacheTriangulations(g, groups, relief, nx, ny);
 
+		let totalTris = 0;
+		for (let slot = 0; slot < count; slot++) {
+			const gi = relief.fGroup[slot];
+			if (gi >= 0 && gi < groups.length) totalTris += (g.triLen[gi] / 3) | 0;
+		}
+		const maxVerts = GLASS_GEOM.MAX_GLASS_VERTS;
 		const isRiver = SIM.isRiverScene(sim.scene) && !!sim.map;
-		const K = count <= 16 ? 4 : 3;
+		let K = count <= 16 ? 4 : count <= 64 ? 3 : 2;
+		while (K > 1 && totalTris * K * K * 3 > maxVerts) K--;
+		const triVerts = K * K * 3;
 		const invK = 1 / K;
 		const bs = g.baryScratch;
 		const grad = g.gradScratch;
@@ -830,6 +847,7 @@ const GLASS_GEOM = {
 			const tLen = g.triLen[gIdx];
 
 			for (let t = 0; t < tLen; t += 3) {
+				if (buf.n / 10 + triVerts > maxVerts) break;
 				const i0 = triData[tOff + t];
 				const i1 = triData[tOff + t + 1];
 				const i2 = triData[tOff + t + 2];

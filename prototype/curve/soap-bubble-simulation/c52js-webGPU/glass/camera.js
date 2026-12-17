@@ -235,7 +235,7 @@ const GLASS_CAMERA = {
 		return out;
 	},
 
-	attach(cam, canvas, onChange) {
+	attach(cam, canvas, onChange, canOrbit) {
 		let dragging = false;
 		let activeId = -1;
 		let lastX = 0;
@@ -243,6 +243,7 @@ const GLASS_CAMERA = {
 
 		function onDown(e) {
 			if (e.button !== 0 && e.button !== 1) return;
+			if (canOrbit && !canOrbit(e)) return;
 			dragging = true;
 			activeId = e.pointerId;
 			lastX = e.clientX;
@@ -270,6 +271,7 @@ const GLASS_CAMERA = {
 		}
 
 		function onWheel(e) {
+			if (canOrbit && !canOrbit(e)) return;
 			if (typeof e.preventDefault === 'function') e.preventDefault();
 			const factor = Math.exp(e.deltaY * 0.0012);
 			cam.dist = GLASS_CAMERA.clamp(cam.dist * factor, cam.minDist, cam.maxDist);

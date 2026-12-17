@@ -85,6 +85,10 @@ const GLASS_RENDERER = {
 			lastPasses: 0,
 			lastDraws: 0,
 			lastSubmitMs: 0,
+			maxBufferSize: (device.limits && device.limits.maxBufferSize) || (256 * 1024 * 1024),
+			solidVerts: 0,
+			waterVerts: 0,
+			glassVerts: 0,
 		};
 		r.opaquePass = { colorAttachments: [r.opaqueColor], depthStencilAttachment: r.opaqueDepth };
 		r.glassPass = { colorAttachments: [r.glassColor], depthStencilAttachment: r.glassDepth };
@@ -319,15 +323,23 @@ const GLASS_RENDERER = {
 	},
 
 	ensureBuffer(r, key, minBytes, usage, label) {
+		const limit = r.maxBufferSize;
+		const want = Math.min(minBytes, limit);
 		let buf = r[key];
-		if (!buf || buf.size < minBytes) {
+		if (!buf || buf.size < want) {
 			if (buf) buf.destroy();
-			const size = Math.max(256, Math.ceil(minBytes / 4096) * 4096);
+			const size = Math.min(limit, Math.max(256, Math.ceil(want / 4096) * 4096));
 			buf = r.device.createBuffer({ label, size, usage });
 			r[key] = buf;
 			return true;
 		}
 		return false;
+	},
+
+	clampVerts(r, floats, stride) {
+		const total = (floats / stride) | 0;
+		const maxByLimit = Math.floor(r.maxBufferSize / (stride * 4 * 3)) * 3;
+		return total <= maxByLimit ? total : maxByLimit;
 	},
 
 	uploadLive(r, geom) {
@@ -354,17 +366,23 @@ const GLASS_RENDERER = {
 			q.writeBuffer(r.terrainH0Buf, 0, geom.terrainH0, 0, geom.terrainH0.length);
 			geom.terrainHeightDirty = false;
 		}
-		if (geom.solidV.n > 0) {
-			GLASS_RENDERER.ensureBuffer(r, 'solidVBuf', geom.solidV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-solid-v');
-			q.writeBuffer(r.solidVBuf, 0, geom.solidV.data, 0, geom.solidV.n);
+		r.solidVerts = GLASS_RENDERER.clampVerts(r, geom.solidV.n, GLASS_GEOM.STRIDE_SOLID);
+		if (r.solidVerts > 0) {
+			const nf = r.solidVerts * GLASS_GEOM.STRIDE_SOLID;
+			GLASS_RENDERER.ensureBuffer(r, 'solidVBuf', nf * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-solid-v');
+			q.writeBuffer(r.solidVBuf, 0, geom.solidV.data, 0, nf);
 		}
-		if (geom.waterV.n > 0) {
-			GLASS_RENDERER.ensureBuffer(r, 'waterVBuf', geom.waterV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-water-v');
-			q.writeBuffer(r.waterVBuf, 0, geom.waterV.data, 0, geom.waterV.n);
+		r.waterVerts = GLASS_RENDERER.clampVerts(r, geom.waterV.n, GLASS_GEOM.STRIDE_WATER);
+		if (r.waterVerts > 0) {
+			const nf = r.waterVerts * GLASS_GEOM.STRIDE_WATER;
+			GLASS_RENDERER.ensureBuffer(r, 'waterVBuf', nf * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-water-v');
+			q.writeBuffer(r.waterVBuf, 0, geom.waterV.data, 0, nf);
 		}
-		if (geom.glassV.n > 0) {
-			GLASS_RENDERER.ensureBuffer(r, 'glassVBuf', geom.glassV.n * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-live-v');
-			q.writeBuffer(r.glassVBuf, 0, geom.glassV.data, 0, geom.glassV.n);
+		r.glassVerts = GLASS_RENDERER.clampVerts(r, geom.glassV.n, GLASS_GEOM.STRIDE_GLASS);
+		if (r.glassVerts > 0) {
+			const nf = r.glassVerts * GLASS_GEOM.STRIDE_GLASS;
+			GLASS_RENDERER.ensureBuffer(r, 'glassVBuf', nf * 4, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'glass-live-v');
+			q.writeBuffer(r.glassVBuf, 0, geom.glassV.data, 0, nf);
 		}
 	},
 
@@ -438,16 +456,19 @@ const GLASS_RENDERER = {
 		u[79] = 0;
 	},
 
-	drawBucketRange(pass, geom, start, end) {
+	drawBucketRange(pass, geom, start, end, maxVerts) {
 		const order = geom.faceOrder;
 		const first = geom.faceFirst;
 		const count = geom.faceCount;
 		let draws = 0;
 		for (let i = start; i < end; i++) {
 			const slot = order[i];
-			const vc = count[slot];
+			const f = first[slot];
+			if (f >= maxVerts) continue;
+			const avail = Math.floor((maxVerts - f) / 3) * 3;
+			const vc = count[slot] <= avail ? count[slot] : avail;
 			if (vc > 0) {
-				pass.draw(vc, 1, first[slot], 0);
+				pass.draw(vc, 1, f, 0);
 				draws++;
 			}
 		}
@@ -493,7 +514,7 @@ const GLASS_RENDERER = {
 		GLASS_RENDERER.ensureTargets(r, cw, ch);
 		GLASS_RENDERER.uploadLive(r, geom);
 
-		const hasBubbles = geom.shellCount > 0 && params.wall > 1e-5 && params.layers >= 1;
+		const hasBubbles = geom.shellCount > 0 && r.glassVerts > 0 && params.wall > 1e-5 && params.layers >= 1;
 		const encoder = device.createCommandEncoder({ label: 'glass-live-encoder' });
 
 		r.opaqueColor.view = r.msaaView;
@@ -517,18 +538,18 @@ const GLASS_RENDERER = {
 			op.drawIndexed(geom.terrainI.n, 1, 0, 0, 0);
 			draws++;
 		}
-		if (geom.waterV.n > 0 && r.waterVBuf) {
+		if (r.waterVerts > 0 && r.waterVBuf) {
 			op.setPipeline(r.pipeWater);
 			op.setBindGroup(0, r.bgU);
 			op.setVertexBuffer(0, r.waterVBuf);
-			op.draw(geom.waterV.n / GLASS_GEOM.STRIDE_WATER, 1, 0, 0);
+			op.draw(r.waterVerts, 1, 0, 0);
 			draws++;
 		}
-		if (geom.solidV.n > 0 && r.solidVBuf) {
+		if (r.solidVerts > 0 && r.solidVBuf) {
 			op.setPipeline(r.pipeSolid);
 			op.setBindGroup(0, r.bgU);
 			op.setVertexBuffer(0, r.solidVBuf);
-			op.draw(geom.solidV.n / GLASS_GEOM.STRIDE_SOLID, 1, 0, 0);
+			op.draw(r.solidVerts, 1, 0, 0);
 			draws++;
 		}
 		op.end();
@@ -558,7 +579,7 @@ const GLASS_RENDERER = {
 					bp.setBindGroup(1, r.bgScene[readIdx]);
 					bp.setVertexBuffer(0, r.glassVBuf);
 					bp.setPipeline(r.pipeGlassOuterBack);
-					draws += GLASS_RENDERER.drawBucketRange(bp, geom, start, end);
+					draws += GLASS_RENDERER.drawBucketRange(bp, geom, start, end, r.glassVerts);
 					bp.end();
 					passes++;
 					readIdx = writeIdx;
@@ -573,7 +594,7 @@ const GLASS_RENDERER = {
 				fp.setBindGroup(1, r.bgScene[readIdx]);
 				fp.setVertexBuffer(0, r.glassVBuf);
 				fp.setPipeline(r.pipeGlassOuterFront);
-				draws += GLASS_RENDERER.drawBucketRange(fp, geom, start, end);
+				draws += GLASS_RENDERER.drawBucketRange(fp, geom, start, end, r.glassVerts);
 				fp.end();
 				passes++;
 				readIdx = writeIdx;
