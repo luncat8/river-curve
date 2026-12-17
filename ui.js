@@ -1,36 +1,244 @@
-// owns: settings panel DOM and the row table
-// edit for: controls layout, row specs
+// owns: 3-column studio DOM, left view sidebar, right IO bar, tabs and control row builders
+// edit for: layout panels, tab bar, view list, control row specs
 
 const UI = {
+	views: null,
 	panel: null,
+	ioBar: null,
+	tabBar: null,
+	tabBody: null,
+	tabRoot: null,
 	current: null,
+	activeTab: '',
+	tabs: new Map(),
+	tabButtons: new Map(),
 	rows: new Map(),
+	cmodeButtons: [],
 
 	mount() {
 		if (this.panel) return;
+		const canvas = document.getElementById('canv');
+
+		const views = document.createElement('aside');
+		views.id = 'views';
+		if (canvas && typeof document.body.insertBefore === 'function') {
+			document.body.insertBefore(views, canvas);
+		} else {
+			document.body.appendChild(views);
+		}
+		this.views = views;
+
 		const panel = document.createElement('aside');
 		panel.id = 'panel';
-		const title = document.createElement('div');
-		title.className = 'panel-title';
-		title.textContent = 'River';
-		panel.appendChild(title);
-		this.panel = panel;
-		this.current = panel;
+
+		const ioBar = document.createElement('div');
+		ioBar.id = 'ioBar';
+		ioBar.className = 'io-bar';
+		panel.appendChild(ioBar);
+
+		const tabBar = document.createElement('div');
+		tabBar.id = 'tabBar';
+		tabBar.className = 'tab-bar';
+		panel.appendChild(tabBar);
+
+		const tabBody = document.createElement('div');
+		tabBody.id = 'tabBody';
+		tabBody.className = 'tab-body';
+		panel.appendChild(tabBody);
+
 		document.body.appendChild(panel);
+		this.panel = panel;
+		this.ioBar = ioBar;
+		this.tabBar = tabBar;
+		this.tabBody = tabBody;
+		this.tabRoot = tabBody;
+		this.current = tabBody;
+	},
+
+	mountIO(options) {
+		const bar = this.ioBar;
+		const head = document.createElement('div');
+		head.className = 'io-head';
+		head.textContent = 'River curve';
+		bar.appendChild(head);
+		const grid = document.createElement('div');
+		grid.className = 'io-grid';
+		for (const opt of options) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.textContent = opt.label;
+			if (opt.title) btn.title = opt.title;
+			if (opt.hidden) btn.style.display = 'none';
+			if (opt.full) btn.className = 'io-full';
+			btn.addEventListener('click', () => {
+				if (opt.onClick) opt.onClick(btn);
+			});
+			grid.appendChild(btn);
+			this.rows.set(`io-${opt.id}`, btn);
+		}
+		bar.appendChild(grid);
+	},
+
+	mountViews(spec) {
+		const host = this.views;
+		const prevRoot = this.tabRoot;
+		const prevCur = this.current;
+		this.tabRoot = host;
+		this.current = host;
+
+		this.segment({
+			id: 'map-view',
+			label: 'Map',
+			value: spec.mapView,
+			grid: true,
+			options: spec.mapOptions,
+			onInput: spec.onMapView,
+		});
+
+		const listWrap = document.createElement('div');
+		listWrap.className = 'cmode-wrap';
+		const head = document.createElement('span');
+		head.className = 'segment-label';
+		head.textContent = 'River color';
+		listWrap.appendChild(head);
+
+		const list = document.createElement('div');
+		list.id = 'cmodeList';
+		let lastGroup = '';
+		const buttons = [];
+		for (const item of spec.colorItems) {
+			if (item.group !== lastGroup) {
+				lastGroup = item.group;
+				const g = document.createElement('div');
+				g.className = 'cmode-group';
+				g.textContent = item.group === 'balance' ? 'Balance (0 R · 1 G · 2 B)' : 'Flow & geometry';
+				list.appendChild(g);
+			}
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = item.id === spec.riverView ? 'cmodeBtn active' : 'cmodeBtn';
+			btn.title = spec.desc[item.id] || '';
+			if (!btn.dataset) btn.dataset = {};
+			btn.dataset.cmode = item.id;
+			const sw = document.createElement('span');
+			sw.className = `swatch ${item.swatch}`;
+			const txt = document.createElement('span');
+			txt.textContent = item.label;
+			btn.append(sw, txt);
+			btn.addEventListener('click', () => {
+				this.setColorView(item.id);
+				if (spec.onRiverView) spec.onRiverView(item.id);
+			});
+			const idx = buttons.length;
+			btn.addEventListener('keydown', e => {
+				const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+				if (!step) return;
+				const next = buttons[(idx + step + buttons.length) % buttons.length];
+				if (!next) return;
+				if (typeof e.preventDefault === 'function') e.preventDefault();
+				if (typeof next.focus === 'function') next.focus();
+				const id = next.dataset.cmode;
+				this.setColorView(id);
+				if (spec.onRiverView) spec.onRiverView(id);
+			});
+			buttons.push(btn);
+			list.appendChild(btn);
+		}
+		this.cmodeButtons = buttons;
+		this.rows.set('river-view', buttons);
+		listWrap.appendChild(list);
+		host.appendChild(listWrap);
+
+		const layHead = document.createElement('span');
+		layHead.className = 'segment-label layer-head';
+		layHead.textContent = 'Layers';
+		host.appendChild(layHead);
+		const layGrid = document.createElement('div');
+		layGrid.className = 'layer-grid';
+		for (const l of spec.layers) {
+			const row = document.createElement('label');
+			row.className = 'layer-check';
+			const input = document.createElement('input');
+			input.type = 'checkbox';
+			input.checked = !!l.value;
+			input.addEventListener('change', () => {
+				if (spec.onLayer) spec.onLayer(l.id, !!input.checked);
+			});
+			const span = document.createElement('span');
+			span.textContent = l.label;
+			row.append(input, span);
+			layGrid.appendChild(row);
+			this.rows.set(`layer-${l.id}-input`, input);
+		}
+		host.appendChild(layGrid);
+
+		this.tabRoot = prevRoot;
+		this.current = prevCur;
+	},
+
+	setColorView(id) {
+		for (const btn of this.cmodeButtons) {
+			btn.className = btn.dataset && btn.dataset.cmode === id ? 'cmodeBtn active' : 'cmodeBtn';
+		}
+	},
+
+	tab(id, label, onSelect) {
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'tab-btn';
+		btn.textContent = label;
+		btn.addEventListener('click', () => {
+			this.setTab(id);
+			if (onSelect) onSelect(id);
+		});
+		this.tabBar.appendChild(btn);
+
+		const pane = document.createElement('div');
+		pane.className = 'tab-pane';
+		pane.style.display = 'none';
+		this.tabBody.appendChild(pane);
+
+		this.tabs.set(id, pane);
+		this.tabButtons.set(id, btn);
+		this.tabRoot = pane;
+		this.current = pane;
+		if (!this.activeTab) this.setTab(id);
+		return pane;
+	},
+
+	setTab(id) {
+		if (!this.tabs.has(id)) return;
+		this.activeTab = id;
+		for (const [k, pane] of this.tabs.entries()) {
+			pane.style.display = k === id ? 'block' : 'none';
+		}
+		for (const [k, btn] of this.tabButtons.entries()) {
+			btn.className = k === id ? 'tab-btn active' : 'tab-btn';
+		}
 	},
 
 	section(title) {
 		const section = document.createElement('section');
+		section.className = 'group';
 		const heading = document.createElement('h2');
 		heading.textContent = title;
 		section.appendChild(heading);
-		this.current.appendChild(section);
+		this.tabRoot.appendChild(section);
 		this.current = section;
+		return section;
 	},
 
 	addRow(id, element) {
 		this.rows.set(id, element);
 		this.current.appendChild(element);
+	},
+
+	box(id, className) {
+		const el = document.createElement('div');
+		el.id = id;
+		if (className) el.className = className;
+		this.addRow(id, el);
+		return el;
 	},
 
 	slider(spec) {
@@ -81,15 +289,13 @@ const UI = {
 		return input;
 	},
 
-	// dim and lock a slider row so a disabled control reads as inactive next to its active sibling
 	setDisabled(id, on) {
 		const input = this.rows.get(`${id}-input`);
 		if (input) input.disabled = !!on;
 		const row = this.rows.get(id);
-		if (row) row.className = on ? 'row disabled' : 'row';
+		if (row && row.tagName === 'LABEL') row.className = on ? 'row disabled' : 'row';
 	},
 
-	// write a slider from code: input position and formatted label follow
 	setSliderValue(id, value) {
 		const input = this.rows.get(`${id}-input`);
 		if (input) input.value = value;
@@ -98,7 +304,19 @@ const UI = {
 		if (label) label.textContent = format ? format(value) : String(value);
 	},
 
-	// a row of push buttons (playback, one-shot actions); each button appends to buttons[] stored under id
+	setCheckboxValue(id, checked) {
+		const input = this.rows.get(`${id}-input`);
+		if (input) input.checked = !!checked;
+	},
+
+	setSegmentValue(id, value) {
+		const list = this.rows.get(id);
+		if (!Array.isArray(list)) return;
+		for (const btn of list) {
+			btn.className = btn.dataset && btn.dataset.opt === value ? 'active' : '';
+		}
+	},
+
 	buttons(spec) {
 		const row = document.createElement('div');
 		row.className = 'segment-row';
@@ -109,12 +327,14 @@ const UI = {
 			row.appendChild(label);
 		}
 		const group = document.createElement('div');
-		group.className = 'segment';
+		group.className = spec.grid ? 'segment seg-grid' : 'segment';
 		const list = [];
 		for (const option of spec.options) {
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.textContent = option.label;
+			if (option.primary) button.className = 'primary';
+			if (option.title) button.title = option.title;
 			button.addEventListener('click', () => {
 				if (option.onClick) option.onClick(button, list);
 			});
@@ -134,12 +354,14 @@ const UI = {
 		label.className = 'segment-label';
 		label.textContent = spec.label;
 		const group = document.createElement('div');
-		group.className = 'segment';
+		group.className = spec.grid ? 'segment seg-grid' : 'segment';
 		const buttons = [];
 		for (const option of spec.options) {
 			const button = document.createElement('button');
 			button.type = 'button';
 			button.textContent = option.label;
+			if (!button.dataset) button.dataset = {};
+			button.dataset.opt = option.id;
 			button.className = option.id === spec.value ? 'active' : '';
 			button.addEventListener('click', () => {
 				for (const other of buttons) other.className = other === button ? 'active' : '';

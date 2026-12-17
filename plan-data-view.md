@@ -2,7 +2,7 @@
 
 ## Scope
 
-`prototype/curve/river-central-line-data-view.html` is a single-file viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). It works offline (`file://`) and build-free by loading the repository's own classic scripts (`../../map.js`, `../../law.js`, `../../curve.js`, `../../river.js`, `../../water.js`) ahead of its single inline `<script>` tag — reusing `LAW`, `CURVE`, `RIVER`, and `WATER` directly with no duplicated formulas. It keeps the main simulation (`index.html` and root scripts) unchanged and preserves the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
+`archive/river-central-line-data-view.html` is the archived standalone viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). Its features have since been ported into the main simulation (`index.html`, `balance.js`, `network.js`, `report.js`, `render.js`, `ui.js`, `main.js`). The archived file remains runnable offline (`file://`) and build-free by loading `../map.js`, `../law.js`, `../curve.js`, `../river.js`, and `../water.js` ahead of its single inline `<script>` tag, preserving the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
 
 Design elements adopted from the companion prototypes:
 
@@ -146,7 +146,7 @@ Below the canvas:
 
 ### Manual pass list
 
-1. Open `prototype/curve/river-central-line-data-view.html` directly via `file://` or HTTP server: verify no console errors with empty canvas (null inlet/outlet).
+1. Open `archive/river-central-line-data-view.html` directly via `file://` or HTTP server: verify no console errors with empty canvas (null inlet/outlet).
 2. Sketch two crossing/branching strokes, confirm auto-nodes place `INLET` and `OUTLET`, drag both markers, verify flow splits update and `Export PNG` downloads the canvas.
 3. Paste a full `REPORT.settings` + `REPORT.river` output (with closed reach and remnant): verify centered top-down rendering, hydraulic defaults seeded from header, remnants dashed brown, and colorbar matches channel colors.
 4. Draw a shortcut channel directly across/onto the pasted reach: verify new `J#` junctions appear, flow diverts into the shortcut, `Clear drawn` removes only the shortcut while keeping the report intact.

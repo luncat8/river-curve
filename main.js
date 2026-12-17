@@ -1,5 +1,5 @@
-// owns: boot and wiring only
-// edit for: load order, boot, wiring
+// owns: boot, tab/panel wiring, pointer tools, clipboard paste and overlay/dig glue
+// edit for: load order, boot, control wiring, draw/paste interactions
 
 const $ = id => document.getElementById(id);
 
@@ -10,50 +10,304 @@ const APP = {
 	depth: 0.05,
 	noise: 0.1,
 	tilt: 0.2,
-	// inlet row as a fraction of the map height: keeps the source off the top border
+	// inlet row as a fraction of map height: keeps source off top border
 	SOURCE_DROP: 0.2,
-	// loop returns the sink export to the source instead of feeding the source sediment slider
 	recycle: false,
 	stepOptions: { recycle: false },
-	// test scenes selectable from the panel. `default` walks the generated terrain, a named
-	// preset digs its own channel into the same terrain. window.RIVER_PRESET only seeds the
-	// initial selection (a deep link can still open straight into a scene).
 	presets: { curved: { amplitude: 16, wavelength: 120 } },
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
-	scene: { map: null, river: null },
-	// simulation clock: sim-seconds per fixed step, steps per second at speed 1, speed multiplier
+	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
 	speed: 1,
 	paused: false,
 	steps: 0,
 	frameId: 0,
 	lastTime: 0,
+	lastDataTime: 0,
 	accumulator: 0,
 	dt: 0.25,
 	STEPS_PER_SECOND: 60,
 	maxStepsPerFrame: 32,
+	tool: 'inspect',
+	pasted: null,
+	strokes: [],
+	current: null,
+	drawing: false,
+	dragNode: null,
+	inlet: null,
+	outlet: null,
+	pinnedNodes: false,
+	law: 'repo',
+	compare: false,
+	vSrc: 'auto',
+	brushW: 4,
+	kc: 2,
+	bendLoss: 0.5,
+	overlay: null,
+	pasteBadge: null,
 };
 
-function draw() {
-	RENDER.draw(APP.scene);
+function activeRiver() {
+	return APP.pasted ? APP.pasted.river : APP.scene.river;
 }
 
-// advance the simulation by one fixed step
+function activeMap() {
+	return APP.pasted ? APP.pasted.map : APP.map;
+}
+
+function needsOverlay() {
+	return APP.strokes.length > 0 ||
+		APP.pinnedNodes ||
+		APP.tool === 'inlet' ||
+		APP.tool === 'outlet' ||
+		RENDER.riverView === 'q' ||
+		RENDER.riverView === 'dq';
+}
+
+function currentQ() {
+	const r = activeRiver();
+	const first = r && r.reaches && r.reaches[0];
+	return first && first.discharge > 0 ? first.discharge : RIVER.DISCHARGE;
+}
+
+function currentN() {
+	const r = activeRiver();
+	const first = r && r.reaches && r.reaches[0];
+	return first && first.roughness > 0 ? first.roughness : RIVER.ROUGHNESS;
+}
+
+function rebuildOverlay(autoPlace) {
+	if (typeof NETWORK === 'undefined' || !needsOverlay()) {
+		if (!APP.pinnedNodes) { APP.inlet = null; APP.outlet = null; }
+		APP.overlay = null;
+		APP.scene.overlay = null;
+		return;
+	}
+	const river = activeRiver();
+	const map = activeMap();
+	if (!river || !map) { APP.overlay = null; APP.scene.overlay = null; return; }
+	if (autoPlace && (!APP.inlet || !APP.outlet)) {
+		const pts = NETWORK.autoNodes(river, APP.strokes);
+		if (pts) {
+			if (!APP.inlet) APP.inlet = pts.inlet;
+			if (!APP.outlet) APP.outlet = pts.outlet;
+		}
+	}
+	const fit = RENDER.fit(map);
+	const items = NETWORK.buildItems(river, APP.strokes);
+	const opts = NETWORK.defaultOpts(fit.scale, map.depth || APP.depth, currentN(), APP.kc, APP.bendLoss);
+	const graph = NETWORK.buildGraph(items, APP.inlet, APP.outlet, opts);
+	let sol = null;
+	let solAlt = null;
+	let solDraw = null;
+	let solRepo = null;
+	if (graph.ok) {
+		const q = currentQ();
+		const d = map.depth || APP.depth;
+		const needBoth = APP.compare || RENDER.riverView === 'dq';
+		sol = NETWORK.solve(graph, APP.law, q, d);
+		const altLaw = APP.law === 'repo' ? 'draw' : 'repo';
+		solAlt = needBoth ? NETWORK.solve(graph, altLaw, q, d) : null;
+		solDraw = APP.law === 'draw' ? sol : solAlt;
+		solRepo = APP.law === 'repo' ? sol : solAlt;
+	}
+	APP.overlay = {
+		active: true,
+		graph,
+		sol,
+		solAlt,
+		solDraw,
+		solRepo,
+		law: APP.law,
+		vSrc: APP.vSrc,
+		inlet: APP.inlet,
+		outlet: APP.outlet,
+	};
+	APP.scene.overlay = APP.overlay;
+}
+
+function draw() {
+	APP.scene.map = activeMap();
+	APP.scene.river = activeRiver();
+	APP.scene.dt = APP.dt;
+	APP.scene.depth = APP.scene.map ? (APP.scene.map.depth || APP.depth) : APP.depth;
+	APP.scene.overlay = APP.overlay;
+	APP.scene.strokes = APP.strokes;
+	APP.scene.current = APP.current;
+	RENDER.draw(APP.scene);
+	if (APP.pasted) {
+		APP.scene.map = APP.map;
+		APP.scene.river = APP.pasted.liveRiver;
+	}
+}
+
+function renderDataTab(force) {
+	if (!force && UI.activeTab !== 'data') return;
+	const box = UI.rows.get('dataPane');
+	if (!box || typeof BALANCE === 'undefined') return;
+	const river = activeRiver();
+	const fmt = v => BALANCE.fmt(v);
+	const view = RENDER.riverView;
+	const bm = BALANCE.MODES[view] || null;
+	let html = '';
+
+	if (river) {
+		const reaches = river.reaches || [];
+		const remnants = river.remnants || [];
+		let closed = 0;
+		let samplesN = 0;
+		let wSum = 0;
+		let vSum = 0;
+		let q0 = 0;
+		for (let r = 0; r < reaches.length; r++) {
+			if (reaches[r].closed) closed++;
+			const sm = reaches[r].samples || [];
+			if (r === 0 && sm.length) q0 = reaches[r].discharge || sm[0].q || 0;
+			for (let i = 0; i < sm.length; i++) {
+				samplesN++;
+				wSum += sm[i].w || 0;
+				vSum += sm[i].speed || 0;
+			}
+		}
+		html += '<div class="kv-grid">';
+		html += `<div><b>Source</b>${river.pasted ? 'Pasted snapshot' : `Live · step ${APP.steps}`}</div>`;
+		html += `<div><b>Reaches</b>${reaches.length} (${closed} closed, ${remnants.length} rem)</div>`;
+		html += `<div><b>Samples</b>${samplesN}</div>`;
+		html += `<div><b>Q0 / w / v</b>${fmt(q0)} / ${samplesN ? fmt(wSum / samplesN) : '—'} / ${samplesN ? fmt(vSum / samplesN) : '—'}</div>`;
+		html += '</div>';
+	}
+
+	if (bm) {
+		const ov = APP.overlay && APP.overlay.active ? APP.overlay : null;
+		const sets = ov && ov.graph.edges.length
+			? ov.graph.edges.map(e => e.factors)
+			: RENDER.reachFactors;
+		const sum = BALANCE.summary(sets, bm.field);
+		html += '<div class="kv-grid">';
+		html += `<div><b>${bm.label}</b>${sum.count ? `${sum.min.toFixed(3)} … ${sum.max.toFixed(3)}` : '—'}</div>`;
+		html += `<div><b>v_eq / v src</b>${fmt(sum.vEq)} / ${APP.vSrc}</div>`;
+		html += `<div><b>&lt; 1 erode</b>${sum.erodePct.toFixed(0)}%</div>`;
+		if (bm.cmax > 1) html += `<div><b>&gt; 1 deposit</b>${sum.depPct.toFixed(0)}%</div>`;
+		html += '</div>';
+		html += '<p class="note">Offline balance budgets E/D are pre-terrain (no heightmap bank-wall cap).</p>';
+	}
+
+	const ov = APP.overlay && APP.overlay.active ? APP.overlay : null;
+	if (ov && ov.graph && ov.sol && typeof NETWORK !== 'undefined') {
+		const g = ov.graph;
+		const sol = ov.sol;
+		const alt = ov.solAlt;
+		const active = [];
+		for (let ei = 0; ei < g.edges.length; ei++) if (g.edges[ei].active) active.push(ei);
+		const inInfo = NETWORK.nodeCurrents(g, sol, alt, g.nIn);
+		const outInfo = NETWORK.nodeCurrents(g, sol, alt, g.nOut);
+		let maxDq = 0;
+		if (ov.solDraw && ov.solRepo) {
+			for (const ei of active) {
+				const d = Math.abs(ov.solRepo.Q[ei] - ov.solDraw.Q[ei]);
+				if (d > maxDq) maxDq = d;
+			}
+		}
+		html += '<div class="kv-grid" style="margin-top:8px;">';
+		html += `<div><b>Head H (${ov.law})</b>${fmt(sol.Hin)}</div>`;
+		html += `<div><b>Nodes / X</b>${g.junctionNames.size} junc / ${g.interCount} X</div>`;
+		html += `<div><b>Q in / out</b>${fmt(inInfo.sumOut)} / ${fmt(outInfo.sumIn)}</div>`;
+		if (alt) html += `<div><b>Max |ΔQ|</b>${fmt(maxDq)}</div>`;
+		html += '</div>';
+
+		const balField = bm ? bm.field : 'net';
+		html += '<div class="data-table-wrap"><table class="data-tbl"><thead><tr><th>Ch</th><th>Dir</th><th>L</th><th>W</th><th>Q</th><th>%</th><th>v</th>';
+		if (alt) html += '<th>ΔQ</th>';
+		html += `<th>${bm ? balField : 'Bal'}</th></tr></thead><tbody>`;
+		for (const ei of active) {
+			const e = g.edges[ei];
+			const dir = e.selfLoop ? 'loop' : sol.dir[ei]
+				? `${NETWORK.nodeName(g, sol.dir[ei][0])}→${NETWORK.nodeName(g, sol.dir[ei][1])}` : '—';
+			html += `<tr><td><b>${e.name}</b></td><td>${dir}</td><td>${fmt(e.L)}</td><td>${fmt(e.W)}</td><td>${fmt(sol.Q[ei])}</td><td>${(100 * sol.share[ei]).toFixed(0)}</td><td>${fmt(sol.v[ei])}</td>`;
+			if (alt && ov.solDraw && ov.solRepo) html += `<td>${BALANCE.fmtSigned(ov.solRepo.Q[ei] - ov.solDraw.Q[ei])}</td>`;
+			const mv = e.factors ? BALANCE.mean(e.factors[balField], e.factors.n) : null;
+			html += `<td>${mv !== null ? `<span class="dot" style="background:${BALANCE.color(mv)}"></span>${mv.toFixed(2)}` : '—'}</td></tr>`;
+		}
+		html += '</tbody></table></div>';
+
+		const dead = [];
+		for (let si = 0; si < APP.strokes.length; si++) {
+			if (!active.some(ei => g.edges[ei].origin === 'drawn' && g.edges[ei].sourceIndex === si)) dead.push(`S${si + 1}`);
+		}
+		if (dead.length) html += `<p class="warn">Disconnected stroke(s): ${dead.join(', ')}.</p>`;
+		const zeroQ = Math.max(1e-12, sol.Qt * 1e-7);
+		const zeroN = active.filter(ei => sol.Q[ei] <= zeroQ).length;
+		if (zeroN) html += `<p class="note">${zeroN} edge(s) carry zero flow (dead ends or loops).</p>`;
+	} else if (APP.strokes.length) {
+		html += '<p class="warn">No connected path joins inlet and outlet yet. Adjust markers or click Auto nodes in Draw.</p>';
+	} else {
+		html += '<p class="note">Select the Draw tool (or choose Q / ΔQ) to build a channel flow table with IN/OUT junction splits.</p>';
+	}
+	box.innerHTML = html;
+}
+
+function syncPasteUI() {
+	const on = !!APP.pasted;
+	const btn = UI.rows.get('io-live');
+	if (btn) btn.style.display = on ? 'block' : 'none';
+	if (APP.pasteBadge) APP.pasteBadge.style.display = on ? 'flex' : 'none';
+}
+
+function clearPasted() {
+	if (!APP.pasted) return;
+	APP.scene.river = APP.pasted.liveRiver;
+	APP.scene.map = APP.map;
+	APP.pasted = null;
+	APP.inlet = null;
+	APP.outlet = null;
+	APP.pinnedNodes = false;
+	syncPasteUI();
+}
+
+function setPaused(paused) {
+	APP.paused = !!paused;
+	APP.lastTime = 0;
+	const btns = UI.rows.get('playback');
+	if (btns && btns[0]) btns[0].textContent = APP.paused ? 'Play' : 'Pause';
+}
+
+function setTool(tool) {
+	APP.tool = tool;
+	UI.setSegmentValue('tool', tool);
+	const canvas = $('canv');
+	if (canvas) canvas.style.cursor = tool === 'inspect' ? 'default' : 'crosshair';
+	if (tool === 'inlet' || tool === 'outlet') {
+		rebuildOverlay(true);
+		draw();
+	} else if (!needsOverlay() && APP.overlay) {
+		rebuildOverlay(false);
+		draw();
+	}
+}
+
 function advance() {
+	if (APP.pasted) clearPasted();
 	if (!APP.scene.river) return;
 	APP.stepOptions.recycle = APP.recycle;
 	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX, APP.stepOptions);
 	APP.steps++;
 }
 
-// switch scene from the panel: the world is rebuilt from scratch on the selected preset
 function setScene(id) {
 	if (id !== 'default' && !APP.presets[id]) return;
 	APP.sceneId = id;
 	buildWorld();
+	rebuildOverlay(true);
 	draw();
+	renderDataTab(false);
 }
 
 function buildWorld() {
+	clearPasted();
+	APP.strokes = [];
+	APP.current = null;
+	APP.inlet = null;
+	APP.outlet = null;
+	APP.pinnedNodes = false;
 	APP.map = MAP.create(APP.depth);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, APP.noise);
@@ -66,14 +320,135 @@ function buildWorld() {
 	}
 	APP.scene.map = APP.map;
 	APP.scene.river = RIVER.create(APP.map, APP.path);
-	// a loop is a closed basin: its water starts clear and only recycled export carries sediment
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
 }
 
-// real-time loop: wall time buys fixed steps at STEPS_PER_SECOND × speed, bounded per frame
+function digDrawnIntoSim(button) {
+	if (!APP.strokes.length) { flashButton(button, 'Draw first'); return false; }
+	const stroke = APP.strokes[APP.strokes.length - 1];
+	if (!stroke.pts || stroke.pts.length < 2) return false;
+	const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+	const px = new Float64Array(stroke.pts.length);
+	const py = new Float64Array(stroke.pts.length);
+	for (let i = 0; i < stroke.pts.length; i++) {
+		px[i] = clamp(stroke.pts[i].x, 1, APP.map.nx - 2);
+		py[i] = clamp(stroke.pts[i].y, 1, APP.map.ny - 2);
+	}
+	const raw = RIVER.resample(px, py, stroke.pts.length);
+	if (raw.n < 2) { flashButton(button, 'Too short'); return false; }
+	for (let pass = 0; pass < RIVER.SMOOTH_PASSES; pass++) {
+		RIVER.smoothArray(raw.x);
+		RIVER.smoothArray(raw.y);
+	}
+	const fixed = RIVER.resample(raw.x, raw.y, raw.n);
+	if (fixed.n < 2) { flashButton(button, 'Too short'); return false; }
+	const nextMap = MAP.create(APP.depth);
+	nextMap.tilt = APP.tilt;
+	MAP.generate(nextMap, APP.seed, APP.noise);
+	const cells = NETWORK.polylineToCells(nextMap, stroke.pts);
+	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
+	clearPasted();
+	APP.map = nextMap;
+	BED.dig(APP.map, cells, RIVER.BAND);
+
+	const samples = new Array(fixed.n);
+	for (let i = 0; i < fixed.n; i++) samples[i] = RIVER.section(fixed.x[i], fixed.y[i]);
+	const reach = { samples, path: cells, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
+	RIVER.seedSections(APP.map, reach);
+	CURVE.updateCurvature(samples);
+	LAW.updateReach(reach);
+
+	APP.path = cells;
+	APP.scene.map = APP.map;
+	APP.scene.river = { reaches: [reach] };
+	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
+	WATER.ledgerStart(APP.map, APP.scene.river);
+	APP.steps = 0;
+	APP.accumulator = 0;
+	APP.strokes = [];
+	APP.current = null;
+	APP.inlet = null;
+	APP.outlet = null;
+	APP.pinnedNodes = false;
+	setPaused(true);
+	setTool('inspect');
+	rebuildOverlay(true);
+	draw();
+	renderDataTab(false);
+	flashButton(button, 'Carved');
+	return true;
+}
+
+function applyPastedText(text) {
+	const header = REPORT.parseHeader(text);
+	const parsed = REPORT.parseReaches(text);
+	if (!header.hasAny && !parsed.length) return 'empty';
+
+	if (header.dt !== null && header.dt > 0) APP.dt = header.dt;
+	if (header.seed !== null) APP.seed = header.seed;
+	if (header.noise !== null) { APP.noise = header.noise; UI.setSliderValue('noise', header.noise); }
+	if (header.tilt !== null) { APP.tilt = header.tilt; UI.setSliderValue('tilt', header.tilt); }
+	if (header.depth !== null && header.depth > 0) APP.depth = header.depth;
+	if (header.erodeRate !== null) setLawSlider('erosion-rate', 'ERODE_RATE', header.erodeRate);
+	if (header.bendDriveScale !== null) setLawSlider('bend-scale', 'BEND_DRIVE_SCALE', header.bendDriveScale);
+	if (header.bendDepositScale !== null) setLawSlider('deposit-turn', 'BEND_DEPOSITION_SCALE', header.bendDepositScale);
+	if (header.curvKnee !== null) setLawSlider('curv-knee', 'BEND_CURVATURE_KNEE', header.curvKnee);
+	if (header.curvScale !== null) setLawSlider('curv-scale', 'BEND_CURVATURE_SCALE', header.curvScale);
+	if (header.depositRate !== null) setLawSlider('deposit-rate', 'DEPOSIT_RATE', header.depositRate);
+	if (header.capacity !== null) setLawSlider('sediment-capacity', 'SEDIMENT_CAPACITY', header.capacity);
+	if (header.sourceSediment !== null) setLawSlider('source-sediment', 'SOURCE_SEDIMENT', header.sourceSediment);
+	if (header.recycle !== null) {
+		APP.recycle = header.recycle;
+		UI.setCheckboxValue('recycle', header.recycle);
+		UI.setDisabled('source-sediment', header.recycle);
+	}
+	if (header.q !== null && header.q > 0) {
+		UI.setSliderValue('discharge', header.q);
+		if (!parsed.length && APP.scene.river) {
+			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, header.q);
+		}
+	}
+	if (header.n !== null && header.n > 0) {
+		UI.setSliderValue('roughness', header.n);
+		if (!parsed.length && APP.scene.river) {
+			for (const reach of APP.scene.river.reaches) RIVER.setRoughness(APP.map, reach, header.n);
+		}
+	}
+	if (header.wMean !== null && header.wMean > 0) {
+		APP.brushW = Number(header.wMean.toFixed(1));
+		UI.setSliderValue('brush-w', APP.brushW);
+	}
+	if (header.mapView && RENDER.setMapView(header.mapView)) UI.setSegmentValue('map-view', header.mapView);
+	if (header.riverView && RENDER.setRiverView(header.riverView)) UI.setColorView(header.riverView);
+
+	if (parsed.length) {
+		const pastedRiver = REPORT.toRiver(parsed, header, APP.depth, currentN(), currentQ());
+		if (pastedRiver) {
+			const liveRiver = APP.pasted ? APP.pasted.liveRiver : APP.scene.river;
+			const pMap = MAP.create(header.depth !== null ? header.depth : APP.depth);
+			pMap.heights.set(APP.map.heights);
+			pMap.tilt = header.tilt !== null ? header.tilt : APP.tilt;
+			APP.pasted = { map: pMap, river: pastedRiver, liveRiver, header };
+			APP.inlet = null;
+			APP.outlet = null;
+			APP.pinnedNodes = false;
+			setPaused(true);
+			syncPasteUI();
+			rebuildOverlay(true);
+			draw();
+			renderDataTab(false);
+			return 'river';
+		}
+	}
+	rebuildOverlay(false);
+	draw();
+	renderDataTab(false);
+	return 'settings';
+}
+
 function loop(now) {
 	if (!APP.frameId) return;
 	if (!APP.lastTime) APP.lastTime = now;
@@ -88,7 +463,14 @@ function loop(now) {
 			ran++;
 		}
 		if (APP.accumulator > 1) APP.accumulator = 1;
-		if (ran > 0) draw();
+		if (ran > 0) {
+			if (APP.overlay && APP.overlay.active) rebuildOverlay(false);
+			draw();
+			if (UI.activeTab === 'data' && now - APP.lastDataTime > 150) {
+				APP.lastDataTime = now;
+				renderDataTab(true);
+			}
+		}
 	}
 	APP.frameId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(loop) : 0;
 }
@@ -99,28 +481,35 @@ function startLoop() {
 	APP.frameId = requestAnimationFrame(loop);
 }
 
-// copy a report and flash the button label for a second so the click is visible
-function flashCopied(button, text) {
-	REPORT.copy(text);
-	if (!button || !button.dataset) return;
-	const label = button.textContent;
-	button.textContent = 'Copied';
+function flashButton(button, msg) {
+	if (!button) return;
+	if (!button.dataset) button.dataset = {};
+	const label = button.dataset.origLabel || button.textContent;
+	button.dataset.origLabel = label;
+	button.textContent = msg;
 	button.dataset.copied = '1';
-	setTimeout(() => {
-		button.textContent = label;
-		delete button.dataset.copied;
-	}, 900);
+	if (typeof setTimeout === 'function') {
+		setTimeout(() => {
+			button.textContent = label;
+			delete button.dataset.copied;
+		}, 900);
+	}
 }
 
-// push a law constant back into its slider row so the panel always shows the clamped pair
 function setLawSlider(id, key, value) {
 	LAW[key] = value;
 	UI.setSliderValue(id, value);
 }
 
-// live panel values as one plain object for REPORT.settings
+function refreshView() {
+	if (APP.overlay && APP.overlay.active) rebuildOverlay(false);
+	draw();
+	renderDataTab(false);
+}
+
 function captureSettings() {
-	const reach = APP.scene.river && APP.scene.river.reaches[0];
+	const r = activeRiver();
+	const reach = r && r.reaches && r.reaches[0];
 	return {
 		speed: APP.speed,
 		paused: APP.paused,
@@ -148,37 +537,84 @@ function captureSettings() {
 	};
 }
 
+function selectRiverView(id) {
+	if (!RENDER.setRiverView(id)) return;
+	if (id === 'dq' && !APP.compare) {
+		APP.compare = true;
+		UI.setCheckboxValue('compare', true);
+	}
+	rebuildOverlay(true);
+	draw();
+	renderDataTab(false);
+}
+
 function wire() {
-	UI.section('Simulation');
+	UI.mountIO([
+		{ id: 'settings', label: 'Copy settings', onClick: btn => { REPORT.copy(REPORT.settings(captureSettings())); flashButton(btn, 'Copied'); } },
+		{ id: 'river', label: 'Copy river', onClick: btn => { REPORT.copy(REPORT.settings(captureSettings()) + '\n' + REPORT.river(activeMap(), activeRiver())); flashButton(btn, 'Copied'); } },
+		{ id: 'paste', label: 'Paste', title: 'Paste report text (or press Ctrl+V)', onClick: btn => {
+			REPORT.readClipboard(
+				text => {
+					const kind = applyPastedText(text);
+					flashButton(btn, kind === 'river' ? 'Pasted' : kind === 'settings' ? 'Applied' : 'Invalid');
+				},
+				() => flashButton(btn, 'Empty')
+			);
+		} },
+		{ id: 'png', label: 'Screenshot', title: 'Save canvas as PNG', onClick: btn => {
+			APP.scene.map = activeMap();
+			APP.scene.river = activeRiver();
+			const url = RENDER.exportPNG(APP.scene);
+			if (APP.pasted) { APP.scene.map = APP.map; APP.scene.river = APP.pasted.liveRiver; }
+			if (url && typeof document.createElement === 'function') {
+				const a = document.createElement('a');
+				a.download = 'river-curve.png';
+				a.href = url;
+				if (typeof a.click === 'function') a.click();
+				flashButton(btn, 'Saved');
+			}
+		} },
+		{ id: 'live', label: 'Back to live', hidden: true, full: true, onClick: () => { clearPasted(); rebuildOverlay(false); draw(); renderDataTab(false); } },
+	]);
+
+	UI.mountViews({
+		mapView: RENDER.mapView,
+		riverView: RENDER.riverView,
+		mapOptions: [
+			{ id: 'height', label: 'Height' },
+			{ id: 'total', label: 'Total' },
+			{ id: 'gradient', label: 'Gradient' },
+			{ id: 'plain', label: 'Plain' },
+		],
+		colorItems: BALANCE.LIST,
+		desc: BALANCE.DESC,
+		layers: [
+			{ id: 'banks', label: 'Banks', value: RENDER.layers.banks },
+			{ id: 'center', label: 'Center', value: RENDER.layers.center },
+			{ id: 'arrows', label: 'Arrows', value: RENDER.layers.arrows },
+			{ id: 'labels', label: 'Labels', value: RENDER.layers.labels },
+			{ id: 'flowWidth', label: 'Flow W', value: RENDER.layers.flowWidth },
+			{ id: 'nodes', label: 'Nodes', value: RENDER.layers.nodes },
+			{ id: 'grid', label: 'Grid', value: RENDER.layers.grid },
+			{ id: 'snapNearest', label: 'Snap', value: RENDER.layers.snapNearest },
+		],
+		onMapView: v => { RENDER.setMapView(v); draw(); },
+		onRiverView: selectRiverView,
+		onLayer: (k, v) => { RENDER.setLayer(k, v); draw(); },
+	});
+
+	// Tab 1: Simulation settings
+	UI.tab('sim', 'Sim');
+	UI.section('Playback');
 	UI.buttons({
 		id: 'playback',
-		label: 'Playback',
 		options: [
-			{
-				id: 'play',
-				label: 'Pause',
-				onClick: button => {
-					APP.paused = !APP.paused;
-					APP.lastTime = 0;
-					button.textContent = APP.paused ? 'Play' : 'Pause';
-				},
-			},
-			{
-				id: 'step',
-				label: 'Step',
-				onClick: () => {
-					advance();
-					draw();
-				},
-			},
-			{
-				id: 'reset',
-				label: 'Reset',
-				onClick: () => {
-					buildWorld();
-					draw();
-				},
-			},
+			{ id: 'play', label: 'Pause', onClick: () => {
+				if (APP.pasted) { clearPasted(); rebuildOverlay(false); draw(); }
+				setPaused(!APP.paused);
+			} },
+			{ id: 'step', label: 'Step', onClick: () => { advance(); if (APP.overlay && APP.overlay.active) rebuildOverlay(false); draw(); renderDataTab(false); } },
+			{ id: 'reset', label: 'Reset', onClick: () => { buildWorld(); rebuildOverlay(true); draw(); renderDataTab(false); } },
 		],
 	});
 	UI.segment({
@@ -192,210 +628,339 @@ function wire() {
 		onInput: setScene,
 	});
 	UI.slider({
-		id: 'speed',
-		label: 'Speed',
-		min: 0,
-		max: 32,
-		step: 0.5,
-		value: APP.speed,
-		format: value => `${value.toFixed(2)}x`,
-		onInput: value => {
-			APP.speed = value;
-		},
+		id: 'speed', label: 'Speed', min: 0, max: 32, step: 0.5, value: APP.speed,
+		format: v => `${v.toFixed(1)}x`,
+		onInput: v => { APP.speed = v; },
 	});
-	UI.section('River');
+
+	UI.section('Flow');
 	UI.slider({
-		id: 'discharge',
-		label: 'Source Q',
-		min: 0.005,
-		max: 0.08,
-		step: 0.005,
-		value: RIVER.DISCHARGE,
-		format: value => value.toFixed(3),
-		onInput: value => {
-			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, value);
-			draw();
+		id: 'discharge', label: 'Source Q', min: 0.005, max: 0.08, step: 0.005, value: RIVER.DISCHARGE,
+		format: v => v.toFixed(3),
+		onInput: v => {
+			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, v);
+			refreshView();
 		},
 	});
 	UI.slider({
-		id: 'roughness',
-		label: 'Roughness n',
-		min: 0.01,
-		max: 0.1,
-		step: 0.01,
-		value: RIVER.ROUGHNESS,
-		format: value => value.toFixed(2),
-		onInput: value => {
-			for (const reach of APP.scene.river.reaches) RIVER.setRoughness(APP.map, reach, value);
-			draw();
+		id: 'roughness', label: 'Roughness n', min: 0.01, max: 0.1, step: 0.01, value: RIVER.ROUGHNESS,
+		format: v => v.toFixed(2),
+		onInput: v => {
+			for (const reach of APP.scene.river.reaches) RIVER.setRoughness(APP.map, reach, v);
+			refreshView();
 		},
 	});
-	UI.section('Sediment');
+
+	UI.section('Erosion & sediment');
 	UI.slider({
-		id: 'erosion-rate',
-		label: 'Erosion rate',
-		min: 0,
-		max: 0.05,
-		step: 0.001,
-		value: LAW.ERODE_RATE,
-		format: value => value.toFixed(3),
-		onInput: value => {
-			LAW.ERODE_RATE = value;
-		},
+		id: 'erosion-rate', label: 'Erosion rate', min: 0, max: 0.05, step: 0.001, value: LAW.ERODE_RATE,
+		format: v => v.toFixed(3),
+		onInput: v => { LAW.ERODE_RATE = v; refreshView(); },
 	});
 	UI.slider({
-		id: 'curv-knee',
-		label: 'Curvature knee',
-		min: 0.005,
-		max: 0.06,
-		step: 0.001,
-		value: LAW.BEND_CURVATURE_KNEE,
-		format: value => value.toFixed(3),
-		onInput: value => {
-			LAW.BEND_CURVATURE_KNEE = value;
-			if (LAW.BEND_CURVATURE_SCALE <= value) {
-				setLawSlider('curv-scale', 'BEND_CURVATURE_SCALE', value + 0.005);
-			}
+		id: 'bend-scale', label: 'Bend drive ×', min: 0, max: 600, step: 10, value: LAW.BEND_DRIVE_SCALE,
+		format: v => v.toFixed(0),
+		onInput: v => { LAW.BEND_DRIVE_SCALE = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'curv-knee', label: 'Curvature knee', min: 0.005, max: 0.06, step: 0.001, value: LAW.BEND_CURVATURE_KNEE,
+		format: v => v.toFixed(3),
+		onInput: v => {
+			LAW.BEND_CURVATURE_KNEE = v;
+			if (LAW.BEND_CURVATURE_SCALE <= v) setLawSlider('curv-scale', 'BEND_CURVATURE_SCALE', v + 0.005);
+			refreshView();
 		},
 	});
 	UI.slider({
-		id: 'curv-scale',
-		label: 'Bend response scale',
-		min: 0.02,
-		max: 0.3,
-		step: 0.005,
-		value: LAW.BEND_CURVATURE_SCALE,
-		format: value => value.toFixed(3),
-		onInput: value => {
-			LAW.BEND_CURVATURE_SCALE = value;
-			if (LAW.BEND_CURVATURE_KNEE >= value) {
-				setLawSlider('curv-knee', 'BEND_CURVATURE_KNEE', Math.max(0.005, value - 0.001));
-			}
+		id: 'curv-scale', label: 'Bend response scale', min: 0.02, max: 0.3, step: 0.005, value: LAW.BEND_CURVATURE_SCALE,
+		format: v => v.toFixed(3),
+		onInput: v => {
+			LAW.BEND_CURVATURE_SCALE = v;
+			if (LAW.BEND_CURVATURE_KNEE >= v) setLawSlider('curv-knee', 'BEND_CURVATURE_KNEE', Math.max(0.005, v - 0.001));
+			refreshView();
 		},
 	});
 	UI.slider({
-		id: 'source-sediment',
-		label: 'Source sediment',
-		min: 0,
-		max: 1,
-		step: 0.05,
-		value: LAW.SOURCE_SEDIMENT,
-		format: value => `${Math.round(value * 100)}%`,
-		onInput: value => {
-			LAW.SOURCE_SEDIMENT = value;
-		},
+		id: 'deposit-rate', label: 'Deposit rate', min: 0, max: 0.002, step: 0.00005, value: LAW.DEPOSIT_RATE,
+		format: v => v.toExponential(1),
+		onInput: v => { LAW.DEPOSIT_RATE = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'deposit-turn', label: 'Bend dep scale', min: 0.02, max: 1, step: 0.02, value: LAW.BEND_DEPOSITION_SCALE,
+		format: v => v.toFixed(2),
+		onInput: v => { LAW.BEND_DEPOSITION_SCALE = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'min-speed', label: 'Min speed', min: 0.01, max: 0.2, step: 0.005, value: LAW.MIN_SPEED,
+		format: v => v.toFixed(3),
+		onInput: v => { LAW.MIN_SPEED = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'source-sediment', label: 'Source sediment', min: 0, max: 1, step: 0.05, value: LAW.SOURCE_SEDIMENT,
+		format: v => `${Math.round(v * 100)}%`,
+		onInput: v => { LAW.SOURCE_SEDIMENT = v; refreshView(); },
 	});
 	UI.checkbox({
-		id: 'recycle',
-		label: 'Loop output to source',
-		value: APP.recycle,
-		onInput: value => {
-			APP.recycle = value;
-			UI.setDisabled('source-sediment', value);
-		},
+		id: 'recycle', label: 'Loop output to source', value: APP.recycle,
+		onInput: v => { APP.recycle = v; UI.setDisabled('source-sediment', v); },
 	});
 	UI.slider({
-		id: 'sediment-capacity',
-		label: 'Sediment capacity',
-		min: 0.01,
-		max: 1,
-		step: 0.01,
-		value: LAW.SEDIMENT_CAPACITY,
-		format: value => value.toFixed(2),
-		onInput: value => {
-			LAW.SEDIMENT_CAPACITY = value;
-		},
+		id: 'sediment-capacity', label: 'Sediment capacity', min: 0.01, max: 1, step: 0.01, value: LAW.SEDIMENT_CAPACITY,
+		format: v => v.toFixed(2),
+		onInput: v => { LAW.SEDIMENT_CAPACITY = v; refreshView(); },
 	});
+
 	UI.section('Terrain');
 	UI.slider({
-		id: 'noise',
-		label: 'Noise amplitude',
-		min: 0,
-		max: 0.2,
-		step: 0.01,
-		value: APP.noise,
-		onInput: value => {
-			APP.noise = value;
-			buildWorld();
-			draw();
-		},
+		id: 'noise', label: 'Noise amplitude', min: 0, max: 0.2, step: 0.01, value: APP.noise,
+		format: v => v.toFixed(2),
+		onInput: v => { APP.noise = v; buildWorld(); draw(); renderDataTab(false); },
 	});
 	UI.slider({
-		id: 'tilt',
-		label: 'Global tilt (±)',
-		min: 0,
-		max: 0.2,
-		step: 0.01,
-		value: APP.tilt,
-		format: value => `±${value.toFixed(2)}`,
-		onInput: value => {
-			APP.tilt = value;
-			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, value);
-			draw();
+		id: 'tilt', label: 'Global tilt (±)', min: 0, max: 0.2, step: 0.01, value: APP.tilt,
+		format: v => `±${v.toFixed(2)}`,
+		onInput: v => {
+			APP.tilt = v;
+			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, v);
+			refreshView();
 		},
 	});
-	UI.section('Views');
+
+	// Tab 2: Draw tool & overlay solver
+	UI.tab('draw', 'Draw');
+	UI.section('Tool');
 	UI.segment({
-		id: 'map-view',
-		label: 'Map',
+		id: 'tool',
+		label: 'Pointer',
+		value: APP.tool,
+		grid: true,
 		options: [
-			{ id: 'height', label: 'Height' },
-			{ id: 'total', label: 'Total' },
-			{ id: 'gradient', label: 'Total gradient' },
+			{ id: 'inspect', label: 'Inspect' },
+			{ id: 'draw', label: 'Draw' },
+			{ id: 'inlet', label: 'Set inlet' },
+			{ id: 'outlet', label: 'Set outlet' },
 		],
-		value: RENDER.mapView,
-		onInput: value => {
-			RENDER.setMapView(value);
-			draw();
-		},
+		onInput: setTool,
 	});
-	UI.segment({
-		id: 'river-view',
-		label: 'River',
-		options: [
-			{ id: 'speed', label: 'Speed' },
-			{ id: 'sediments', label: 'Sediments' },
-			{ id: 'width', label: 'Width' },
-			{ id: 'curvature', label: 'Curvature' },
-		],
-		value: RENDER.riverView,
-		onInput: value => {
-			RENDER.setRiverView(value);
-			draw();
-		},
+	UI.slider({
+		id: 'brush-w', label: 'Brush width', min: 1, max: 20, step: 0.5, value: APP.brushW,
+		format: v => `${v.toFixed(1)}`,
+		onInput: v => { APP.brushW = v; },
 	});
-	UI.section('Report');
 	UI.buttons({
-		id: 'report',
-		label: 'Copy for chat',
+		id: 'draw-actions',
+		grid: true,
 		options: [
-			{
-				id: 'settings',
-				label: 'Settings',
-				onClick: button => flashCopied(button, REPORT.settings(captureSettings())),
-			},
-			{
-				id: 'river',
-				label: 'River data',
-				onClick: button => flashCopied(button, REPORT.settings(captureSettings()) + '\n' + REPORT.river(APP.map, APP.scene.river)),
-			},
+			{ id: 'auto', label: 'Auto nodes', onClick: () => {
+				APP.inlet = null;
+				APP.outlet = null;
+				APP.pinnedNodes = true;
+				rebuildOverlay(true);
+				draw();
+				renderDataTab(false);
+			} },
+			{ id: 'undo', label: 'Undo', onClick: () => {
+				if (!APP.strokes.length) return;
+				APP.strokes.pop();
+				rebuildOverlay(false);
+				draw();
+				renderDataTab(false);
+			} },
+			{ id: 'clear', label: 'Clear drawn', onClick: () => {
+				APP.strokes = [];
+				APP.current = null;
+				APP.inlet = null;
+				APP.outlet = null;
+				APP.pinnedNodes = false;
+				rebuildOverlay(false);
+				draw();
+				renderDataTab(false);
+			} },
+			{ id: 'dig', label: 'Dig into sim', primary: true, title: 'Carve the latest drawn stroke into terrain as the live river', onClick: digDrawnIntoSim },
 		],
 	});
+
+	UI.section('Overlay solver');
+	UI.segment({
+		id: 'law',
+		label: 'Conductance law',
+		value: APP.law,
+		options: [
+			{ id: 'repo', label: 'Repo (river.js)' },
+			{ id: 'draw', label: 'Manning' },
+		],
+		onInput: v => { APP.law = v; refreshView(); },
+	});
+	UI.checkbox({
+		id: 'compare', label: 'Compare both laws', value: APP.compare,
+		onInput: v => { APP.compare = v; refreshView(); },
+	});
+	UI.segment({
+		id: 'vsrc',
+		label: 'Balance speed source',
+		value: APP.vSrc,
+		options: [
+			{ id: 'auto', label: 'Auto' },
+			{ id: 'live', label: 'Live/rep' },
+			{ id: 'solved', label: 'Solved' },
+		],
+		onInput: v => { APP.vSrc = v; draw(); renderDataTab(false); },
+	});
+	UI.slider({
+		id: 'kc', label: 'Manning bend k_c', min: 0, max: 6, step: 0.2, value: APP.kc,
+		format: v => v.toFixed(1),
+		onInput: v => { APP.kc = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'bend-loss', label: 'Repo bend loss', min: 0, max: 2, step: 0.05, value: APP.bendLoss,
+		format: v => v.toFixed(2),
+		onInput: v => { APP.bendLoss = v; refreshView(); },
+	});
+	UI.slider({
+		id: 'width-scale', label: 'Width visual ×', min: 0.5, max: 3, step: 0.25, value: RENDER.layers.widthScale,
+		format: v => `${v.toFixed(2)}×`,
+		onInput: v => { RENDER.setLayer('widthScale', v); draw(); },
+	});
+	UI.slider({
+		id: 'subdiv', label: 'Smooth subdiv', min: 1, max: 6, step: 1, value: RENDER.layers.subdiv,
+		format: v => `${v}`,
+		onInput: v => { RENDER.setLayer('subdiv', v); draw(); },
+	});
+	const tip = UI.box('drawNote', 'note');
+	tip.textContent = 'Drawn strokes intersect the live or pasted river to solve Q splits across junctions. Drag INLET/OUTLET markers to move them, or click Dig into sim to simulate the latest stroke.';
+
+	// Tab 3: Data table
+	UI.tab('data', 'Data', () => renderDataTab(true));
+	UI.box('dataPane');
+
+	// Floating badge shown only while viewing a pasted snapshot
+	const badge = document.createElement('div');
+	badge.id = 'pasteBadge';
+	badge.className = 'paste-badge';
+	const bTxt = document.createElement('span');
+	bTxt.textContent = 'Pasted snapshot · paused';
+	const bBtn = document.createElement('button');
+	bBtn.type = 'button';
+	bBtn.textContent = 'Live';
+	bBtn.addEventListener('click', () => { clearPasted(); rebuildOverlay(false); draw(); renderDataTab(false); });
+	badge.append(bTxt, bBtn);
+	document.body.appendChild(badge);
+	APP.pasteBadge = badge;
+
 	window.addEventListener('resize', () => {
 		RENDER.resize();
+		if (APP.overlay && APP.overlay.active) rebuildOverlay(false);
 		draw();
 	});
+	window.addEventListener('keydown', e => {
+		const tag = document.activeElement && document.activeElement.tagName;
+		if (e.key === 'Escape' && APP.drawing) {
+			APP.drawing = false;
+			APP.current = null;
+			draw();
+			return;
+		}
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+		if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'z' && !e.shiftKey && APP.strokes.length) {
+			if (typeof e.preventDefault === 'function') e.preventDefault();
+			APP.strokes.pop();
+			rebuildOverlay(false);
+			draw();
+			renderDataTab(false);
+		}
+	});
+	window.addEventListener('paste', e => {
+		const tag = document.activeElement && document.activeElement.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+		const text = e.clipboardData && typeof e.clipboardData.getData === 'function' ? e.clipboardData.getData('text') : '';
+		if (!text || !text.trim()) return;
+		const kind = applyPastedText(text);
+		if (kind !== 'empty') flashButton(UI.rows.get('io-paste'), kind === 'river' ? 'Pasted' : 'Applied');
+	});
+
 	const canvas = $('canv');
-	if (canvas) {
-		canvas.addEventListener('pointermove', event => {
-			RENDER.setPointer(event.clientX, event.clientY);
+	if (!canvas) return;
+	const worldAt = ev => {
+		const rect = canvas.getBoundingClientRect();
+		const px = ev.clientX - rect.left;
+		const py = ev.clientY - rect.top;
+		const fit = RENDER.fit(activeMap());
+		return { px, py, fit, w: { x: (px - fit.x) / fit.scale, y: (py - fit.y) / fit.scale } };
+	};
+	canvas.addEventListener('pointerdown', ev => {
+		if (ev.button !== undefined && ev.button !== 0) return;
+		const { px, py, fit, w } = worldAt(ev);
+		const nearMarker = pt => pt && Math.hypot(fit.x + pt.x * fit.scale - px, fit.y + pt.y * fit.scale - py) < NETWORK.NODE_GRAB_PX;
+		if (APP.overlay && nearMarker(APP.inlet)) {
+			APP.dragNode = 'inlet';
+			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(ev.pointerId);
+			return;
+		}
+		if (APP.overlay && nearMarker(APP.outlet)) {
+			APP.dragNode = 'outlet';
+			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(ev.pointerId);
+			return;
+		}
+		if (APP.tool === 'inlet') { APP.inlet = w; APP.pinnedNodes = true; rebuildOverlay(false); draw(); renderDataTab(false); return; }
+		if (APP.tool === 'outlet') { APP.outlet = w; APP.pinnedNodes = true; rebuildOverlay(false); draw(); renderDataTab(false); return; }
+		if (APP.tool !== 'draw') return;
+		APP.drawing = true;
+		APP.current = { pts: [w], W: APP.brushW };
+		if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(ev.pointerId);
+		draw();
+	});
+	canvas.addEventListener('pointermove', ev => {
+		RENDER.setPointer(ev.clientX, ev.clientY);
+		const { w, fit } = worldAt(ev);
+		if (APP.dragNode) {
+			if (APP.dragNode === 'inlet') APP.inlet = w; else APP.outlet = w;
+			if (APP.overlay) { APP.overlay.inlet = APP.inlet; APP.overlay.outlet = APP.outlet; }
 			draw();
-		});
-		canvas.addEventListener('pointerleave', () => {
-			RENDER.clearPointer();
+			return;
+		}
+		if (APP.drawing && APP.current) {
+			const last = APP.current.pts[APP.current.pts.length - 1];
+			if (Math.hypot((w.x - last.x) * fit.scale, (w.y - last.y) * fit.scale) >= 2) {
+				APP.current.pts.push(w);
+			}
 			draw();
-		});
-	}
+			return;
+		}
+		draw();
+	});
+	const finishPointer = cancel => {
+		if (APP.dragNode) {
+			APP.dragNode = null;
+			APP.pinnedNodes = true;
+			rebuildOverlay(false);
+			draw();
+			renderDataTab(false);
+			return;
+		}
+		if (!APP.drawing) return;
+		APP.drawing = false;
+		const cur = APP.current;
+		APP.current = null;
+		if (!cancel && cur && cur.pts.length >= 2) {
+			const fit = RENDER.fit(activeMap());
+			let lenPx = 0;
+			for (let i = 1; i < cur.pts.length; i++) {
+				lenPx += Math.hypot(cur.pts[i].x - cur.pts[i - 1].x, cur.pts[i].y - cur.pts[i - 1].y) * fit.scale;
+			}
+			if (lenPx >= 6) {
+				APP.strokes.push(cur);
+				rebuildOverlay(true);
+				renderDataTab(false);
+			}
+		}
+		draw();
+	};
+	canvas.addEventListener('pointerup', () => finishPointer(false));
+	canvas.addEventListener('pointercancel', () => finishPointer(true));
+	canvas.addEventListener('pointerleave', () => {
+		RENDER.clearPointer();
+		draw();
+	});
 }
 
 function boot() {
@@ -403,6 +968,8 @@ function boot() {
 	if (!canvas) return;
 	buildWorld();
 	RENDER.init(canvas);
+	RENDER.setLayer('banks', true);
+	RENDER.setLayer('arrows', true);
 	UI.mount();
 	RENDER.resize();
 	wire();

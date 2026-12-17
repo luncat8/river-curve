@@ -1,0 +1,312 @@
+// owns: fixtures for balance.js, network.js, report parser, 3-column UI, paste, draw overlay and dig
+// edit for: viewer-port integration assertions and math regressions
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function makeHarness() {
+	const calls = { images: 0, draws: 0, strokes: 0, fills: 0, texts: [], pngTooltipHidden: false };
+	const ctx = {
+		fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1,
+		font: '', textBaseline: 'alphabetic', textAlign: 'left', lineCap: 'butt', lineJoin: 'miter',
+		imageSmoothingEnabled: true,
+		setTransform() {}, clearRect() {}, fillRect() {}, save() {}, restore() {},
+		drawImage() { calls.draws++; },
+		beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}, arc() {},
+		fill() { calls.fills++; },
+		stroke() { calls.strokes++; },
+		setLineDash() {},
+		createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; },
+		putImageData() { calls.images++; },
+		measureText(t) { return { width: String(t).length * 7 }; },
+		fillText(t) { calls.texts.push(String(t)); },
+		strokeText() {},
+		strokeRect() {},
+	};
+	function makeEl(tag) {
+		const listeners = new Map();
+		const el = {
+			tagName: tag.toUpperCase(),
+			children: [],
+			style: {},
+			dataset: {},
+			innerHTML: '',
+			appendChild(c) { this.children.push(c); return c; },
+			insertBefore(c, ref) {
+				const i = this.children.indexOf(ref);
+				if (i < 0) this.children.push(c); else this.children.splice(i, 0, c);
+				return c;
+			},
+			append(...cs) { for (const c of cs) this.appendChild(c); },
+			addEventListener(type, fn) { listeners.set(type, fn); },
+			dispatch(type, ev) { const fn = listeners.get(type); if (fn) fn(ev || {}); },
+			focus() {},
+			click() { calls.clickedDownload = this.download || ''; },
+			setPointerCapture() {},
+			set textContent(v) { this._t = String(v); this.children.length = 0; },
+			get textContent() { return this.children.length ? this.children.map(c => c.textContent).join('') : (this._t || ''); },
+			getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; },
+			getContext() { return el._ctx; },
+			toDataURL() {
+				calls.pngTooltipHidden = vm.runInContext('RENDER.hideTooltipOnce', scope);
+				return 'data:image/png;base64,OK';
+			},
+		};
+		return el;
+	}
+	const canvas = makeEl('canvas');
+	canvas.id = 'canv';
+	canvas._ctx = ctx;
+	const body = makeEl('body');
+	body.appendChild(canvas);
+	const winListeners = new Map();
+	const document = {
+		body,
+		activeElement: body,
+		createElement(tag) {
+			const e = makeEl(tag);
+			if (tag === 'canvas') e._ctx = ctx;
+			return e;
+		},
+		getElementById(id) {
+			let hit = null;
+			const walk = n => { if (hit) return; if (n.id === id) { hit = n; return; } for (const c of n.children) walk(c); };
+			walk(body);
+			return hit;
+		},
+		addEventListener() {},
+	};
+	const window = {
+		devicePixelRatio: 1,
+		addEventListener(type, fn) { winListeners.set(type, fn); },
+		dispatch(type, ev) { const fn = winListeners.get(type); if (fn) fn(ev || {}); },
+		prompt: () => null,
+	};
+	const root = path.join(__dirname, '..');
+	const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+	const sources = Array.from(html.matchAll(/<script\s+src="([^"]+)"><\/script>/g), m => m[1]);
+	const scope = vm.createContext({ document, window, Math, Float32Array, Int32Array, Uint8ClampedArray, console });
+	for (const s of sources) {
+		vm.runInContext(fs.readFileSync(path.join(root, s), 'utf8'), scope, { filename: s });
+	}
+	const findBtn = label => {
+		let hit = null;
+		const walk = n => {
+			if (hit) return;
+			if (n.tagName === 'BUTTON' && n.textContent === label) { hit = n; return; }
+			for (const c of n.children) walk(c);
+		};
+		walk(body);
+		return hit;
+	};
+	return { scope, canvas, body, document, window, calls, findBtn };
+}
+
+const h = makeHarness();
+const { scope, canvas, document, window, calls, findBtn } = h;
+
+// 1. BALANCE module: 19 modes, RGB scale, evaluation and buffer reuse
+assert.equal(vm.runInContext('BALANCE.LIST.length', scope), 19, '19 river view modes registered');
+assert.equal(vm.runInContext('Object.keys(BALANCE.MODES).length', scope), 10, '10 balance factor modes');
+assert.equal(vm.runInContext('BALANCE.LIST.every(m => Boolean(BALANCE.DESC[m.id]))', scope), true, 'every mode has a caption');
+assert.equal(vm.runInContext('BALANCE.color(0)', scope), 'rgb(225,36,36)', '0 maps to red (erode)');
+assert.equal(vm.runInContext('BALANCE.color(1)', scope), 'rgb(24,170,62)', '1 maps to green (neutral)');
+assert.equal(vm.runInContext('BALANCE.color(2)', scope), 'rgb(34,98,232)', '2 maps to blue (deposit)');
+
+const reused = vm.runInContext(`(() => {
+	const sm = APP.scene.river.reaches[0].samples;
+	const a = BALANCE.evaluateSamples(sm, 0.25);
+	const ref = a.net;
+	const b = BALANCE.evaluateSamples(sm, 0.25, a);
+	return { same: b === a && b.net === ref, n: b.n, vEq: b.vEq, ok: b.net.every(Number.isFinite) };
+})()`, scope);
+assert.equal(reused.same, true, 'evaluateSamples reuses typed-array buffers');
+assert.equal(reused.ok, true, 'balance factors are all finite');
+assert.ok(Math.abs(reused.vEq - Math.sqrt(0.00025 / 0.01)) < 1e-6, 'v_eq matches sqrt(DEPOSIT_RATE/ERODE_RATE)');
+
+// Neutral speed & clear/saturated saturation checks
+const probeBal = vm.runInContext(`(() => {
+	const vEq = Math.sqrt(LAW.DEPOSIT_RATE / LAW.ERODE_RATE);
+	const sm = [
+		{ x: 10, y: 0, w: 3, speed: vEq, load: 0, ds: 2 },
+		{ x: 10, y: 2, w: 3, speed: 0.01, load: 0.2, ds: 2 },
+		{ x: 10, y: 4, w: 3, speed: 0.6, load: 0, ds: 2 },
+	];
+	const f = BALANCE.evaluateSamples(sm, 0.25);
+	return { s0: f.speed[0], s1: f.speed[1], s2: f.speed[2], sat0: f.sat[0], sat1: f.sat[1], c0: f.curv[0] };
+})()`, scope);
+assert.ok(Math.abs(probeBal.s0 - 1) < 1e-6, 'v_eq gives neutral speed score 1');
+assert.ok(probeBal.s1 > 1.5, 'slow water scores toward deposition (>1)');
+assert.ok(probeBal.s2 < 0.5, 'fast water scores toward erosion (<1)');
+assert.ok(Math.abs(probeBal.sat0 - 0) < 1e-6, 'clear water has saturation score 0');
+assert.ok(probeBal.sat1 > 1.5, 'loaded water has saturation score >1');
+assert.ok(Math.abs(probeBal.c0 - 1) < 1e-6, 'straight line has zero-erosion curvature score 1');
+
+// 2. Color sidebar keyboard navigation + legend caption rendered
+const cmodes = vm.runInContext('UI.cmodeButtons', scope);
+assert.equal(cmodes.length, 19, 'all 19 color buttons visible in #cmodeList');
+cmodes[0].dispatch('keydown', { key: 'ArrowDown' });
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'sediments', 'ArrowDown advances color mode');
+cmodes[1].dispatch('keydown', { key: 'ArrowUp' });
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'speed', 'ArrowUp returns to previous color mode');
+calls.texts.length = 0;
+findBtn('Net balance (0–2)').dispatch('click');
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'bal_net', 'balance mode selected');
+assert.ok(calls.texts.some(t => t.includes('Net balance')), 'legend title drawn on canvas');
+assert.ok(calls.texts.some(t => t.toLowerCase().includes('erosion')), 'legend caption drawn on canvas');
+
+// 3. New law sliders redraw immediately while paused
+findBtn('Pause').dispatch('click');
+const drawsBefore = calls.draws;
+const bendInput = vm.runInContext('UI.rows.get("bend-scale-input")', scope);
+bendInput.value = '400';
+bendInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.BEND_DRIVE_SCALE', scope), 400, 'bend drive slider updates LAW');
+assert.ok(calls.draws > drawsBefore, 'law slider redraws while paused');
+const depInput = vm.runInContext('UI.rows.get("deposit-rate-input")', scope);
+depInput.value = '0.001';
+depInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.DEPOSIT_RATE', scope), 0.001, 'deposit slider updates LAW');
+const vminInput = vm.runInContext('UI.rows.get("min-speed-input")', scope);
+vminInput.value = '0.08';
+vminInput.dispatch('input');
+assert.equal(vm.runInContext('LAW.MIN_SPEED', scope), 0.08, 'min speed slider updates LAW');
+
+// 4. Tabs switch visible pane & Data tab updates
+findBtn('Draw').dispatch('click');
+assert.equal(vm.runInContext('UI.activeTab', scope), 'draw', 'Draw tab selected');
+assert.equal(vm.runInContext('UI.tabs.get("draw").style.display', scope), 'block');
+assert.equal(vm.runInContext('UI.tabs.get("sim").style.display', scope), 'none');
+findBtn('Data').dispatch('click');
+assert.equal(vm.runInContext('UI.activeTab', scope), 'data', 'Data tab selected');
+const dataHtml = vm.runInContext('UI.rows.get("dataPane").innerHTML', scope);
+assert.ok(dataHtml.includes('Live') && dataHtml.includes('Reaches'), 'Data tab shows live reach summary');
+
+// 5. Report round-trip & Paste (pauses sim, keeps live backup, clears on Back to live / Step)
+const snap = vm.runInContext(`(() => {
+	advance(); advance();
+	return REPORT.settings(captureSettings()) + '\\n' + REPORT.river(APP.map, APP.scene.river);
+})()`, scope);
+const parsedHeader = vm.runInContext(`REPORT.parseHeader(${JSON.stringify(snap)})`, scope);
+assert.equal(parsedHeader.hasAny, true, 'header parsed');
+assert.equal(parsedHeader.bendDriveScale, 400, 'header retains bendX');
+assert.equal(parsedHeader.riverView, 'bal_net', 'header retains riverView');
+const liveRiverBefore = vm.runInContext('APP.scene.river', scope);
+vm.runInContext('setPaused(false)', scope);
+window.dispatch('paste', { clipboardData: { getData: () => snap.replace('bendX=400', 'bendX=320').replace('river=bal_net', 'river=bal_curv') } });
+assert.equal(vm.runInContext('Boolean(APP.pasted)', scope), true, 'paste stores snapshot in APP.pasted');
+assert.equal(vm.runInContext('APP.paused', scope), true, 'paste pauses live simulation');
+assert.equal(vm.runInContext('APP.scene.river', scope), liveRiverBefore, 'live river reference stays intact');
+assert.equal(vm.runInContext('LAW.BEND_DRIVE_SCALE', scope), 320, 'paste updates law slider');
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'bal_curv', 'paste updates riverView');
+assert.equal(document.getElementById('pasteBadge').style.display, 'flex', 'paste badge visible');
+assert.ok(vm.runInContext('UI.rows.get("dataPane").innerHTML', scope).includes('Pasted snapshot'), 'Data tab indicates pasted snapshot');
+findBtn('Back to live').dispatch('click');
+assert.equal(vm.runInContext('APP.pasted', scope), null, 'Back to live clears snapshot');
+assert.equal(document.getElementById('pasteBadge').style.display, 'none', 'paste badge hides');
+
+// 6. Draw tool overlay: draw a bypass branch crossing the river, solve both laws, check Kirchhoff & node tooltip
+findBtn('Draw').dispatch('click');
+vm.runInContext('UI.rows.get("tool")[1].dispatch("click")', scope);
+assert.equal(vm.runInContext('APP.tool', scope), 'draw', 'draw tool selected');
+const fit = vm.runInContext('RENDER.fit(APP.map)', scope);
+const toPx = (x, y) => ({ clientX: fit.x + x * fit.scale, clientY: fit.y + y * fit.scale });
+const pts = vm.runInContext(`(() => {
+	const sm = APP.scene.river.reaches[0].samples;
+	const a = sm[Math.floor(sm.length * 0.25)];
+	const b = sm[Math.floor(sm.length * 0.75)];
+	return [
+		{ x: a.x, y: a.y },
+		{ x: a.x + 18, y: (a.y + b.y) * 0.5 },
+		{ x: b.x, y: b.y },
+	];
+})()`, scope);
+canvas.dispatch('pointerdown', { button: 0, pointerId: 1, ...toPx(pts[0].x, pts[0].y) });
+canvas.dispatch('pointermove', { ...toPx(pts[1].x, pts[1].y) });
+canvas.dispatch('pointermove', { ...toPx(pts[2].x, pts[2].y) });
+canvas.dispatch('pointerup', { pointerId: 1 });
+assert.equal(vm.runInContext('APP.strokes.length', scope), 1, 'drawn stroke appended');
+assert.equal(vm.runInContext('Boolean(APP.overlay && APP.overlay.graph.ok && APP.overlay.sol)', scope), true, 'overlay graph builds and solves');
+assert.ok(vm.runInContext('APP.overlay.graph.edges.filter(e => e.active).length >= 3', scope), 'bypass splits main channel into parallel branches');
+
+// Check Kirchhoff conservation at every junction & BEND_LOSS restored
+const kirchhoff = vm.runInContext(`(() => {
+	const g = APP.overlay.graph;
+	const sol = APP.overlay.sol;
+	let maxErr = 0;
+	for (const v of g.junctionNames.keys()) {
+		const info = NETWORK.nodeCurrents(g, sol, null, v);
+		maxErr = Math.max(maxErr, Math.abs(info.balance));
+	}
+	const inInfo = NETWORK.nodeCurrents(g, sol, null, g.nIn);
+	const outInfo = NETWORK.nodeCurrents(g, sol, null, g.nOut);
+	return { maxErr, qIn: inInfo.sumOut, qOut: outInfo.sumIn, Qt: sol.Qt, bendLoss: RIVER.BEND_LOSS };
+})()`, scope);
+assert.ok(kirchhoff.maxErr < 1e-6, `Kirchhoff balance holds at junctions (err=${kirchhoff.maxErr})`);
+assert.ok(Math.abs(kirchhoff.qIn - kirchhoff.Qt) < 1e-6, 'inlet injects Qt');
+assert.ok(Math.abs(kirchhoff.qOut - kirchhoff.Qt) < 1e-6, 'outlet extracts Qt');
+assert.equal(kirchhoff.bendLoss, 0.5, 'RIVER.BEND_LOSS restored after repo conductance solve');
+
+// Switch to ΔQ auto-enables compare and computes both laws
+findBtn('ΔQ (repo − draw)').dispatch('click');
+assert.equal(vm.runInContext('APP.compare', scope), true, 'ΔQ auto-enables law comparison');
+assert.ok(vm.runInContext('Boolean(APP.overlay.solDraw && APP.overlay.solRepo)', scope), 'both Manning and Repo solutions present');
+
+// Hover a junction node and verify IN/OUT tooltip rows
+const jPt = vm.runInContext(`(() => {
+	const g = APP.overlay.graph;
+	const v = Array.from(g.junctionNames.keys())[0];
+	return g.nodes[v];
+})()`, scope);
+canvas.dispatch('pointermove', toPx(jPt.x, jPt.y));
+const tipKeys = vm.runInContext('RENDER.rows.slice(0, RENDER.rowCount).map(r => r.key)', scope);
+assert.ok(tipKeys.some(k => k.startsWith('IN ')), 'junction tooltip lists IN current');
+assert.ok(tipKeys.some(k => k.startsWith('OUT ')), 'junction tooltip lists OUT current');
+
+// Data tab shows channel table when overlay active
+findBtn('Data').dispatch('click');
+const tblHtml = vm.runInContext('UI.rows.get("dataPane").innerHTML', scope);
+assert.ok(tblHtml.includes('<table') && tblHtml.includes('ΔQ'), 'Data tab renders channel flow table with ΔQ');
+
+// 7. Dig into sim carves the latest drawn stroke and advances cleanly
+findBtn('Dig into sim').dispatch('click');
+assert.equal(vm.runInContext('APP.strokes.length', scope), 0, 'dig clears drawn strokes');
+assert.equal(vm.runInContext('APP.steps', scope), 0, 'dig resets step count');
+assert.equal(vm.runInContext('APP.paused', scope), true, 'dig keeps sim paused for inspection');
+assert.equal(vm.runInContext('APP.tool', scope), 'inspect', 'dig returns pointer tool to inspect');
+const afterDig = vm.runInContext(`(() => {
+	const n0 = APP.scene.river.reaches[0].samples.length;
+	for (let i = 0; i < 10; i++) advance();
+	const sm = APP.scene.river.reaches[0].samples;
+	const ok = sm.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) && Number.isFinite(s.w) && Number.isFinite(s.speed) && Number.isFinite(s.kappa) && Number.isFinite(s.load));
+	return { n0, n1: sm.length, ok, steps: APP.steps };
+})()`, scope);
+assert.ok(afterDig.n0 > 10 && afterDig.n1 > 10, 'carved river has healthy sample count');
+assert.equal(afterDig.ok, true, 'carved river runs 10 live steps with all finite values');
+assert.equal(afterDig.steps, 10, 'steps advanced');
+
+// Switching back from ΔQ to Speed with no strokes releases auto-placed overlay
+findBtn('Speed').dispatch('click');
+assert.equal(vm.runInContext('APP.overlay', scope), null, 'auto-placed overlay drops when returning to live view without strokes');
+// 8. Screenshot hides tooltip during capture
+canvas.dispatch('pointermove', toPx(64, 128));
+findBtn('Screenshot').dispatch('click');
+assert.equal(calls.pngTooltipHidden, true, 'tooltip hidden while exporting PNG');
+assert.equal(calls.clickedDownload, 'river-curve.png', 'PNG anchor download triggered');
+
+// 9. polylineToCells is 4-connected
+const conn = vm.runInContext(`(() => {
+	const cells = NETWORK.polylineToCells(APP.map, [{ x: 10, y: 10 }, { x: 25, y: 40 }, { x: 15, y: 80 }]);
+	const nx = APP.map.nx;
+	for (let i = 1; i < cells.length; i++) {
+		const dx = Math.abs((cells[i] % nx) - (cells[i - 1] % nx));
+		const dy = Math.abs(((cells[i] / nx) | 0) - ((cells[i - 1] / nx) | 0));
+		if (dx + dy !== 1) return false;
+	}
+	return cells.length > 50;
+})()`, scope);
+assert.equal(conn, true, 'polylineToCells yields 4-connected cell indices');
+
+console.log('main_view_fixtures=pass');

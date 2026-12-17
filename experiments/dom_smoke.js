@@ -7,11 +7,17 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function makeContext() {
-	const calls = { images: 0, draws: 0, strokes: 0, texts: 0 };
+	const calls = { images: 0, draws: 0, strokes: 0, fills: 0, texts: 0 };
 	const ctx = {
 		fillStyle: '',
 		strokeStyle: '',
 		lineWidth: 1,
+		globalAlpha: 1,
+		font: '',
+		textBaseline: 'alphabetic',
+		textAlign: 'left',
+		lineCap: 'butt',
+		lineJoin: 'miter',
 		imageSmoothingEnabled: true,
 		setTransform() {},
 		clearRect() {},
@@ -20,15 +26,20 @@ function makeContext() {
 		restore() {},
 		drawImage() { calls.draws++; },
 		beginPath() {},
+		closePath() {},
 		moveTo() {},
 		lineTo() {},
+		arc() {},
+		fill() { calls.fills++; },
 		stroke() { calls.strokes++; },
+		setLineDash() {},
 		createImageData(width, height) {
 			return { width, height, data: new Uint8ClampedArray(width * height * 4) };
 		},
 		putImageData() { calls.images++; },
-		measureText(text) { return { width: text.length * 7 }; },
+		measureText(text) { return { width: String(text).length * 7 }; },
 		fillText() { calls.texts++; },
+		strokeText() {},
 		strokeRect() {},
 	};
 	return { ctx, calls };
@@ -41,13 +52,25 @@ function makeElement(tag) {
 		tagName: tag.toUpperCase(),
 		children: [],
 		style: {},
+		dataset: {},
 		_listeners: listeners,
 		appendChild(child) { this.children.push(child); return child; },
+		insertBefore(child, ref) {
+			const i = this.children.indexOf(ref);
+			if (i < 0) this.children.push(child);
+			else this.children.splice(i, 0, child);
+			return child;
+		},
 		append(...children) { for (const child of children) this.appendChild(child); },
 		addEventListener(type, listener) { listeners.set(type, listener); },
 		dispatch(type, event) { const listener = listeners.get(type); if (listener) listener(event); },
-		set textContent(value) { this._text = String(value); },
-		get textContent() { return this._text || ''; },
+		focus() {},
+		click() {},
+		set textContent(value) { this._text = String(value); this.children.length = 0; },
+		get textContent() {
+			if (this.children.length) return this.children.map(c => c.textContent).join('');
+			return this._text || '';
+		},
 		set value(value) { this._value = value; },
 		get value() { return this._value; },
 		set className(value) { classes.clear(); for (const name of String(value).split(/\s+/)) if (name) classes.add(name); },
@@ -57,27 +80,42 @@ function makeElement(tag) {
 		toggleClass(name, force) { const on = force === undefined ? !classes.has(name) : force; if (on) classes.add(name); else classes.delete(name); },
 		getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; },
 		getContext() { return element._ctx; },
+		toDataURL() { return 'data:image/png;base64,stub'; },
 	};
 	return element;
 }
 
 const { ctx, calls } = makeContext();
 const canvas = makeElement('canvas');
+canvas.id = 'canv';
 canvas._ctx = ctx;
+const body = makeElement('body');
+body.appendChild(canvas);
 const document = {
-	body: makeElement('body'),
+	body,
 	createElement: tag => {
 		const element = makeElement(tag);
 		if (tag === 'canvas') element._ctx = ctx;
 		return element;
 	},
-	getElementById: id => (id === 'canv' ? canvas : null),
+	getElementById: id => {
+		let hit = null;
+		const scan = el => {
+			if (hit) return;
+			if (el.id === id) { hit = el; return; }
+			for (const c of el.children) scan(c);
+		};
+		scan(body);
+		return hit;
+	},
 	addEventListener() {},
 };
 const window = { devicePixelRatio: 1, addEventListener() {} };
 
 const root = path.join(__dirname, '..');
-const sources = ['map.js', 'law.js', 'bed.js', 'curve.js', 'river.js', 'water.js', 'render.js', 'ui.js', 'report.js', 'main.js'];
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const sources = Array.from(html.matchAll(/<script\s+src="([^"]+)"><\/script>/g), m => m[1]);
+assert.equal(sources[sources.length - 1], 'main.js', 'main.js loads last');
 const scope = vm.createContext({ document, window, Math, Float32Array, Int32Array, Uint8ClampedArray, console });
 for (const source of sources) {
 	vm.runInContext(fs.readFileSync(path.join(root, source), 'utf8'), scope, { filename: source });
@@ -93,7 +131,12 @@ for (const sample of app.scene.river.reaches[0].samples) {
 	assert.ok(Number.isFinite(sample.kappa), 'centerline curvature is finite');
 	assert.ok(Number.isFinite(sample.speed), 'section speed is finite');
 }
-assert.ok(calls.strokes > 0, 'boot renders the centerline');
+assert.ok(calls.strokes > 0 && calls.fills > 0, 'boot renders filled banks and centerline');
+
+// 3-column layout: #views precedes #canv, followed by #panel
+const topIds = body.children.map(c => c.id);
+assert.ok(topIds.indexOf('views') < topIds.indexOf('canv'), 'left views sidebar sits before canvas');
+assert.ok(topIds.indexOf('canv') < topIds.indexOf('panel'), 'right panel sits after canvas');
 
 function walk(element, visit) {
 	visit(element);
@@ -107,36 +150,34 @@ walk(document.body, element => {
 });
 const sliders = inputs.filter(input => input.type === 'range');
 const checkboxes = inputs.filter(input => input.type === 'checkbox');
-assert.equal(sliders.length, 10, 'panel has speed, Q, roughness, erosion/curvature, sediment, noise and tilt sliders');
-assert.equal(checkboxes.length, 1, 'panel has one loop checkbox beside the source sediment slider');
-assert.equal(buttons.length, 14, 'panel has playback, scene, view and copy buttons');
+assert.equal(sliders.length, 19, 'panel has 14 sim sliders and 5 draw/overlay sliders');
+assert.equal(checkboxes.length, 10, 'layout has 8 layer checkboxes plus recycle and compare');
 const findButton = label => buttons.find(button => button.textContent === label);
+const rowInput = id => vm.runInContext(`UI.rows.get(${JSON.stringify(id + '-input')})`, scope);
+
 findButton('Width').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'width', 'width button selects width-as-color view');
-// the scene segment switches the whole world in place of a second entry page
 assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'boot starts on the default scene');
 findButton('Curved').dispatch('click');
 assert.equal(vm.runInContext('APP.sceneId', scope), 'curved', 'scene button switches to the curved scene');
 assert.ok(vm.runInContext('APP.scene.river.reaches[0].samples.length', scope) > 40, 'curved scene boots a sampled reach');
 findButton('Default').dispatch('click');
 assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'scene button switches back to the default scene');
-const attr = (input, name) => String(input[name]);
-const terrainInputs = inputs.filter(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01' && attr(input, 'min') === '0');
-assert.equal(terrainInputs.length, 2, 'noise and tilt share the same height-unit range');
-const noiseInput = terrainInputs[0];
-const tiltInput = terrainInputs[1];
-const speedInput = inputs.find(input => attr(input, 'max') === '32');
-const dischargeInput = inputs.find(input => attr(input, 'max') === '0.08');
-const roughnessInput = inputs.find(input => attr(input, 'max') === '0.1');
-const erosionInput = inputs.find(input => attr(input, 'max') === '0.05');
-const sourceSedimentInput = inputs.find(input => attr(input, 'max') === '1' && attr(input, 'step') === '0.05');
-const capacityInput = inputs.find(input => attr(input, 'max') === '1' && attr(input, 'step') === '0.01');
-const loopInput = checkboxes[0];
+
+const noiseInput = rowInput('noise');
+const tiltInput = rowInput('tilt');
+const speedInput = rowInput('speed');
+const dischargeInput = rowInput('discharge');
+const roughnessInput = rowInput('roughness');
+const erosionInput = rowInput('erosion-rate');
+const sourceSedimentInput = rowInput('source-sediment');
+const capacityInput = rowInput('sediment-capacity');
+const loopInput = rowInput('recycle');
 erosionInput.value = '0.02';
 erosionInput.dispatch('input');
 assert.equal(vm.runInContext('LAW.ERODE_RATE', scope), 0.02, 'erosion slider updates the rate');
-const curvKneeInput = inputs.find(input => attr(input, 'max') === '0.06');
-const curvScaleInput = inputs.find(input => attr(input, 'max') === '0.3');
+const curvKneeInput = rowInput('curv-knee');
+const curvScaleInput = rowInput('curv-scale');
 assert.ok(curvKneeInput && curvScaleInput, 'panel has curvature knee and soft-response scale sliders');
 curvKneeInput.value = '0.04';
 curvKneeInput.dispatch('input');
@@ -150,6 +191,7 @@ curvScaleInput.value = '0.1';
 curvScaleInput.dispatch('input');
 curvKneeInput.value = '0.02';
 curvKneeInput.dispatch('input');
+
 assert.equal(sourceSedimentInput.value, 0, 'source defaults to clear water');
 assert.equal(vm.runInContext('LAW.SOURCE_SEDIMENT', scope), 0, 'boot source is clear water');
 assert.equal(vm.runInContext('APP.recycle', scope), false, 'loop is off by default');
@@ -228,8 +270,12 @@ reach.samples.forEach((sample, i) => {
 // view buttons switch renderer-owned state
 findButton('Total').dispatch('click');
 assert.equal(vm.runInContext('RENDER.mapView', scope), 'total', 'total height view switches');
-findButton('Total gradient').dispatch('click');
+findButton('Gradient').dispatch('click');
 assert.equal(vm.runInContext('RENDER.mapView', scope), 'gradient', 'map view switches');
+const imagesBeforePlain = calls.images;
+findButton('Plain').dispatch('click');
+assert.equal(vm.runInContext('RENDER.mapView', scope), 'plain', 'plain map view switches');
+assert.equal(calls.images, imagesBeforePlain, 'plain map mode skips heightmap upload');
 findButton('Curvature').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'curvature', 'river view switches');
 assert.equal(calls.draws >= 1, true, 'view changes redraw');
@@ -258,8 +304,8 @@ canvas.dispatch('pointerleave');
 assert.equal(vm.runInContext('RENDER.pointer.active', scope), false, 'pointerleave hides the tooltip');
 
 // report buttons copy compact plain-text snapshots (clipboard is optional in the stub)
-findButton('Settings').dispatch('click');
-findButton('River data').dispatch('click');
+findButton('Copy settings').dispatch('click');
+findButton('Copy river').dispatch('click');
 const reportText = vm.runInContext('REPORT.river(APP.map, APP.scene.river)', scope);
 assert.ok(reportText.startsWith('river samples='), 'river report starts with the summary line');
 assert.ok(reportText.includes('series w=') && reportText.includes('series kappa='), 'river report carries the per-section series');

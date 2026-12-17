@@ -57,9 +57,12 @@ getObj().data().action()
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
 	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
-	render.js  — owns canvas, aspect-preserving draw, view modes. edit for draw layers, colors, debug views.
-	ui.js      — owns the settings panel DOM and the row table. edit for controls layout, row specs.
-	main.js    — owns boot and wiring only. edit for load order, boot, wiring.
+	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
+	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
+	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), bank ribbons, overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip.
+	ui.js      — owns the 3-column studio DOM (left #views sidebar, right #ioBar and Sim/Draw/Data tabs) and the row table. edit for controls layout, tabs, row specs.
+	report.js  — owns compact plain-text reports, clipboard copy/paste and report parsing into river snapshots. edit for report fields, formatting, parser.
+	main.js    — owns boot, tab/panel wiring, pointer tools (Inspect/Draw/Inlet/Outlet), paste and overlay/dig glue. edit for load order, boot, wiring.
 	experiments/ — node measurement scripts.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason

@@ -1,5 +1,5 @@
-// owns: compact plain-text reports of panel settings and live river state for pasting into chat
-// edit for: report fields, formatting, clipboard copy
+// owns: compact plain-text reports, clipboard copy/paste and report parsing into river snapshots
+// edit for: report fields, formatting, clipboard copy/paste, report parser
 
 const REPORT = {
 	// fixed-precision number without trailing zeros on integers
@@ -174,6 +174,217 @@ const REPORT = {
 			return true;
 		}
 		return REPORT.copyFallback(text);
+	},
+
+	parseNums(str) {
+		const clean = str.replace(/[\[\]]/g, '').trim();
+		if (!clean) return [];
+		const parts = clean.split(/[\s,]+/);
+		const out = [];
+		for (let i = 0; i < parts.length; i++) {
+			const v = Number(parts[i]);
+			if (!Number.isFinite(v)) break;
+			out.push(v);
+		}
+		return out;
+	},
+
+	parseKey(line, key) {
+		const m = line.match(new RegExp(`\\b${key}=([^\\s]+)`));
+		return m ? m[1] : null;
+	},
+
+	parseKeyNum(line, key) {
+		const raw = REPORT.parseKey(line, key);
+		if (raw === null) return null;
+		const v = Number(raw);
+		return Number.isFinite(v) ? v : null;
+	},
+
+	parseHeader(text) {
+		const h = {
+			speed: null, paused: null, steps: null, dt: null,
+			scene: null, seed: null, noise: null, tilt: null, depth: null, sourceDrop: null,
+			q: null, n: null, wMean: null, erodeRate: null, bendDriveScale: null,
+			bendDepositScale: null, curvKnee: null, curvScale: null, sourceSediment: null,
+			recycle: null, capacity: null, depositRate: null,
+			mapView: null, riverView: null, hasAny: false,
+		};
+		let q0 = null;
+		const set = (k, v) => { if (v !== null) { h[k] = v; h.hasAny = true; } };
+		for (const raw of String(text || '').split('\n')) {
+			const line = raw.trim();
+			if (line.startsWith('sim ')) {
+				set('speed', REPORT.parseKeyNum(line, 'speed'));
+				set('steps', REPORT.parseKeyNum(line, 'steps'));
+				set('dt', REPORT.parseKeyNum(line, 'dt'));
+				const p = REPORT.parseKey(line, 'paused');
+				if (p === 'true' || p === 'false') set('paused', p === 'true');
+			} else if (line.startsWith('world ')) {
+				set('scene', REPORT.parseKey(line, 'scene'));
+				set('seed', REPORT.parseKeyNum(line, 'seed'));
+				set('noise', REPORT.parseKeyNum(line, 'noise'));
+				set('tilt', REPORT.parseKeyNum(line, 'tilt'));
+				set('depth', REPORT.parseKeyNum(line, 'depth'));
+				set('sourceDrop', REPORT.parseKeyNum(line, 'sourceDrop'));
+			} else if (line.startsWith('river ')) {
+				const pairs = [
+					['q', 'q'], ['n', 'n'], ['wMean', 'wMean'],
+					['erode', 'erodeRate'], ['bendX', 'bendDriveScale'], ['depositTurn', 'bendDepositScale'],
+					['curvKnee', 'curvKnee'], ['curvScale', 'curvScale'], ['source', 'sourceSediment'],
+					['cap', 'capacity'], ['deposit', 'depositRate'],
+				];
+				for (const [k, field] of pairs) set(field, REPORT.parseKeyNum(line, k));
+				const loop = REPORT.parseKeyNum(line, 'loop');
+				if (loop !== null) set('recycle', loop !== 0);
+				const vq0 = REPORT.parseKeyNum(line, 'q0');
+				if (vq0 !== null) q0 = vq0;
+			} else if (line.startsWith('views ')) {
+				set('mapView', REPORT.parseKey(line, 'map'));
+				set('riverView', REPORT.parseKey(line, 'river'));
+			}
+		}
+		if (h.q === null && q0 !== null) set('q', q0);
+		return h;
+	},
+
+	// One block per `reach r=N`; unindexed `series name=` belongs to the last announced reach.
+	parseReaches(text) {
+		const reaches = new Map();
+		const get = i => {
+			if (!reaches.has(i)) reaches.set(i, { closed: false, remnant: false, dock: -1, q0: null, series: {} });
+			return reaches.get(i);
+		};
+		let current = null;
+		for (const raw of String(text || '').split('\n')) {
+			const line = raw.trim();
+			let m = line.match(/^reach r=(\d+)\s+(\w+)(.*)$/);
+			if (m) {
+				const reach = get(+m[1]);
+				reach.closed = m[2] === 'closed';
+				reach.remnant = m[2] === 'remnant';
+				const md = m[3].match(/\bdock=(\d+)/);
+				if (md) reach.dock = +md[1];
+				const mq = m[3].match(/\bq0=([^\s]+)/);
+				if (mq && Number.isFinite(Number(mq[1]))) reach.q0 = Number(mq[1]);
+				current = +m[1];
+				continue;
+			}
+			m = line.match(/^series#(\d+)\s+([A-Za-z]+)=(.*)$/);
+			if (m) { get(+m[1]).series[m[2]] = REPORT.parseNums(m[3]); continue; }
+			m = line.match(/^series\s+([A-Za-z]+)=(.*)$/);
+			if (m) get(current === null ? 0 : current).series[m[1]] = REPORT.parseNums(m[2]);
+		}
+		return [...reaches.entries()].sort((a, b) => a[0] - b[0]).map(([index, r]) => Object.assign({ index }, r));
+	},
+
+	centerline(series, ds) {
+		if (series.x && series.y && series.x.length >= 2 && series.y.length >= 2) {
+			const n = Math.min(series.x.length, series.y.length);
+			const pts = new Array(n);
+			for (let i = 0; i < n; i++) pts[i] = { x: series.x[i], y: series.y[i] };
+			return pts;
+		}
+		if (!series.kappa || series.kappa.length < 2) return null;
+		const step = ds > 0 ? ds : 1;
+		const k = series.kappa;
+		const pts = new Array(k.length);
+		let x = 64;
+		let y = 20;
+		let ang = Math.PI * 0.5;
+		pts[0] = { x, y };
+		for (let i = 1; i < k.length; i++) {
+			ang += 0.5 * (k[i - 1] + k[i]) * step;
+			x += Math.cos(ang) * step;
+			y += Math.sin(ang) * step;
+			pts[i] = { x, y };
+		}
+		return pts;
+	},
+
+	// Builds a river object matching live APP.scene.river so render, balance and network share one shape.
+	toRiver(parsed, header, fallbackDepth, fallbackN, fallbackQ) {
+		const depth = header && header.depth !== null ? header.depth : fallbackDepth;
+		const roughness = header && header.n !== null ? header.n : fallbackN;
+		const qDefault = header && header.q !== null ? header.q : fallbackQ;
+		const reaches = [];
+		const remnants = [];
+		for (const r of parsed) {
+			const pts = REPORT.centerline(r.series, 1);
+			if (!pts || pts.length < 2) continue;
+			const n = pts.length;
+			const has = name => !!(r.series[name] && r.series[name].length >= n);
+			const hasSeries = {
+				w: has('w'), v: has('v'), load: has('load'), kappa: has('kappa'),
+				kappaLag: has('kappaLag'), slope: has('slope'), saturation: has('saturation'),
+			};
+			const qReach = r.q0 !== null ? r.q0 : qDefault;
+			const samples = new Array(n);
+			for (let i = 0; i < n; i++) {
+				const w = hasSeries.w ? r.series.w[i] : 2;
+				const speed = hasSeries.v ? r.series.v[i] : 0;
+				samples[i] = {
+					x: pts[i].x,
+					y: pts[i].y,
+					w,
+					d: depth,
+					q: hasSeries.v && hasSeries.w ? speed * w * depth : qReach,
+					speed,
+					load: hasSeries.load ? r.series.load[i] : NaN,
+					saturation: hasSeries.saturation ? r.series.saturation[i] : NaN,
+					kappa: hasSeries.kappa ? r.series.kappa[i] : NaN,
+					kappaLag: hasSeries.kappaLag ? r.series.kappaLag[i] : NaN,
+					slope: hasSeries.slope ? r.series.slope[i] : 0,
+					wl: 0,
+					s: 0,
+					ds: 0,
+				};
+			}
+			if (typeof CURVE !== 'undefined') CURVE.measureSpacing(samples);
+			if (!hasSeries.kappa && typeof CURVE !== 'undefined') CURVE.updateCurvature(samples);
+			if (r.remnant) {
+				remnants.push({ samples, index: r.index });
+			} else {
+				reaches.push({
+					index: r.index,
+					samples,
+					closed: r.closed,
+					dock: r.dock >= 0 ? { to: r.dock } : null,
+					roughness,
+					discharge: qReach,
+					hasSeries,
+				});
+			}
+		}
+		if (!reaches.length && !remnants.length) return null;
+		return { reaches, remnants, pasted: true };
+	},
+
+	readClipboard(onText, onFail) {
+		const fallback = () => {
+			if (typeof window !== 'undefined' && typeof window.prompt === 'function') {
+				const text = window.prompt('Paste report text (settings and/or river data):');
+				if (text !== null && text.trim()) { onText(text); return; }
+			}
+			if (onFail) onFail();
+		};
+		const nav = typeof navigator !== 'undefined' ? navigator : null;
+		if (nav && nav.clipboard && typeof nav.clipboard.readText === 'function') {
+			try {
+				const pending = nav.clipboard.readText();
+				if (pending && typeof pending.then === 'function') {
+					pending.then(text => {
+						if (text && text.trim()) onText(text);
+						else fallback();
+					}, fallback);
+					return;
+				}
+			} catch {
+				fallback();
+				return;
+			}
+		}
+		fallback();
 	},
 };
 
