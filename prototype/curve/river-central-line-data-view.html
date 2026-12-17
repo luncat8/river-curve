@@ -35,14 +35,20 @@ function parseNums(str) {
 function parseReaches(text) {
   const reaches = new Map();
   const get = i => {
-    if (!reaches.has(i)) reaches.set(i, { closed: false, series: {} });
+    if (!reaches.has(i)) reaches.set(i, { closed: false, remnant: false, series: {} });
     return reaches.get(i);
   };
   let current = null;
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     let m = line.match(/^reach r=(\d+)\s+(\w+)/);
-    if (m) { get(+m[1]).closed = m[2] === 'closed'; current = +m[1]; continue; }
+    if (m) {
+      const reach = get(+m[1]);
+      reach.closed = m[2] === 'closed';
+      reach.remnant = m[2] === 'remnant';
+      current = +m[1];
+      continue;
+    }
     m = line.match(/^series#(\d+)\s+([A-Za-z]+)=(.*)$/);
     if (m) { get(+m[1]).series[m[2]] = parseNums(m[3]); continue; }
     m = line.match(/^series\s+([A-Za-z]+)=(.*)$/);
@@ -50,7 +56,7 @@ function parseReaches(text) {
   }
   return [...reaches.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([index, v]) => ({ index, closed: v.closed, series: v.series }));
+    .map(([index, v]) => ({ index, closed: v.closed, remnant: v.remnant, series: v.series }));
 }
 
 // Centreline: exact station coordinates when the report carries them (integrated
@@ -102,7 +108,7 @@ function build() {
       left.push([cx + nx * hw, cy + ny * hw]);
       right.push([cx - nx * hw, cy - ny * hw]);
     }
-    paths.push({ index: r.index, closed: r.closed, center, left, right, v });
+    paths.push({ index: r.index, closed: r.closed, remnant: r.remnant, center, left, right, v });
   }
   if (!paths.length) {
     alert('Paste the report lines: series x= and series y= (or series kappa= with series w=).');
@@ -163,18 +169,21 @@ function build() {
     drawLine(p.right, '#1d4e6b', 1);
     // closed circuits are leftovers of a cut: dashed centreline marks them without
     // hiding the path
-    drawLine(p.center, 'rgba(0,0,0,0.5)', 1, p.closed ? [4, 3] : []);
+    const lineColor = p.remnant ? 'rgba(153, 103, 53, 0.8)' : 'rgba(0,0,0,0.5)';
+    drawLine(p.center, lineColor, 1, p.closed || p.remnant ? [4, 3] : []);
     const at = toScreen(p.center[0]);
-    ctx.fillStyle = p.closed ? '#a33' : '#333';
+    ctx.fillStyle = p.remnant ? '#8a572d' : p.closed ? '#a33' : '#333';
     ctx.font = '11px sans-serif';
-    ctx.fillText(`r${p.index}${p.closed ? ' closed' : ''}`, at[0] + 4, at[1] - 4);
+    const tag = p.remnant ? ' remnant' : p.closed ? ' closed' : '';
+    ctx.fillText(`r${p.index}${tag}`, at[0] + 4, at[1] - 4);
   }
 
   ctx.fillStyle = '#333';
   ctx.font = '12px sans-serif';
-  ctx.fillText(`Fill color: flow speed (blue = slow, cyan = fast) — ${paths.length} path(s)`, pad, 18);
+  const remnantCount = paths.filter(p => p.remnant).length;
+  ctx.fillText(`Fill color: flow speed (blue = slow, cyan = fast) — ${paths.length} path(s), ${remnantCount} remnant(s)`, pad, 18);
   document.getElementById('legend').textContent =
-    paths.some(p => p.closed) ? 'dashed centreline = closed leftover' : '';
+    paths.some(p => p.closed || p.remnant) ? 'dashed centreline = closed leftover; brown = retired remnant' : '';
 }
 
 document.getElementById('go').addEventListener('click', build);

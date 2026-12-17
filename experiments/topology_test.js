@@ -219,4 +219,35 @@ const assertSettled = (river, label) => {
 	assert.deepEqual(big.samples.map(s => [s.x, s.y]), big0, 'collapse: a long leftover never moves');
 }
 
+// 7) the live shrink + periodic merge pipeline reaches absorb size without a forced timeout
+{
+	const pts = [];
+	for (let i = 0; i < 15; i++) {
+		const a = (i / 15) * Math.PI * 2;
+		pts.push([50 + 6 * Math.cos(a), 60 + 5.1 * Math.sin(a)]);
+	}
+	const target = mkReach([[20, 60], [80, 60]]);
+	const ring = mkReach(pts);
+	ring.closed = true;
+	ring.discharge = 0;
+	ring.dock = { to: 0, first: true, last: true };
+	const river = { reaches: [target, ring] };
+	const length = samples => {
+		let total = 0;
+		for (let i = 1; i < samples.length; i++) total += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+		return total;
+	};
+	const initialLength = length(ring.samples);
+	for (let step = 0; step < RIVER.COLLAPSE_PERIOD * RIVER.COLLAPSE_LINGER && river.reaches.includes(ring); step++) {
+		RIVER.shrinkSmall(map, river);
+		RIVER.collapseSmall(river);
+	}
+	assert.ok(!river.reaches.includes(ring), 'live pipeline absorbs the small closed circuit');
+	assert.equal(river.remnants.length, 1, 'absorbed circuit remains visible as a remnant');
+	const finalLength = length(river.remnants[0].samples);
+	assert.ok(finalLength < initialLength, 'remnant geometry records the inward shrink before merge');
+	assert.ok(finalLength <= RIVER.COLLAPSE_MERGE || river.remnants[0].samples.length <= RIVER.ABSORB_MAX,
+		`live shrink reaches absorb size before timeout: length=${finalLength}, samples=${river.remnants[0].samples.length}`);
+}
+
 console.log('topology_fixtures=pass');

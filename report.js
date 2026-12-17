@@ -18,13 +18,39 @@ const REPORT = {
 		return lines.join('\n');
 	},
 
+	appendPath(lines, index, samples) {
+		const xs = [];
+		const ys = [];
+		const ws = [];
+		const vs = [];
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
+			xs.push(s.x.toFixed(2));
+			ys.push(s.y.toFixed(2));
+			ws.push(s.w.toFixed(1));
+			vs.push(s.speed.toFixed(3));
+		}
+		lines.push(`series#${index} x=${xs.join(' ')}`);
+		lines.push(`series#${index} y=${ys.join(' ')}`);
+		lines.push(`series#${index} w=${ws.join(' ')}`);
+		lines.push(`series#${index} v=${vs.join(' ')}`);
+	},
+
 	// river snapshot: summary line, then fixed keys and compact per-section series.
-	// Every reach is written out, not just the first: a report that only carries one
-	// path cannot redraw the river, which is the whole point of the data view.
+	// The viewer also draws retired remnants, so the copied geometry includes those paths.
 	river(map, river) {
 		const reaches = river && river.reaches ? river.reaches : [];
+		const remnants = river && river.remnants ? river.remnants : [];
 		const reach = reaches[0];
-		if (!reach) return 'river: none';
+		if (!reach) {
+			if (!remnants.length) return 'river: none';
+			const lines = [`river reaches=0 open=0 closed=0 remnants=${remnants.length} paths=${remnants.length}`];
+			for (let r = 0; r < remnants.length; r++) {
+				lines.push(`reach r=${r} remnant samples=${remnants[r].samples.length}`);
+				REPORT.appendPath(lines, r, remnants[r].samples);
+			}
+			return lines.join('\n');
+		}
 		const samples = reach.samples;
 		const n = samples.length;
 		const lines = [];
@@ -87,7 +113,7 @@ const REPORT = {
 		}
 		const count = Math.max(1, n);
 		lines.push(`river samples=${n} q0=${q0.toFixed(3)} wMean=${(wSum / count).toFixed(2)} wMax=${wMax.toFixed(1)} vMean=${(vSum / count).toFixed(3)} loadSum=${loadSum.toFixed(3)} kappaMax=${kMax.toFixed(3)} slopeMean=${(slopeSum / count).toExponential(1)}`);
-		lines.push(`river reaches=${reaches.length} open=${reaches.length - closedCount} closed=${closedCount}`);
+		lines.push(`river reaches=${reaches.length} open=${reaches.length - closedCount} closed=${closedCount} remnants=${remnants.length} paths=${reaches.length + remnants.length}`);
 		lines.push(`reach r=0 ${reach.closed ? 'closed' : 'open'} samples=${n} dock=${reach.dock && reach.dock.to >= 0 ? reach.dock.to : 'none'}`);
 		if (typeof WATER !== 'undefined' && WATER.ledgerReconcile) {
 			const led = WATER.ledgerReconcile(map, river);
@@ -105,29 +131,19 @@ const REPORT = {
 		lines.push(`series migration=${migration.join(' ')}`);
 		lines.push(`terrain innerAboveOutwardNeighborMax=${Number.isFinite(bankExcess) ? bankExcess.toExponential(2) : 'none'} (current terrain, not deposit history)`);
 		lines.push(`exchange bothBanksNearAdvanceCap=${bothMaxAdvance}/${n} meanBankCost=${(bankCostSum / (2 * count)).toExponential(2)} (last-step displacement; current footprints)`);
-		// the rest of the network: geometry plus the two series the data view colours by,
-		// one block per reach, so every path survives the copy
 		for (let r = 1; r < reaches.length; r++) {
-			const rs = reaches[r].samples;
-			const dock = reaches[r].dock;
-			const rx = [];
-			const ry = [];
-			const rw = [];
-			const rv = [];
-			let rq = 0;
-			for (let i = 0; i < rs.length; i++) {
-				const s = rs[i];
-				rx.push(s.x.toFixed(2));
-				ry.push(s.y.toFixed(2));
-				rw.push(s.w.toFixed(1));
-				rv.push(s.speed.toFixed(3));
-				if (i === 0) rq = s.q;
-			}
-			lines.push(`reach r=${r} ${reaches[r].closed ? 'closed' : 'open'} samples=${rs.length} dock=${dock && dock.to >= 0 ? dock.to : 'none'} q0=${rq.toFixed(3)}`);
-			lines.push(`series#${r} x=${rx.join(' ')}`);
-			lines.push(`series#${r} y=${ry.join(' ')}`);
-			lines.push(`series#${r} w=${rw.join(' ')}`);
-			lines.push(`series#${r} v=${rv.join(' ')}`);
+			const path = reaches[r];
+			const dock = path.dock;
+			const kind = path.closed ? 'closed' : 'open';
+			let q0 = 0;
+			if (path.samples.length) q0 = path.samples[0].q;
+			lines.push(`reach r=${r} ${kind} samples=${path.samples.length} dock=${dock && dock.to >= 0 ? dock.to : 'none'} q0=${q0.toFixed(3)}`);
+			REPORT.appendPath(lines, r, path.samples);
+		}
+		for (let r = 0; r < remnants.length; r++) {
+			const index = reaches.length + r;
+			lines.push(`reach r=${index} remnant samples=${remnants[r].samples.length}`);
+			REPORT.appendPath(lines, index, remnants[r].samples);
 		}
 		return lines.join('\n');
 	},
