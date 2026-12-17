@@ -298,22 +298,25 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 			},
 			getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 620 }; },
 			setPointerCapture() {},
+			focus() {},
 			click() {},
 		}, initProps);
 		return node;
 	};
 	const noop = () => {};
+	const drawnText = [];
 	const makeCtx2d = () => ({
-		setTransform: noop, clearRect: noop, fillRect: noop, strokeRect: noop,
+		setTransform: noop, clearRect: () => { drawnText.length = 0; }, fillRect: noop, strokeRect: noop,
 		beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, arc: noop,
 		fill: noop, stroke: noop, save: noop, restore: noop, translate: noop, rotate: noop,
-		setLineDash: noop, strokeText: noop, fillText: noop, drawImage: noop,
+		setLineDash: noop, strokeText: noop, fillText: t => drawnText.push(String(t)), drawImage: noop,
+		measureText: s => ({ width: String(s).length * 6 }),
 		createLinearGradient: () => ({ addColorStop: noop }),
 	});
 	const defaults = {
 		Qtot: { value: '120' }, brushW: { value: '40' }, depth: { value: '2.5' }, nBase: { value: '0.03' },
 		law: { value: 'draw' }, compare: { checked: false }, kc: { value: '2' }, bendLoss: { value: '0.5' },
-		scale: { value: '2' }, cmode: { value: 'q' }, vsrc: { value: 'auto' }, ds: { value: '1' }, ws: { value: '1' }, sub: { value: '1' },
+		scale: { value: '2' }, vsrc: { value: 'auto' }, ds: { value: '1' }, ws: { value: '1' }, sub: { value: '1' },
 		showBanks: { checked: true }, showCenter: { checked: true }, showArrows: { checked: true },
 		showLabels: { checked: true }, showFlowWidth: { checked: false }, showNodes: { checked: true },
 		simDetails: { open: false },
@@ -324,18 +327,23 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	const byId = new Map();
 	const allIds = ['input', 'go', 'autoBtn', 'fitBtn', 'undoBtn', 'clearDrawnBtn', 'clearAllBtn', 'exportBtn',
 		'legend', 'Qtot', 'brushW', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale',
-		'cmode', 'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
+		'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
 		'showFlowWidth', 'showNodes', 'simDetails', 'simDt', 'simErode', 'simBendX', 'simCurvKnee',
 		'simCurvScale', 'simDeposit', 'simDepTurn', 'simMinSpeed', 'simCap', 'simSource', 'simResetBtn',
 		'c', 'res', 'tooltip'];
 	for (const id of allIds) byId.set(id, makeEl(id === 'c' ? 'canvas' : 'input', id, defaults[id]));
 	byId.get('c').getContext = () => makeCtx2d();
 	const modeBtns = ['draw', 'inspect', 'inlet', 'outlet'].map(m => makeEl('button', '', { dataset: { mode: m } }));
+	const cmodeKeys = [...html.matchAll(/data-cmode="([^"]+)"/g)].map(m => m[1]);
+	assert.equal(cmodeKeys.length, 20, 'all 20 open color mode buttons present in HTML');
+	const cmodeBtns = cmodeKeys.map(m => makeEl('button', '', { dataset: { cmode: m }, title: '' }));
+	const cmodeByKey = new Map(cmodeBtns.map(b => [b.dataset.cmode, b]));
+	const pickCmode = k => cmodeByKey.get(k).emit('click');
 	const winListeners = new Map();
 	const domCtx = vm.createContext({
 		document: {
 			getElementById: id => byId.get(id) || null,
-			querySelectorAll: sel => sel === '.modeBtn' ? modeBtns : [],
+			querySelectorAll: sel => sel === '.modeBtn' ? modeBtns : sel === '.cmodeBtn' ? cmodeBtns : [],
 			createElement: tag => Object.assign(makeEl(tag), { getContext: () => makeCtx2d(), toDataURL: () => 'data:image/png;base64,' }),
 			activeElement: null,
 		},
@@ -370,7 +378,9 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	assert.equal(byId.get('depth').value, 0.05, 'depth seeded from report header');
 	assert.equal(byId.get('Qtot').value, 0.02, 'Q seeded from report header');
 	assert.equal(byId.get('scale').value, 1, 'scale reset to 1 for report');
-	assert.equal(byId.get('cmode').value, 'v', 'cmode defaults to v (report) on paste');
+	assert.equal(vm.runInContext('app.cmode', domCtx), 'v', 'cmode defaults to v (report) on paste');
+	assert.equal(cmodeByKey.get('v').classList.contains('active'), true, 'v button highlighted active');
+	assert.ok(cmodeBtns.every(b => b.title && b.title.length > 20), 'every color mode button has descriptive title');
 
 	// Draw a bypass stroke across the canvas onto the fitted river
 	const view = vm.runInContext('app.view', domCtx);
@@ -385,7 +395,8 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	cv.emit('pointermove', pm);
 	cv.emit('pointermove', p1);
 	cv.emit('pointerup', p1);
-	assert.equal(byId.get('cmode').value, 'q', 'first stroke auto-switches cmode to q');
+	assert.equal(vm.runInContext('app.cmode', domCtx), 'q', 'first stroke auto-switches cmode to q');
+	assert.equal(cmodeByKey.get('q').classList.contains('active'), true, 'q button active after auto-switch');
 	assert.ok(byId.get('res').innerHTML.includes('<table>'), 'results table rendered');
 	assert.ok(!byId.get('res').innerHTML.includes('NaN'), 'results table contains no NaN');
 
@@ -397,20 +408,25 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	byId.get('sub').emit('change');
 	byId.get('showFlowWidth').checked = true;
 	for (const cm of ['q', 'v', 'vs', 'w', 'k', 'ka', 'load', 'saturation', 'slope', 'dq']) {
-		byId.get('cmode').value = cm;
-		byId.get('cmode').emit('change');
+		pickCmode(cm);
+		assert.equal(cmodeByKey.get(cm).classList.contains('active'), true, `${cm} button active`);
 	}
 	assert.equal(byId.get('simDetails').open, false, 'simDetails stays closed before picking a balance mode');
 	const balModes = ['bal_net', 'bal_curv', 'bal_curv_raw', 'bal_speed', 'bal_sat', 'bal_bend_dep', 'bal_gain', 'bal_local', 'bal_cap', 'bal_elastic'];
 	for (const cm of balModes) {
-		byId.get('cmode').value = cm;
-		byId.get('cmode').emit('change');
+		pickCmode(cm);
 		assert.ok(!byId.get('res').innerHTML.includes('NaN'), `no NaN in results for ${cm}`);
 	}
 	assert.equal(byId.get('simDetails').open, true, 'simDetails auto-opens once on first balance mode');
+	pickCmode('bal_curv');
+	const curvNote = drawnText.join(' ');
+	assert.ok(curvNote.includes('downstream lag') && curvNote.includes('raw κ'), 'bal_curv draws κ_eff explanation near legend');
+	cmodeByKey.get('bal_curv').emit('keydown', { key: 'ArrowDown', preventDefault: noop });
+	assert.equal(vm.runInContext('app.cmode', domCtx), 'bal_curv_raw', 'ArrowDown advances to next color mode');
+	const rawNote = drawnText.join(' ');
+	assert.ok(rawNote.includes('without lag') && rawNote.includes('κ_eff'), 'bal_curv_raw draws distinct raw κ explanation');
 	byId.get('showFlowWidth').checked = false;
-	byId.get('cmode').value = 'bal_net';
-	byId.get('cmode').emit('change');
+	pickCmode('bal_net');
 	assert.ok(byId.get('res').innerHTML.includes('pre-terrain'), 'balance mode notes pre-terrain budgets');
 
 	// Verify continuous kappaLag/gain/span across the split report junction (s[20])
@@ -472,6 +488,9 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: got 
 	assert.equal(vm.runInContext('app.reportPaths.length', domCtx), 0, 'clear all removes report');
 	assert.equal(byId.get('Qtot').value, 120, 'clear all restores blank Q default');
 	assert.equal(byId.get('vsrc').value, 'auto', 'clear all resets vsrc to auto');
+	assert.equal(vm.runInContext('app.cmode', domCtx), 'q', 'clear all resets cmode to q');
+	assert.equal(cmodeByKey.get('q').classList.contains('active'), true, 'clear all highlights q button');
+	assert.ok(drawnText.join(' ').includes('No data yet.'), 'blank canvas still shows selected mode description');
 }
 
 // 8. Balance-factor parity with root LAW, CURVE, WATER, RIVER + RGB ramp & edge guards

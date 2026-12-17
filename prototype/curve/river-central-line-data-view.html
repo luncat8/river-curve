@@ -45,6 +45,23 @@
 	.sim-row summary { cursor: pointer; font-weight: 600; font-size: 12px; color: #2b3a4a; user-select: none; }
 	.sim-row .sum-note { font-weight: 400; color: #647282; }
 	.sim-row input[type=number] { width: 58px; }
+	.stage { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+	.stage-main { flex: 1 1 0; min-width: 0; max-width: 1000px; }
+	.color-panel { flex: 0 0 226px; background: #fff; border: 1px solid #ccd3dc; border-radius: 4px; padding: 7px 8px; max-height: 620px; overflow-y: auto; }
+	.color-head { font-weight: 600; font-size: 12px; color: #1f2a37; margin-bottom: 4px; }
+	.cmode-group { font-size: 10.5px; font-weight: 600; color: #5b6978; margin: 7px 0 2px 2px; text-transform: uppercase; letter-spacing: 0.02em; }
+	.cmode-group:first-child { margin-top: 2px; }
+	.cmodeBtn { width: 100%; text-align: left; display: flex; align-items: center; gap: 6px; padding: 3px 6px; margin: 1px 0; font-size: 11.5px; line-height: 1.25; border: 1px solid transparent; border-radius: 3px; background: transparent; color: #222; }
+	.cmodeBtn:hover { background: #eef2f8; }
+	.cmodeBtn.active { background: #2f6fc4; color: #fff; border-color: #2f6fc4; font-weight: 600; }
+	.swatch { flex: 0 0 14px; height: 8px; border-radius: 2px; border: 1px solid rgba(0, 0, 0, 0.2); }
+	.cmodeBtn.active .swatch { border-color: rgba(255, 255, 255, 0.7); }
+	.sw-turbo { background: linear-gradient(90deg, rgb(48,18,59), rgb(36,172,220), rgb(122,234,75), rgb(251,145,27), rgb(122,4,3)); }
+	.sw-bluered { background: linear-gradient(90deg, rgb(34,78,140), rgb(235,235,235), rgb(170,30,30)); }
+	.sw-rgb02 { background: linear-gradient(90deg, rgb(225,36,36), rgb(24,170,62), rgb(34,98,232)); }
+	.sw-rgb01 { background: linear-gradient(90deg, rgb(225,36,36), rgb(24,170,62)); }
+	.sw-rgb12 { background: linear-gradient(90deg, rgb(24,170,62), rgb(34,98,232)); }
+	@media (max-width: 720px) { .stage { flex-direction: column; } .color-panel { flex: none; width: 100%; max-height: 220px; } }
 </style>
 </head>
 <body>
@@ -85,34 +102,6 @@
 		<label>Scale <input id="scale" type="number" value="2" step="any"></label>
 	</div>
 	<div class="row">
-		<label>Color by
-			<select id="cmode">
-				<optgroup label="Flow &amp; geometry">
-					<option value="q">Q (solved)</option>
-					<option value="v">v (report)</option>
-					<option value="vs">v (solved)</option>
-					<option value="w">Width (w)</option>
-					<option value="k">Curvature (κ)</option>
-					<option value="ka">|Curvature|</option>
-					<option value="load">Sediment load</option>
-					<option value="saturation">Saturation</option>
-					<option value="slope">Slope</option>
-					<option value="dq">ΔQ (repo − draw)</option>
-				</optgroup>
-				<optgroup label="Balance factors (0 red · 1 green · 2 blue)">
-					<option value="bal_net">Net balance (E vs D, 0–2)</option>
-					<option value="bal_curv">Curvature erode κ_eff (0–1)</option>
-					<option value="bal_curv_raw">Curvature erode raw κ (0–1)</option>
-					<option value="bal_speed">Water speed (0–2)</option>
-					<option value="bal_sat">Dissolved material (0–2)</option>
-					<option value="bal_bend_dep">Bend deposit r³ (1–2)</option>
-					<option value="bal_gain">Turn-run gain (0–1)</option>
-					<option value="bal_local">Local curvature share (0–1)</option>
-					<option value="bal_cap">Capacity clamp (0–1)</option>
-					<option value="bal_elastic">Elastic activity (0–1)</option>
-				</optgroup>
-			</select>
-		</label>
 		<label>v src
 			<select id="vsrc" title="Velocity source for balance factors">
 				<option value="auto">Auto</option>
@@ -148,7 +137,38 @@
 	</details>
 </div>
 
-<canvas id="c" width="1000" height="620"></canvas>
+<div class="stage">
+	<aside class="color-panel" aria-label="Color by">
+		<div class="color-head">Color by</div>
+		<div id="cmodeList">
+			<div class="cmode-group">Flow &amp; geometry</div>
+			<button type="button" class="cmodeBtn active" data-cmode="q"><span class="swatch sw-turbo"></span>Q (solved)</button>
+			<button type="button" class="cmodeBtn" data-cmode="v"><span class="swatch sw-turbo"></span>v (report)</button>
+			<button type="button" class="cmodeBtn" data-cmode="vs"><span class="swatch sw-turbo"></span>v (solved)</button>
+			<button type="button" class="cmodeBtn" data-cmode="w"><span class="swatch sw-turbo"></span>Width (w)</button>
+			<button type="button" class="cmodeBtn" data-cmode="k"><span class="swatch sw-bluered"></span>Curvature (κ)</button>
+			<button type="button" class="cmodeBtn" data-cmode="ka"><span class="swatch sw-turbo"></span>|Curvature|</button>
+			<button type="button" class="cmodeBtn" data-cmode="load"><span class="swatch sw-turbo"></span>Sediment load</button>
+			<button type="button" class="cmodeBtn" data-cmode="saturation"><span class="swatch sw-turbo"></span>Saturation</button>
+			<button type="button" class="cmodeBtn" data-cmode="slope"><span class="swatch sw-turbo"></span>Slope</button>
+			<button type="button" class="cmodeBtn" data-cmode="dq"><span class="swatch sw-bluered"></span>ΔQ (repo − draw)</button>
+			<div class="cmode-group">Balance (0 R · 1 G · 2 B)</div>
+			<button type="button" class="cmodeBtn" data-cmode="bal_net"><span class="swatch sw-rgb02"></span>Net balance (E vs D, 0–2)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_curv"><span class="swatch sw-rgb01"></span>Curvature erode κ_eff (0–1)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_curv_raw"><span class="swatch sw-rgb01"></span>Curvature erode raw κ (0–1)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_speed"><span class="swatch sw-rgb02"></span>Water speed (0–2)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_sat"><span class="swatch sw-rgb02"></span>Dissolved material (0–2)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_bend_dep"><span class="swatch sw-rgb12"></span>Bend deposit r³ (1–2)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_gain"><span class="swatch sw-rgb01"></span>Turn-run gain (0–1)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_local"><span class="swatch sw-rgb01"></span>Local curvature share (0–1)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_cap"><span class="swatch sw-rgb01"></span>Capacity clamp (0–1)</button>
+			<button type="button" class="cmodeBtn" data-cmode="bal_elastic"><span class="swatch sw-rgb01"></span>Elastic activity (0–1)</button>
+		</div>
+	</aside>
+	<div class="stage-main">
+		<canvas id="c" width="1000" height="620"></canvas>
+	</div>
+</div>
 <div id="res" class="panel"></div>
 <div id="tooltip" class="tooltip"></div>
 
@@ -213,6 +233,28 @@ const BALANCE_MODES = {
 	bal_cap: { label: 'Capacity clamp', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 open', '0.5', '1 blocked'], field: 'cap' },
 	bal_elastic: { label: 'Elastic activity', cmin: 0, cmax: 1, stops: RGB_01, ticks: ['0 active', '0.5', '1 resting'], field: 'elastic' },
 };
+const MODE_DESC = {
+	q: 'Discharge solved across the active network for the chosen hydraulic law (Manning or Repo).',
+	v: 'Flow speed recorded in the pasted report at each station. Falls back to solved speed when no report speed exists.',
+	vs: 'Mean edge speed from the network solver, Q / (w · depth), uniform along each channel segment.',
+	w: 'Channel surface width at each station, or brush width for drawn channels.',
+	k: 'Signed geometric curvature κ = 1/R from three adjacent points. Opposite colors mark left vs right bends.',
+	ka: 'Unsigned geometric bending |κ|. Larger values mean tighter local bends regardless of turn direction.',
+	load: 'Suspended sediment mass carried per section from the pasted report.',
+	saturation: 'Raw report sediment saturation, load / (cap · span), from 0 (clear) to 1 (full).',
+	slope: 'Local centerline water-surface slope from the pasted report.',
+	dq: 'Discharge difference Q_repo − Q_draw. Enables both solves to show where bend-loss formulas shift flow.',
+	bal_net: 'Combined pre-terrain erosion vs deposition: 2·D / (E + D). 0 (red) = erosion only, 1 (green) = balanced or idle, 2 (blue) = deposition only.',
+	bal_curv: 'Effective curvature drive used to cut the outer bank. Takes raw κ, adds downstream lag (2.5·w), turn-run gain, and local share (κ_eff = κ_lag · gain · share), then curves toward κ scale. Compare with raw κ to see damping.',
+	bal_curv_raw: 'Same bend-erosion curve applied directly to local geometric κ, without lag, turn-run damping, or local-share gating. Shows pure bend sharpness; compare with κ_eff to see what flow filters reduce.',
+	bal_speed: 'Speed-driven erosion vs settling balance: 1 (green) at v_eq = √(deposit / erode). Faster flow shifts toward 0 (red, erodes); slower flow shifts toward 2 (blue, deposits).',
+	bal_sat: 'Suspended sediment level (2 · sat). 0 (red) = clear water, 1 (green) = neutral (sat = 0.5), 2 (blue) = full saturation (sat = 1).',
+	bal_bend_dep: 'Extra inner-bank deposition in tight bends (1 + r³, where r rises with |κ_eff| · w). 1 (green) = none; toward 2 (blue) = bend deposition even below 0.5 saturation.',
+	bal_gain: 'Damping from cumulative same-sign turning (1 − gain, scale 200°). 0 (red) = full drive on short turns; toward 1 (green) = strongly damped on long loops.',
+	bal_local: 'Gate muting lagged erosion where the local bend straightens (1 − |κ| / (|κ| + 0.1·|κ_lag|)). 0 (red) = locally curved; 1 (green) = straight, lag tail muted.',
+	bal_cap: 'Reduction when erosion would exceed section capacity (cap · span). 0 (red) = unconstrained; 1 (green) = blocked because the section is full.',
+	bal_elastic: 'Migration relaxation activity (1 − elasticActivity) from clean-water margin and v / (v + v_min). 0 (red) = active; 1 (green) = resting.',
+};
 const BLANK_DEFAULTS = { Qtot: 120, brushW: 40, depth: 2.5, nBase: 0.03, scale: 2 };
 let simDefaults = null;
 
@@ -224,6 +266,7 @@ let dpr = 1;
 
 const app = {
 	mode: 'draw',
+	cmode: 'q',
 	view: { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH },
 	reportPaths: [],
 	header: null,
@@ -506,7 +549,7 @@ function fitBounds(paths, strokes, wScale, cw, ch) {
 		for (let i = 0; i < s.pts.length; i++) include(s.pts[i].x, s.pts[i].y, 0);
 	}
 	if (!Number.isFinite(minX)) return { ox: 0, oy: 0, pxPerUnit: 1, w: cw, h: ch };
-	const padL = 48, padR = 112, padT = 40, padB = 48;
+	const padL = 48, padR = 224, padT = 40, padB = 48;
 	const spanX = maxX - minX || 1;
 	const spanY = maxY - minY || 1;
 	const pxPerUnit = Math.min((cw - padL - padR) / spanX, (ch - padT - padB) / spanY);
@@ -1643,7 +1686,7 @@ function readParams() {
 		kc: Math.max(0, num(el.kc, 0)),
 		bendLoss: Math.max(0, num(el.bendLoss, 0)),
 		scale: Math.max(1e-6, num(el.scale, 1)),
-		cmode: el.cmode.value,
+		cmode: app.cmode,
 		vSrc: el.vsrc ? el.vsrc.value : 'auto',
 		ds: Math.max(1e-6, num(el.ds, 1)),
 		ws: Math.max(0, num(el.ws, 1)),
@@ -1808,6 +1851,53 @@ function drawColorbar(ctx, stops, cmin, cmax, title, ticks) {
 	ctx.textAlign = 'left';
 }
 
+function wrapLines(ctx, text, maxW) {
+	const words = text.split(/\s+/);
+	const lines = [];
+	let cur = '';
+	for (let i = 0; i < words.length; i++) {
+		const next = cur ? `${cur} ${words[i]}` : words[i];
+		if (cur && ctx.measureText(next).width > maxW) {
+			lines.push(cur);
+			cur = words[i];
+		} else {
+			cur = next;
+		}
+	}
+	if (cur) lines.push(cur);
+	return lines;
+}
+
+function drawModeNote(ctx, title, desc, topY, showTitle) {
+	if (!desc) return;
+	const boxW = 200;
+	const padX = 8;
+	const padY = 6;
+	const lineH = 14;
+	const boxX = CW - 18 - boxW;
+	ctx.font = '11px system-ui, -apple-system, sans-serif';
+	const lines = wrapLines(ctx, desc, boxW - 2 * padX);
+	const headH = showTitle && title ? 16 : 0;
+	const boxH = padY * 2 + headH + lines.length * lineH;
+	ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+	ctx.fillRect(boxX, topY, boxW, boxH);
+	ctx.strokeStyle = 'rgba(180, 190, 204, 0.95)';
+	ctx.lineWidth = 1;
+	ctx.strokeRect(boxX, topY, boxW, boxH);
+	let y = topY + padY + 10;
+	if (headH) {
+		ctx.font = 'bold 11px system-ui, -apple-system, sans-serif';
+		ctx.fillStyle = '#111';
+		ctx.fillText(title, boxX + padX, y);
+		y += headH;
+		ctx.font = '11px system-ui, -apple-system, sans-serif';
+	}
+	ctx.fillStyle = '#2c3744';
+	for (let i = 0; i < lines.length; i++) {
+		ctx.fillText(lines[i], boxX + padX, y + i * lineH);
+	}
+}
+
 function drawScaleBar(ctx, view, scale, hasReport) {
 	const physPerPx = scale / view.pxPerUnit;
 	const nice = niceRound(120 * physPerPx);
@@ -1868,14 +1958,8 @@ function effectiveColorMode(params) {
 	return m;
 }
 
-function computeColorSpec(mode, params) {
-	const bm = BALANCE_MODES[mode];
-	if (bm) {
-		if (!hasSimModules()) return null;
-		const span = bm.cmax - bm.cmin;
-		const norm = x => span > 0 ? clamp01((x - bm.cmin) / span) : 0.5;
-		return { mode, title: bm.label, stops: bm.stops, cmin: bm.cmin, cmax: bm.cmax, norm, ticks: bm.ticks, balance: bm };
-	}
+function modeTitle(mode, params) {
+	if (BALANCE_MODES[mode]) return BALANCE_MODES[mode].label;
 	const labels = {
 		q: `Q (${params.law})`,
 		v: 'v (report)',
@@ -1888,6 +1972,17 @@ function computeColorSpec(mode, params) {
 		slope: 'Slope',
 		dq: 'ΔQ (repo−draw)',
 	};
+	return labels[mode] || mode;
+}
+
+function computeColorSpec(mode, params) {
+	const bm = BALANCE_MODES[mode];
+	if (bm) {
+		if (!hasSimModules()) return null;
+		const span = bm.cmax - bm.cmin;
+		const norm = x => span > 0 ? clamp01((x - bm.cmin) / span) : 0.5;
+		return { mode, title: bm.label, stops: bm.stops, cmin: bm.cmin, cmax: bm.cmax, norm, ticks: bm.ticks, balance: bm };
+	}
 	const diverging = mode === 'k' || mode === 'dq';
 	const stops = diverging ? BLUERED : TURBO;
 	let cmin = Infinity, cmax = -Infinity;
@@ -1925,7 +2020,7 @@ function computeColorSpec(mode, params) {
 		cmax = a;
 	}
 	const norm = x => cmax > cmin ? (x - cmin) / (cmax - cmin) : 0.5;
-	return { mode, title: labels[mode] || mode, stops, cmin, cmax, norm };
+	return { mode, title: modeTitle(mode, params), stops, cmin, cmax, norm };
 }
 
 function renderRemnants(ctx, view, params, sub) {
@@ -2212,7 +2307,12 @@ function renderStatic() {
 
 	drawMarker(ctx, app.inlet, view, 'INLET', '#1e8449');
 	drawMarker(ctx, app.outlet, view, 'OUTLET', '#922b21');
-	if (cspec) drawColorbar(ctx, cspec.stops, cspec.cmin, cspec.cmax, cspec.title, cspec.ticks);
+	if (cspec) {
+		drawColorbar(ctx, cspec.stops, cspec.cmin, cspec.cmax, cspec.title, cspec.ticks);
+		drawModeNote(ctx, cspec.title, MODE_DESC[mode] || '', 198, false);
+	} else if (MODE_DESC[mode]) {
+		drawModeNote(ctx, modeTitle(mode, params), `${MODE_DESC[mode]} (No data yet.)`, 26, true);
+	}
 	drawScaleBar(ctx, view, params.scale, app.reportPaths.length > 0);
 }
 
@@ -2818,7 +2918,7 @@ function buildReport(silent, seedHeader) {
 			app.inlet = app.outlet = null;
 			for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
 			resetSimInputs();
-			el.cmode.value = 'q';
+			setColorMode('q', false);
 			if (el.vsrc) el.vsrc.value = 'auto';
 		}
 		recompute(false);
@@ -2840,10 +2940,35 @@ function buildReport(silent, seedHeader) {
 		app.inlet = app.outlet = null;
 		app.switchedToFlowOnce = false;
 		if (!app.strokes.length && paths.some(rp => !rp.remnant && rp.series.v && rp.series.v.length)) {
-			el.cmode.value = 'v';
+			setColorMode('v', false);
 		}
 	}
 	recompute(false);
+}
+
+function syncColorButtons() {
+	if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+	for (const btn of document.querySelectorAll('.cmodeBtn')) {
+		btn.classList.toggle('active', btn.dataset.cmode === app.cmode);
+	}
+}
+
+function setColorMode(mode, trigger) {
+	app.cmode = mode;
+	syncColorButtons();
+	if (!trigger) return;
+	if (mode === 'dq' && !el.compare.checked) {
+		el.compare.checked = true;
+		recompute(false);
+		return;
+	}
+	if (BALANCE_MODES[mode] && !app.openedSimOnce && el.simDetails) {
+		el.simDetails.open = true;
+		app.openedSimOnce = true;
+	}
+	renderStatic();
+	renderFrame();
+	renderResults();
 }
 
 function setMode(mode) {
@@ -2864,7 +2989,7 @@ function pointerScreen(e) {
 function init() {
 	const ids = ['input', 'go', 'autoBtn', 'fitBtn', 'undoBtn', 'clearDrawnBtn', 'clearAllBtn', 'exportBtn',
 		'legend', 'Qtot', 'brushW', 'depth', 'nBase', 'law', 'compare', 'kc', 'bendLoss', 'scale',
-		'cmode', 'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
+		'vsrc', 'ds', 'ws', 'sub', 'showBanks', 'showCenter', 'showArrows', 'showLabels',
 		'showFlowWidth', 'showNodes', 'simDetails', 'simDt', 'simErode', 'simBendX', 'simCurvKnee',
 		'simCurvScale', 'simDeposit', 'simDepTurn', 'simMinSpeed', 'simCap', 'simSource', 'simResetBtn',
 		'c', 'res', 'tooltip'];
@@ -2926,7 +3051,7 @@ function init() {
 		app.view = { ox: 0, oy: 0, pxPerUnit: 1, w: CW, h: CH };
 		for (const [k, v] of Object.entries(BLANK_DEFAULTS)) el[k].value = v;
 		resetSimInputs();
-		el.cmode.value = 'q';
+		setColorMode('q', false);
 		if (el.vsrc) el.vsrc.value = 'auto';
 		recompute(false);
 	});
@@ -2943,20 +3068,22 @@ function init() {
 			recompute(false);
 		});
 	}
-	el.cmode.addEventListener('change', () => {
-		if (el.cmode.value === 'dq' && !el.compare.checked) {
-			el.compare.checked = true;
-			recompute(false);
-			return;
-		}
-		if (BALANCE_MODES[el.cmode.value] && !app.openedSimOnce && el.simDetails) {
-			el.simDetails.open = true;
-			app.openedSimOnce = true;
-		}
-		renderStatic();
-		renderFrame();
-		renderResults();
-	});
+	const cmodeBtns = Array.from(document.querySelectorAll('.cmodeBtn'));
+	for (let i = 0; i < cmodeBtns.length; i++) {
+		const btn = cmodeBtns[i];
+		const m = btn.dataset.cmode;
+		btn.title = MODE_DESC[m] || '';
+		btn.addEventListener('click', () => setColorMode(m, true));
+		btn.addEventListener('keydown', e => {
+			const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+			if (!step) return;
+			const next = cmodeBtns[(i + step + cmodeBtns.length) % cmodeBtns.length];
+			if (!next) return;
+			e.preventDefault();
+			next.focus();
+			setColorMode(next.dataset.cmode, true);
+		});
+	}
 	const refreshBal = () => {
 		refreshFactors(readParams());
 		renderStatic();
@@ -3053,8 +3180,8 @@ function init() {
 		if (lenPx < 6) { renderFrame(); return; }
 		app.strokes.push(cur);
 		const note = [];
-		if (app.reportPaths.length && !app.switchedToFlowOnce && REPORT_ONLY_MODES.has(el.cmode.value)) {
-			el.cmode.value = 'q';
+		if (app.reportPaths.length && !app.switchedToFlowOnce && REPORT_ONLY_MODES.has(app.cmode)) {
+			setColorMode('q', false);
 			app.switchedToFlowOnce = true;
 			note.push('Switched Color by to Q (solved) so the drawn channel split is visible.');
 		}
@@ -3083,6 +3210,7 @@ function init() {
 		}
 	});
 
+	syncColorButtons();
 	setMode('draw');
 	recompute(false);
 }
