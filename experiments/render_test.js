@@ -150,6 +150,16 @@ for (const view of ['speed', 'sediments', 'width', 'curvature']) {
 	assert.equal(segmentStrokes.length, 2, `${view} draws one stroke per segment`);
 	assert.notEqual(segmentStrokes[0].style, segmentStrokes[1].style, `${view} colors segments by metric`);
 }
+// remnants render via drawRemnants (muted brown) even when banks are off
+resetCalls();
+RENDER.layers.banks = false;
+RENDER.setRiverView('speed');
+RENDER.draw({
+	map: makeMap(),
+	river: { reaches: [{ samples }], remnants: [{ samples: [{ x: 30, y: 30, w: 2 }, { x: 40, y: 40, w: 2 }] }] },
+});
+assert.equal(calls.strokes.length, 3, 'remnant draws as one separate dashed path plus 2 active segments');
+assert.ok(calls.strokes[0].style.includes('196, 150, 104'), `remnant uses muted brown style (${calls.strokes[0].style})`);
 assert.equal(RENDER.setRiverView('pressure'), false, 'unknown river view rejected');
 assert.equal(RENDER.setMapView('pressure'), false, 'unknown map view rejected');
 

@@ -781,21 +781,19 @@ const RENDER = {
 		const span = cmax - cmin;
 		const norm = v => !Number.isFinite(v) ? 0.5 : (span > 0 ? (v - cmin) / span : 0.5);
 
-		if (this.layers.banks) this.drawRemnants(ctx, river, fit);
+		this.drawRemnants(ctx, river, fit);
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
 		const useBanks = this.layers.banks;
 		const useSub = this.layers.subdiv > 1 && typeof NETWORK !== 'undefined';
 		const bankOutline = this.mapView === 'plain' ? 'rgba(220, 234, 248, 0.32)' : 'rgba(10, 18, 26, 0.65)';
-		const remnants = !useBanks && river.remnants ? river.remnants : null;
-		const total = reaches.length + (remnants ? remnants.length : 0);
+		const total = reaches.length;
 
 		for (let r = 0; r < total; r++) {
-			const isRem = r >= reaches.length;
-			const reach = isRem ? remnants[r - reaches.length] : reaches[r];
+			const reach = reaches[r];
 			const sm = reach.samples || [];
 			if (sm.length < 2) continue;
-			const f = !isRem ? this.reachFactors[r] : null;
+			const f = this.reachFactors[r];
 			const pts = useSub ? NETWORK.smoothPts(sm, this.layers.subdiv) : sm;
 			const sub = useSub ? this.layers.subdiv : 1;
 			const sampleK = j => (j + 0.5) / sub;
@@ -845,8 +843,8 @@ const RENDER = {
 					ctx.stroke();
 				}
 			}
-			if (!isRem && this.layers.arrows) this.drawArrows(ctx, pts, pts.length, fit, false, 64, 'rgba(12, 22, 32, 0.72)');
-			if (!isRem && this.layers.labels) {
+			if (this.layers.arrows) this.drawArrows(ctx, pts, pts.length, fit, false, 64, 'rgba(12, 22, 32, 0.72)');
+			if (this.layers.labels) {
 				this.drawHaloText(ctx, `r${r}${reach.closed ? ' closed' : ''}`, fit.x + sm[0].x * fit.scale + 5, fit.y + sm[0].y * fit.scale - 5);
 			}
 		}

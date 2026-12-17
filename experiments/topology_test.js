@@ -338,4 +338,102 @@ const assertSettled = (river, label) => {
 	assert.ok(Math.abs(hit.tB - (10 / 12)) < 1e-6, `tB=${hit.tB}`);
 }
 
+// 9) remnant reconnection, undocked leftover re-docking, cross-reach weld, and cap absorb
+{
+	// 9a) undocked closed leftover re-docks when a mouth comes within DOCK_R and receives flow
+	const main = mkReach([[10, 20], [30, 30], [50, 40], [70, 50], [90, 60]]);
+	const loose = mkReach([[50, 40.8], [52, 54], [62, 58], [72, 54], [68, 49.7]]);
+	loose.closed = true;
+	loose.discharge = 0;
+	loose.dock = null;
+	const rv = { reaches: [main, loose] };
+	RIVER.resolveTopology(map, rv);
+	const docked = rv.reaches[1];
+	assert.ok(docked && docked.dock && docked.dock.to === 0 && docked.dock.first && docked.dock.last,
+		`loose closed reach re-docks both mouths within DOCK_R (${JSON.stringify(docked && docked.dock)})`);
+	RIVER.routeFlow(rv);
+	assert.ok(docked.routeQ > 0, `re-docked reach carries routed flow (${docked.routeQ})`);
+
+	// 9b) cross-reach proximity weld connects a grazing leftover (not crossing) into docked arms
+	const through = mkReach([[10, 40], [25, 45], [40, 50], [55, 55], [70, 60], [85, 65]]);
+	const graze = mkReach([[40, 25], [42, 33], [44, 41], [46, 48], [48, 51.3], [52, 41], [54, 33], [56, 25]]);
+	graze.closed = true;
+	graze.discharge = 0;
+	const grv = { reaches: [through, graze] };
+	RIVER.resolveTopology(map, grv);
+	assert.ok(grv.reaches.length >= 3, `grazing leftover splits and docks (${grv.reaches.length})`);
+	assert.ok(grv.reaches.slice(1).every(r => r.dock && r.dock.to === 0), 'both split arms dock to through');
+
+	// 9c) undocked closed loop whose own mouths sit <= WELD apart does not churn TOPO_PASS_CAP
+	const ring = mkReach([[60, 60], [57, 63], [56, 67], [58, 70], [62, 70], [64, 67], [63, 63], [60.8, 60]]);
+	ring.closed = true;
+	ring.discharge = 0;
+	const cap0 = RIVER.topoStats.cap;
+	const cRv = { reaches: [mkReach([[10, 10], [20, 10], [30, 10]]), ring] };
+	RIVER.resolveTopology(map, cRv);
+	assert.equal(RIVER.topoStats.cap, cap0, 'closed loop mouth pair does not hit TOPO_PASS_CAP');
+
+	// 9d) absorbReach repoints child docks to the surviving target instead of dropping them
+	const p0 = mkReach([[10, 20], [30, 20], [50, 20]]);
+	const p1 = mkReach([[30, 20], [30, 22], [32, 22], [32, 20]]);
+	p1.closed = true; p1.dock = { to: 0, first: true, last: true };
+	const p2 = mkReach([[30, 22], [28, 30], [34, 30], [32, 22]]);
+	p2.closed = true; p2.dock = { to: 1, first: true, last: true };
+	const chain = { reaches: [p0, p1, p2] };
+	RIVER.absorbReach(chain, 1, 0);
+	assert.equal(chain.reaches.length, 2);
+	assert.ok(p2.dock && p2.dock.to === 0, 'child dock repointed to surviving parent 0');
+
+	// 9e) preserveChannel drops 4-point collinear sub-cell crumb (len <= WELD) and starts ready=false
+	const pr = { reaches: [] };
+	RIVER.preserveChannel(pr, [
+		{ x: 10, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 10.05, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 11.35, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 11.4, y: 10, w: 2, speed: 0, kappa: 0 },
+	], 0, 3);
+	assert.equal((pr.remnants || []).length, 0, '4-point collinear crumb <= WELD is skipped');
+	RIVER.preserveChannel(pr, [
+		{ x: 10, y: 10, w: 2, speed: 0, kappa: 0 },
+		{ x: 15, y: 15, w: 2, speed: 0, kappa: 0 },
+		{ x: 20, y: 10, w: 2, speed: 0, kappa: 0 },
+	], 0, 2);
+	assert.equal(pr.remnants[0].ready, false, 'fresh remnant starts unarmed until separated');
+
+	// 9f) separation latch prevents instant revive, then reconnects on return (endpoint, interior, tiny stub)
+	const active = mkReach([[20, 40], [35, 45], [50, 50], [65, 55], [80, 60]]);
+	active.samples.forEach(s => { s.load = 0.5; });
+	const m0 = mass([active]);
+	const remPts = [[50, 50.5], [52, 60], [60, 62], [65, 56], [62, 54.4]].map(([x, y]) => ({ x, y, w: 3, speed: 0, load: 0, kappa: 0 }));
+	const rem = { samples: remPts, ready: false };
+	const rRv = { reaches: [active], remnants: [rem] };
+	RIVER.resolveTopology(map, rRv);
+	assert.equal(rRv.reaches.length, 1, 'unarmed remnant does not immediately revive');
+	assert.equal(rRv.remnants.length, 1);
+	// move active reach away so remnant separates > DOCK_R and becomes armed
+	for (const s of active.samples) s.y -= 10;
+	RIVER.resolveTopology(map, rRv);
+	assert.equal(rem.ready, true, 'separated remnant arms once active reach clears DOCK_R');
+	assert.equal(rRv.reaches.length, 1);
+	// move active reach back into contact -> remnant revives, docks, flows, and preserves mass
+	for (const s of active.samples) s.y += 10;
+	RIVER.resolveTopology(map, rRv);
+	assert.equal(rRv.remnants.length, 0, 'revived remnant leaves remnants list');
+	assert.ok(rRv.reaches.length >= 2, 'revived remnant joins active reaches');
+	assert.equal(rRv.reaches[1].recaptured, true);
+	assert.ok(rRv.reaches[1].dock && rRv.reaches[1].dock.to === 0, 'revived remnant docks to active reach');
+	RIVER.routeFlow(rRv);
+	assert.ok(rRv.reaches[1].routeQ > 0, 'revived remnant carries live routed flow');
+	assert.ok(Math.abs(mass(rRv.reaches) - m0) < 1e-9, 'remnant revival conserves mass');
+
+	// tiny armed stub is consumed on contact; long armed remnant crossed in interior splits & docks
+	const midActive = mkReach([[10, 80], [30, 80], [50, 80], [70, 80], [90, 80]]);
+	const stubRem = { samples: [{ x: 30, y: 80.2, w: 2 }, { x: 31, y: 80.2, w: 2 }, { x: 32, y: 80.2, w: 2 }], ready: true };
+	const longRem = { samples: [[50, 65], [50, 70], [50, 75], [50, 80], [50, 85], [50, 90], [50, 95]].map(([x, y]) => ({ x, y, w: 3, speed: 0, load: 0, kappa: 0 })), ready: true };
+	const mRv = { reaches: [midActive], remnants: [stubRem, longRem] };
+	RIVER.resolveTopology(map, mRv);
+	assert.equal(mRv.remnants.length, 0, 'both stub and crossed long remnant leave remnants list');
+	assert.ok(mRv.reaches.length >= 3, `crossed long remnant revives and splits into docked arms (${mRv.reaches.length})`);
+}
+
 console.log('topology_fixtures=pass');
