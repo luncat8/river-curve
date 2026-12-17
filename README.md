@@ -1,4 +1,4 @@
 # river-curve
 
 open `index.html` .
-open `preset-curved.html` for the curved-river test scene.
+pick a scene in the panel: `Default` walks the generated terrain, `Curved` digs the S-bend test channel.

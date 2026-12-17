@@ -133,8 +133,9 @@ for (const sample of samples) {
 	close(sample.w, sample.wRef + sample.wExcess, 'width splits into reference plus excess');
 	assert.ok(sample.w > 0, 'boot width positive');
 }
+const sp = RIVER.SAMPLE_SPACING;
 for (let i = 0; i < samples.length; i++) {
-	assert.ok(samples[i].ds > 2.5 && samples[i].ds < 7, `arc spacing near the 4-cell target at ${i}`);
+	assert.ok(samples[i].ds > sp * 0.4 && samples[i].ds < sp * 1.7, `arc spacing near the ${sp}-cell target at ${i}`);
 }
 
 // Virtual-bank cuts and inboard deposits use separate half-cell strips, and a cell shared by their

@@ -1,4 +1,5 @@
-// owns: curved-river preset scene fixtures — scene boot, disjoint bank edit cells, migration keeps moving
+// owns: curved-river scene fixtures — in-page scene selector boot, disjoint bank edit cells,
+// migration keeps moving
 // edit for: preset scene shape, migration threshold, step budget
 
 const assert = require('node:assert/strict');
@@ -6,14 +7,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// the preset page must load the same classic scripts as index.html with the preset flag before main.js
+// one entry page: the curved scene is picked by the in-page selector, not by a second html file
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'preset-curved.html'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sources = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1]);
-const boot = html.match(/<script>window\.RIVER_PRESET = 'curved';<\/script>/);
-assert.ok(boot, 'preset page sets window.RIVER_PRESET before boot');
-assert.ok(html.indexOf("window.RIVER_PRESET") > html.indexOf('src="report.js"'), 'preset flag loads after the library scripts');
-assert.ok(html.indexOf("window.RIVER_PRESET") < html.indexOf('src="main.js"'), 'preset flag loads before the boot script');
+assert.equal(sources[sources.length - 1], 'main.js', 'index.html boots last');
+assert.ok(!fs.existsSync(path.join(root, 'preset-curved.html')), 'no separate preset page: scenes are selected in the panel');
 
 const MAP = require('../map.js');
 const LAW = require('../law.js');
@@ -65,7 +64,14 @@ const reach = river.reaches[0];
 const samples = reach.samples;
 const bootK = Math.max(...samples.map(s => Math.abs(s.kappa)));
 assert.ok(bootK > 0.02, `preset boots a visibly curved reach (kappaMax ${bootK.toFixed(3)})`);
-assert.ok(samples.length > 40 && samples.length < 80, 'preset reach samples the whole map');
+// the reach runs the whole channel, at one station per SAMPLE_SPACING cells of arc length,
+// so the count tracks the density knob
+let reachLen = 0;
+for (let i = 1; i < samples.length; i++) reachLen += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+const drop = samples[samples.length - 1].y - samples[0].y;
+assert.ok(reachLen > drop * 1.05, `preset reach spans the map (${reachLen.toFixed(1)} over a ${drop.toFixed(1)} drop)`);
+const expected = Math.round(reachLen / RIVER.SAMPLE_SPACING) + 1;
+assert.ok(Math.abs(samples.length - expected) <= 3, `preset reach samples the whole map (${samples.length} vs ${expected})`);
 assert.ok(samples[0].wl > samples[samples.length - 1].wl, 'preset reach carries a positive head');
 assert.ok(samples.every(s => s.q > 0), 'preset reach carries its discharge through pooled sections');
 assert.ok(samples.filter(s => s.slope > 0).length > samples.length * 0.7, 'most preset sections have a live slope');
@@ -217,8 +223,21 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	assert.ok(bootSamples[0].q > 0, 'preset channel is dug: boot reach carries its discharge');
 	assert.ok(bootSamples[0].wl > bootSamples[bootSamples.length - 1].wl, 'preset channel descends to the sink');
 	assert.ok(bootSamples.filter(s => s.slope > 0).length > bootSamples.length * 0.7, 'preset boot most sections have a live slope');
-	const plain = vm.runInContext('window.RIVER_PRESET', scope);
-	assert.equal(plain, 'curved', 'preset page selects the curved scene');
+	const plain = vm.runInContext('APP.sceneId', scope);
+	assert.equal(plain, 'curved', 'boot selects the curved scene');
+	// the panel segment is the supported way to switch scenes in one page
+	assert.ok(vm.runInContext("UI.rows.has('scene')", scope), 'panel exposes the scene selector');
+	vm.runInContext("setScene('default')", scope);
+	assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'selector switches back to the default scene');
+	assert.ok(vm.runInContext('APP.scene.river.reaches[0].samples.length > 0', scope), 'default scene rebuilds a reach');
+	vm.runInContext("setScene('curved')", scope);
+	assert.equal(vm.runInContext('APP.sceneId', scope), 'curved', 'selector switches to the curved scene');
+	const switched = vm.runInContext('APP.scene.river.reaches[0].samples', scope);
+	assert.ok(switched.length > 40, 'curved scene rebuilds a sampled reach');
+	const switchedK = Math.max(...switched.map(s => Math.abs(s.kappa)));
+	assert.ok(switchedK > 0.02, `switched scene boots with curvature (${switchedK.toFixed(3)})`);
+	vm.runInContext("setScene('nope')", scope);
+	assert.equal(vm.runInContext('APP.sceneId', scope), 'curved', 'an unknown scene id is ignored');
 }
 
 console.log('preset_scene_fixtures=pass');

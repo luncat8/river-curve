@@ -2,7 +2,7 @@
 // edit for: reach seeds, sample spacing, section footprints, width seeding, crossing resolution
 
 const RIVER = {
-	SAMPLE_SPACING: 4,
+	SAMPLE_SPACING: 2,
 	DISCHARGE: 0.02,
 	DEPTH: 0.05,
 	ROUGHNESS: 0.04,
@@ -348,6 +348,23 @@ const RIVER = {
 			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
 			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
 			s.wRef = ref;
+		}
+		// A leftover the junction drives on its own share carries the width of that share.
+		// The excess it was born with belongs to the channel it was cut from, and letting it
+		// run narrower than its own reference drives speed = q/(w*d) to an unbounded spike
+		// that resizes the colour ramp until every other water path reads as deleted.
+		if (reach.closed && reach.routeQ > 0) {
+			const seed = !reach.widthSeeded;
+			reach.widthSeeded = true;
+			for (let i = 0; i < n; i++) {
+				const s = samples[i];
+				if (!(s.q > 0)) continue;
+				const ref = s.slope > 0 ? LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness) : s.wRef;
+				if (ref > 0 && (seed || s.w < ref)) {
+					s.w = ref;
+					s.wRef = ref;
+				}
+			}
 		}
 		for (let i = 0; i < n; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
 		RIVER.buildFootprints(map, reach);
@@ -1166,12 +1183,15 @@ const RIVER = {
 	},
 
 	// Retired channels remain visible, but no longer participate in flow or topology.
+	// The remnant is a display snapshot of water that really flowed here: it carries the
+	// speed and curvature it had, so an old water path never reads as deleted. load stays
+	// 0 so the mass ledger never counts a copy.
 	preserveChannel(river, samples, first, last) {
 		if (!river.remnants) river.remnants = [];
 		const copy = [];
 		for (let i = first; i <= last; i++) {
 			const s = samples[i];
-			copy.push({ x: s.x, y: s.y, w: s.w, speed: 0, load: 0, kappa: 0 });
+			copy.push({ x: s.x, y: s.y, w: s.w, speed: s.speed, load: 0, kappa: s.kappa });
 		}
 		river.remnants.push({ samples: copy });
 	},
@@ -1293,7 +1313,7 @@ const RIVER = {
 			// a reach is refreshed when routing moved its water: a share of its own, or a
 			// dip another reach took out of its span
 			if (reach.routeQ !== undefined || (reach.routeDips && reach.routeDips.length)) {
-				RIVER.refresh(map, reach);
+				RIVER.refresh(map, reach, reach.routeQ !== undefined);
 				LAW.updateReach(reach);
 			}
 		}

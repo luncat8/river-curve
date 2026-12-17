@@ -14,7 +14,7 @@ const WATER = require('../water.js');
 function sine() {
 	const samples = [];
 	for (let i = 0; i < 50; i++) {
-		const s = RIVER.section(64 + 8 * Math.sin(i * 0.18), 20 + i * 4);
+		const s = RIVER.section(64 + 8 * Math.sin(i * 0.18), 20 + i * RIVER.SAMPLE_SPACING);
 		s.w = s.wRef = 8;
 		s.d = 0.05;
 		samples.push(s);

@@ -437,9 +437,15 @@ const WATER = {
 	// Never a fixed geometric filter — that is what drags a river off its bed. Kept small:
 	// bends must still sharpen into point bars (source_deposition_test's bend contrast) while
 	// station-scale kinks are left to ELASTIC_KINK and the remesh band.
-	ELASTIC_SCALE: 0.001,
-	ELASTIC_KINK: 0.3,
-	ELASTIC_TANGENT: 0.05,
+	// Every elastic term scales with the station span: the bilaplacian displacement falls
+	// with ds^4, the anti-kink factor q with ds^2 and the tangential ratio with ds. These
+	// are quoted for SAMPLE_SPACING = 2 and reproduce the physical response the 4-cell
+	// build had (x4, x4, x2), with SCALE held a little under that so the channel is free
+	// to wander further. SCALE also has a ceiling: smoothed past it the deposition
+	// contrast between a bend and a straight run collapses (source_deposition_test).
+	ELASTIC_SCALE: 0.0035,
+	ELASTIC_KINK: 1.2,
+	ELASTIC_TANGENT: 0.1,
 	// tan²(45°/2): bends gentler than this carry no kink drive
 	ELASTIC_KINK_C0: 0.17,
 	elasticScratch: null,
@@ -510,7 +516,9 @@ const WATER = {
 		out.recycled = 0;
 		out.rejected = 0;
 		out.moved = 0;
-		RIVER.refresh(map, reach);
+		// a routed reach answers its width to the discharge the junction gives it, so a
+		// leftover running on its share reads as water and not as a dimmed ghost
+		RIVER.refresh(map, reach, reach.routeQ !== undefined);
 		const samples = reach.samples;
 		for (let i = 0; i < samples.length; i++) {
 			samples[i].dnL = 0;

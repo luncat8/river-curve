@@ -15,8 +15,11 @@ const APP = {
 	// loop returns the sink export to the source instead of feeding the source sediment slider
 	recycle: false,
 	stepOptions: { recycle: false },
-	// test scenes selectable by a preset page through window.RIVER_PRESET; the same terrain, curved channel
+	// test scenes selectable from the panel. `default` walks the generated terrain, a named
+	// preset digs its own channel into the same terrain. window.RIVER_PRESET only seeds the
+	// initial selection (a deep link can still open straight into a scene).
 	presets: { curved: { amplitude: 16, wavelength: 120 } },
+	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	scene: { map: null, river: null },
 	// simulation clock: sim-seconds per fixed step, steps per second at speed 1, speed multiplier
 	speed: 1,
@@ -42,11 +45,19 @@ function advance() {
 	APP.steps++;
 }
 
+// switch scene from the panel: the world is rebuilt from scratch on the selected preset
+function setScene(id) {
+	if (id !== 'default' && !APP.presets[id]) return;
+	APP.sceneId = id;
+	buildWorld();
+	draw();
+}
+
 function buildWorld() {
 	APP.map = MAP.create(APP.depth);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, APP.noise);
-	const preset = typeof window !== 'undefined' && window.RIVER_PRESET ? APP.presets[window.RIVER_PRESET] : null;
+	const preset = APP.presets[APP.sceneId] || null;
 	if (preset) {
 		APP.path = BED.curvePath(APP.map, preset.amplitude, preset.wavelength, APP.SOURCE_DROP);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
@@ -116,7 +127,7 @@ function captureSettings() {
 		steps: APP.steps,
 		dt: APP.dt,
 		seed: APP.seed,
-		scene: typeof window !== 'undefined' && window.RIVER_PRESET ? window.RIVER_PRESET : 'default',
+		scene: APP.sceneId,
 		noise: APP.noise,
 		tilt: APP.tilt,
 		depth: APP.depth,
@@ -169,6 +180,16 @@ function wire() {
 				},
 			},
 		],
+	});
+	UI.segment({
+		id: 'scene',
+		label: 'Scene',
+		value: APP.sceneId,
+		options: [
+			{ id: 'default', label: 'Default' },
+			{ id: 'curved', label: 'Curved' },
+		],
+		onInput: setScene,
 	});
 	UI.slider({
 		id: 'speed',

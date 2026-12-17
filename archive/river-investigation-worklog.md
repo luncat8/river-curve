@@ -56,3 +56,82 @@
 - Decisions: ELASTIC_SCALE is 0.001, not the 0.006 that first looked best — at 0.006 the bilaplacian held the curve so smooth that bends never sharpened into point bars and source_deposition_test's curved/straight deposition contrast fell to 1.09× (it asserts 1.5×; the jagged base gave 4.14×). 0.001 gives 1.99× with zero topology churn and no visual zigzag; the scale-independent anti-kink term is what caps station turns at 45°. Reaches that are not docked are never routed, so the UI discharge path behaves exactly as before.
 - Pitfalls: a stale buildTopoGrid is only safe while the reaches it was built from are unchanged — resolveTopology's final absorbDegenerate ran after the last build, which is what made the fixture's assertSettled throw. Routing state splits into index-based (dip, mouth) and scalar (routeQ); only the index-based half may be dropped across a splice. Smoothing strength and the deposition fixture are one knob: damping curvature damps bend deposition proportionally.
 - Next: visual pass of the 45° cap and the meander pinch points in the live GUI; junction-angle relaxation at tight (< 60°) joint arms still deferred; the `closed` → `leftover` rename is still pending.
+
+## Sixth pass — density, one entry page, and why old water read as deleted
+
+### What was asked
+1. more meandering and 2x more points;
+2. what differs between `index.html` and `preset-curved.html`, and why two entry pages instead of a selector;
+3. junction-angle relaxation must come out of the natural erosion/sedimentation balance — any
+   change to junction geometry uses that mechanics (so the deferred `<60deg` geometric rule is
+   **dropped**, not implemented);
+4. old water curves are seen deleted — wrong: every water path is simulated as a network of
+   connected curves (centreline mode draws the curves, other modes the shores).
+
+### Density: 2x stations
+- `river.js` `SAMPLE_SPACING: 4 -> 2`. One station per 2 cells; `remesh` band follows it
+  (`[1, 3]` cells), `TOUCH_SPAN` unchanged (6 stations = 12 cells of mouth window).
+- Every elastic term scales with the span, so `water.js` re-quotes the constants for SP = 2:
+  bilaplacian displacement `x ds^4`, anti-kink factor `q x ds^2`, tangential ratio `x ds`
+  -> `ELASTIC_SCALE 0.0035` (was 0.001), `ELASTIC_KINK 1.2` (was 0.3), `ELASTIC_TANGENT 0.1`
+  (was 0.05): x3.5 / x4 / x2 of the 4-cell values, SCALE held under the equivalent x4 so the
+  channel is free to wander further.
+- `source_deposition_test` ceiling moves with the density: at SP = 4 it failed at
+  `ELASTIC_SCALE 0.0015`; at SP = 2 it passes all the way to `0.03` and fails at `0.05`
+  (ratio 1.46). The 1.5x deposition contrast therefore no longer binds the density change —
+  the spacing-scaled constants sit far under it.
+- Fixtures that quoted the old density: `initial_bed_test` spacing assertion now
+  `sp * 0.4 .. sp * 1.7`; `remap_stability_test` builds its sine at `RIVER.SAMPLE_SPACING`;
+  `preset_scene_test` derives the expected station count from the reach's own arc length.
+
+### One entry page: scene selector instead of `preset-curved.html`
+- Difference was only a flag: `preset-curved.html` was `index.html` plus
+  `<script>window.RIVER_PRESET = 'curved';</script>` before `main.js`; `main.js` read the flag
+  in `buildWorld`. No other difference.
+- `APP.sceneId` (seeded by `window.RIVER_PRESET` for deep links) + `setScene(id)` rebuild the
+  world in place; `wire()` adds a `Scene` segment (Default / Curved) to the Simulation section;
+  `captureSettings` reports `scene: APP.sceneId`.
+- `preset-curved.html` deleted; `README.md` and `findings-pitfalls.md` updated;
+  `preset_scene_test` now reads `index.html`, asserts `main.js` boots last, asserts the file is
+  gone, and drives `setScene('default'|'curved'|'nope')` through the vm instead of the flag;
+  `dom_smoke` asserts the panel has 14 buttons and clicks Curved -> Default.
+
+### "Old water curves deleted" — root cause
+Two independent display faults, both measured with a 40k default-scene run
+(`/tmp/vis_check.js`, speed ranges over main / leftovers / remnants):
+
+| build | main | leftover | remnant |
+|---|---|---|---|
+| SP=4, as shipped | 0.03..0.24 | ~0.007 (10x slower) | 0 |
+| SP=2, routed-respond only | 0.03..0.24 | 0 .. **2.34** | 0 .. 1.25 |
+| SP=2, + width seed/floor (shipped) | 0.030..0.222 | 0 .. **0.206** | 0 .. 0.255 |
+
+1. **Remnants were born dark**: `preserveChannel` wrote `speed: 0`, so every retired path
+   rendered at the bottom of `SPEED_RAMP` (18,42,82) — invisible. It now snapshots
+   `speed` and `kappa` (still never `load`, so the ledger never counts a copy).
+2. **Leftovers were 10x too slow, then 10x too fast**: a leftover inherited the parent's
+   width while carrying its junction share, so `q/(w*d)` fell to ~0.1 of the through
+   channel — dark. Answering its width to its own discharge (the routed `respond`) fixed the
+   dimming but opened a second fault: `applyWidth` fills banks by absolute volume, and a
+   low-discharge reach has a tiny `wRef`, so `w = wRef + wExcess` reached ~0 while `q` was
+   still positive -> `speed = q/(w*d)` spiked to 2.34, which resized the global `maxSpeed`
+   until **every** path rendered at t ~ 0.1 — the whole river read as deleted.
+   Fix in `refresh`: a `closed` reach the junction drives is seeded once to its own
+   reference width (the inherited excess belonged to the channel it was cut from) and is
+   never allowed below that reference. Speed is then Manning `d^(2/3)*sqrt(s)/n`, the same
+   formula the through channel uses, so leftovers land in the same colour band instead of
+   dimming or blowing the ramp.
+- Leftovers still docked by `routeFlow` carry flow; an undocked leftover stays at q = 0 and
+  renders as the dry oxbow it is (the routing fixture pins that behaviour).
+
+### Numbers after the pass
+- 40k `curved`, SP=2: `reaches=20 closed=19 remnants=174 mainLen=479 totalLen=1074`
+  (was `reaches=1 closed=0` at SP=4 — the denser channel now meanders far enough to pinch
+  necks and keep them as routed leftovers; `cap=0`, ledger `residual -4.6e-13 drift -1.4e-16`).
+- 40k `default`, SP=2: `reaches=15 closed=14 remnants=140 mainLen=736`.
+- All 19 `experiments/*_test.js` + L0 + `dom_smoke` pass after the pass.
+
+### Next
+- Watch the long-run leftover count: 19 cutoffs by 40k on the curved scene is far above the
+  SP=4 build (0 by 40k). If it reads as clutter rather than meandering, raise
+  `ELASTIC_SCALE` toward the equivalent 0.004 or widen the anti-kink before touching density.

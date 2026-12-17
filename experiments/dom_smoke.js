@@ -109,10 +109,17 @@ const sliders = inputs.filter(input => input.type === 'range');
 const checkboxes = inputs.filter(input => input.type === 'checkbox');
 assert.equal(sliders.length, 10, 'panel has speed, Q, roughness, erosion/curvature, sediment, noise and tilt sliders');
 assert.equal(checkboxes.length, 1, 'panel has one loop checkbox beside the source sediment slider');
-assert.equal(buttons.length, 12, 'panel has playback, view and copy buttons');
+assert.equal(buttons.length, 14, 'panel has playback, scene, view and copy buttons');
 const findButton = label => buttons.find(button => button.textContent === label);
 findButton('Width').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'width', 'width button selects width-as-color view');
+// the scene segment switches the whole world in place of a second entry page
+assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'boot starts on the default scene');
+findButton('Curved').dispatch('click');
+assert.equal(vm.runInContext('APP.sceneId', scope), 'curved', 'scene button switches to the curved scene');
+assert.ok(vm.runInContext('APP.scene.river.reaches[0].samples.length', scope) > 40, 'curved scene boots a sampled reach');
+findButton('Default').dispatch('click');
+assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'scene button switches back to the default scene');
 const attr = (input, name) => String(input[name]);
 const terrainInputs = inputs.filter(input => attr(input, 'max') === '0.2' && attr(input, 'step') === '0.01' && attr(input, 'min') === '0');
 assert.equal(terrainInputs.length, 2, 'noise and tilt share the same height-unit range');
