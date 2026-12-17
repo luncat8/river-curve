@@ -10,3 +10,11 @@ validation: gpu-bench — computePressure 0.02–0.34 ms (<0.5%) at up to 9353 e
 decisions: gas law does not get its own GPU phase (rides P3 atomics); particles+cloth port together or not at all (two-way coupling, no per-substep readback); heightmap first because it is the measured wall for bigger maps
 pitfalls: parallel edits to one file clobber each other — edit sequentially; writeTexture rows need 256-byte pitch (staging buffer in uploadHeights)
 next: P2 heightmap compute (generation + erosion kernels), then P3 coupled particle/cloth/gas compute
+
+## browser tests (adapted from luncat8/gpu-browser-tests)
+
+changed: c52js-webGPU/harness/ (env/clipboard/harness/webgpu, architecture class added to GPU label), _run_common.py + _run_webgpu-smoke.py (stdlib COOP/COEP server serving repo root, evidence POST), webgpu-smoke.html (device/sim/terrain/visual suites on production shaders+renderer), tests/, browser-tests.md
+validation: node --test PASS (7), python unittest PASS (5), node smoke PASS; server curled: COOP/COEP headers, same-origin map.js 200, evidence POST writes YYYY-MM-DD-HH-MM-SS log
+decisions: oracles are project shaders/sim/renderer (kit demo not copied); CPU vs GPU vs queue-wait vs readback labelled separately; production renderer presented into offscreen target for readback (swapchain lacks COPY_SRC)
+pitfalls: no browser in sandbox — real-hardware suite run is a human step via the runner/preview; software adapters flagged relative-only
+next: run webgpu-smoke.html on target hardware, attach log + filmstrip to the P2 change

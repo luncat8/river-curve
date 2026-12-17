@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plateau WebGPU smoke · river-curve</title>
+<!-- Project browser suites for c52js-webGPU. Run via _run_webgpu-smoke.py (COOP/COEP server,
+     evidence endpoint); file:// works functionally but timers are coarse and Send log is hidden.
+     ?run=device|sim|terrain|visual|all (default all), ?autorun=0, ?frames=240, ?budget=50 (ms).
+     The oracles are this project's own shaders (WEBGPU.WGSL_*), sim invariants and the
+     production renderer — not the harness kit's demo shaders. -->
+<style>
+body { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #10141d; color: #cdd6e4; margin: 16px; }
+h1 { font-size: 15px; margin: 0 0 4px; color: #e6eefc; }
+p.sub { color: #9fb0c0; max-width: 92ch; margin: 0 0 10px; }
+.ctl { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+button { background: #1d6fe0; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font: 600 12px/1.3 ui-monospace, monospace; cursor: pointer; }
+button:disabled { background: #34414f; color: #8b9bb0; cursor: default; }
+button.sec { background: #243041; }
+#status { display: none; margin: 8px 0; padding: 6px 10px; border: 1px solid #3a4a61; border-radius: 6px; background: #131c29; color: #ffd479; font-weight: 600; }
+#summary-banner { margin: 8px 0; padding: 8px 12px; border-radius: 6px; border: 1px solid #263043; background: #111824; font-weight: 600; }
+#summary-banner.pass { border-color: #2c6e49; color: #7fd6a4; }
+#summary-banner.fail { border-color: #8c2f39; color: #f08080; }
+#filmstrip { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }
+.thumb-card { background: #0b0e15; border: 1px solid #263043; border-radius: 6px; padding: 6px; width: 192px; }
+.thumb-card canvas { display: block; width: 192px; height: auto; background: #020308; border-radius: 3px; }
+.thumb-title { font-weight: 600; font-size: 11px; color: #dce6f7; margin-top: 4px; }
+.thumb-meta { font-size: 11px; color: #9fb0c0; line-height: 1.35; white-space: pre-wrap; }
+pre#out { white-space: pre-wrap; word-break: break-word; background: #0b0e15; border: 1px solid #263043; border-radius: 6px; padding: 10px; max-height: 55vh; overflow: auto; margin: 10px 0; }
+#stage { display: block; width: 384px; height: 640px; background: #05070b; border: 1px solid #263043; border-radius: 6px; }
+code { background: #151d28; padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>Plateau WebGPU smoke · c52js-webGPU</h1>
+<p class="sub">Real-browser suites for the soap-film sim: device + production shader compilation,
+CPU sim invariants/timing, the GPU heightmap shader against known height fields (P1 oracle),
+and the production renderer read back offscreen. CPU, GPU, queue-wait and readback times are
+labelled separately — <code>queue.onSubmittedWorkDone()</code> is queue completion, not GPU
+execution; GPU execution is the timestamp-query line where the adapter offers it.</p>
+<div class="ctl" id="controls"></div>
+<div class="ctl">
+	<button id="copy" class="sec" type="button">Copy log</button>
+	<button id="save" class="sec" type="button">Save log</button>
+	<button id="shots" class="sec" type="button">Save screenshots</button>
+	<button id="send" class="sec" type="button" hidden>Send log</button>
+</div>
+<div id="status"></div>
+<div id="summary-banner">Ready — select a suite above or wait for auto-run.</div>
+<div id="filmstrip"></div>
+<pre id="out">booting…</pre>
+<p class="sub">Live production renderer (lab scene) for the human visual check — thumbnails above are GPU readbacks of the same renderer:</p>
+<canvas id="stage" width="384" height="640"></canvas>
+
+<script src="../../../../map.js"></script>
+<script src="../../../../report.js"></script>
+<script src="erosion.js"></script>
+<script src="banks.js"></script>
+<script src="sim.js"></script>
+<script src="render.js"></script>
+<script src="mesh.js"></script>
+<script src="webgpu.js"></script>
+<script src="harness/env.js"></script>
+<script src="harness/clipboard.js"></script>
+<script src="harness/harness.js"></script>
+<script src="harness/webgpu.js"></script>
+<script>
+'use strict';
+(function () {
+	var q = BrowserTest.queryParams();
+	var FRAMES = Math.max(30, Number(q && q.get('frames')) || 240);
+	var BUDGET = Math.max(1, Number(q && q.get('budget')) || 50);
+	var session = null; // harness device session { adapter, device, fallback, format, tsQuery }
+
+	async function ensureDevice(ctx) {
+		if (session) return session;
+		var init = await WebGPUHarness.initDevice({ timestampQuery: true });
+		BrowserTest.hookDevice(init.device);
+		session = init;
+		ctx.note('boot', Env.captureLine(init.adapter, init.fallback));
+		if (init.fallback) ctx.note('boot', 'software adapter — numbers are relative-only, not a hardware verdict');
+		return init;
+	}
+
+	/* ---------------- device: adapter + production shader compilation ---------------- */
+	async function suiteDevice(ctx) {
+		var s = await ensureDevice(ctx);
+		ctx.check('device', 'adapter acquired', !!s.adapter, Env.gpu(s.adapter, s.fallback));
+		ctx.check('device', 'device acquired', !!s.device, 'timestamp-query ' + (s.tsQuery ? 'yes' : 'no'));
+		var shaders = [['WGSL_COLOR', WEBGPU.WGSL_COLOR], ['WGSL_GRADIENT', WEBGPU.WGSL_GRADIENT], ['WGSL_HTEX', WEBGPU.WGSL_HTEX]];
+		for (var i = 0; i < shaders.length; i++) {
+			var r = await WebGPUHarness.compileCheck(s.device, shaders[i][1], shaders[i][0]);
+			ctx.check('device', 'production shader ' + shaders[i][0] + ' compiles', r.ok, r.messages.join(' | ') || 'clean');
+		}
+	}
+
+	/* ---------------- sim: CPU invariants + frame timing (no GPU work) ---------------- */
+	function scriptSim(sim, f) {
+		var dt = 1 / 60;
+		var x = sim.cx + sim.hx * 0.55 * Math.sin(f * dt * 1.1);
+		var y = sim.cy + sim.hy * 0.5 * Math.sin(f * dt * 1.7 + 0.6);
+		sim.pointerAt(x, y, true);
+		var phase = (f * dt) % 4;
+		sim.gasMode = phase < 1 ? 1 : (phase >= 2 && phase < 2.5 ? -1 : 0);
+		if (f % 90 === 45) sim.addBubble(x, y);
+	}
+	function finite(arr) { for (var i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) return false; return true; }
+	function runSceneCpu(scene, W, H, params) {
+		var sim = SIM.create(W, H, params, 1337);
+		sim.reset(scene);
+		for (var f = 0; f < 30; f++) { scriptSim(sim, f); sim.frame(1 / 60); }
+		var times = [];
+		for (var g = 0; g < FRAMES; g++) {
+			var t0 = performance.now();
+			scriptSim(sim, 30 + g); sim.frame(1 / 60);
+			times.push(performance.now() - t0);
+		}
+		times.sort(function (a, b) { return a - b; });
+		return { sim: sim, median: times[times.length >> 1], p95: times[Math.floor(times.length * 0.95)] };
+	}
+	function suiteSim(ctx) {
+		var scenes = [
+			{ name: 'lab', W: 536, H: 1048, params: Object.assign(SIM.defaultParams(), SIM.erosionDefaults()) },
+			{ name: 'foam', W: 900, H: 560, params: SIM.defaultParams() },
+			{ name: 'erosion', W: 536, H: 1048, params: Object.assign(SIM.defaultParams(), SIM.erosionDefaults()) },
+		];
+		for (var i = 0; i < scenes.length; i++) {
+			var sc = scenes[i];
+			var r = runSceneCpu(sc.name, sc.W, sc.H, sc.params);
+			var sim = r.sim;
+			var edges = 0; for (var e = 0; e < sim.ealive.length; e++) if (sim.ealive[e]) edges++;
+			ctx.note('timing', sc.name + ' CPU sim frame (JS only: particles+cloth+gas+topology, no GPU): median '
+				+ r.median.toFixed(3) + ' ms · p95 ' + r.p95.toFixed(3) + ' ms · nodes ' + sim.nx.length
+				+ ' · edges ' + edges + ' · cells ' + sim.stats.cells + ' · particles ' + sim.particles.length);
+			ctx.check('sim', sc.name + ' positions/pressure finite', finite(sim.nx) && finite(sim.ny) && finite(sim.fP), 'nodes ' + sim.nx.length);
+			ctx.check('sim', sc.name + ' topology alive', sim.stats.cells > 0 && edges > 50, 'cells ' + sim.stats.cells + ' · edges ' + edges);
+			ctx.check('sim', sc.name + ' CPU frame median under budget', r.median < BUDGET, r.median.toFixed(3) + ' ms < ' + BUDGET + ' ms (budget is a smoke gate, not a perf verdict)');
+			if (sc.name === 'lab') {
+				var pMin = Infinity, pMax = -Infinity;
+				for (var f = 0; f < sim.fP.length; f++) if (sim.falive[f]) { if (sim.fP[f] < pMin) pMin = sim.fP[f]; if (sim.fP[f] > pMax) pMax = sim.fP[f]; }
+				ctx.check('sim', 'lab live-gas pressure spread (P=n/A actually varies)', pMax - pMin > 0.005, 'P range ' + pMin.toFixed(3) + '…' + pMax.toFixed(3));
+			}
+			if (sim.erosion) {
+				var changed = 0;
+				for (var c = 0; c < sim.map.heights.length; c++) if (Math.abs(sim.map.heights[c] - sim.erosion.initialHeights[c]) > 1e-6) changed++;
+				ctx.check('sim', sc.name + ' erosion moved terrain + ledger finite', changed > 0 && Number.isFinite(sim.erosion.eroded) && Number.isFinite(sim.erosion.deposited),
+					'changed cells ' + changed + ' · eroded ' + sim.erosion.eroded.toFixed(4) + ' · deposited ' + sim.erosion.deposited.toFixed(4));
+			}
+		}
+	}
+
+	/* ---------------- terrain: production HTEX shader vs known height fields ---------------- */
+	function makeHtexRenderer(device, format, W, H) {
+		var mod = device.createShaderModule({ code: WEBGPU.WGSL_HTEX });
+		var pipeline = device.createRenderPipeline({
+			layout: 'auto',
+			vertex: { module: mod, entryPoint: 'vth', buffers: [WEBGPU.TEX_LAYOUT] },
+			fragment: { module: mod, entryPoint: 'fth', targets: [{ format: format }] },
+			primitive: { topology: 'triangle-list', cullMode: 'none' },
+		});
+		var ubuf = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+		var usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+		var hTex = device.createTexture({ size: [W, H], format: 'r32float', usage: usage });
+		var h0Tex = device.createTexture({ size: [W, H], format: 'r32float', usage: usage });
+		var vbuf = device.createBuffer({ size: 6 * 20, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+		var verts = new ArrayBuffer(6 * 20), fv = new Float32Array(verts), uv = new Uint8Array(verts);
+		var quad = [[0, 0, 0, 0], [W, 0, 1, 0], [W, H, 1, 1], [0, 0, 0, 0], [W, H, 1, 1], [0, H, 0, 1]];
+		for (var i = 0; i < 6; i++) {
+			fv[i * 5] = quad[i][0]; fv[i * 5 + 1] = quad[i][1]; fv[i * 5 + 2] = quad[i][2]; fv[i * 5 + 3] = quad[i][3];
+			uv[i * 20 + 16] = 255; uv[i * 20 + 17] = 255; uv[i * 20 + 18] = 255; uv[i * 20 + 19] = 255;
+		}
+		device.queue.writeBuffer(vbuf, 0, verts);
+		return {
+			render: function (target, heights, baseline, mode, tilt, ero, timer) {
+				device.queue.writeTexture({ texture: hTex }, heights, { bytesPerRow: W * 4, rowsPerImage: H }, { width: W, height: H });
+				device.queue.writeTexture({ texture: h0Tex }, baseline, { bytesPerRow: W * 4, rowsPerImage: H }, { width: W, height: H });
+				var u = new Float32Array(24);
+				u[0] = 1; u[3] = W; u[4] = H; u[16] = mode; u[17] = W; u[18] = H; u[19] = tilt; u[20] = ero;
+				device.queue.writeBuffer(ubuf, 0, u);
+				var bg = device.createBindGroup({
+					layout: pipeline.getBindGroupLayout(0),
+					entries: [
+						{ binding: 0, resource: { buffer: ubuf } },
+						{ binding: 1, resource: hTex.createView() },
+						{ binding: 2, resource: h0Tex.createView() },
+					],
+				});
+				var desc = { colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] };
+				if (timer) desc.timestampWrites = timer.writes;
+				var enc = device.createCommandEncoder();
+				var pass = enc.beginRenderPass(desc);
+				pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.setVertexBuffer(0, vbuf);
+				pass.draw(6); pass.end();
+				device.queue.submit([enc.finish()]);
+			},
+			dispose: function () { hTex.destroy(); h0Tex.destroy(); ubuf.destroy(); vbuf.destroy(); },
+		};
+	}
+	function pxAt(rgba, W, x, y) { var o = (y * W + x) * 4; return [rgba[o], rgba[o + 1], rgba[o + 2]]; }
+	function nearPx(got, want, tol) { return Math.abs(got[0] - want[0]) <= tol && Math.abs(got[1] - want[1]) <= tol && Math.abs(got[2] - want[2]) <= tol; }
+
+	async function suiteTerrain(ctx) {
+		var s = await ensureDevice(ctx);
+		var W = MAP.NX, H = MAP.NY;
+		var target = WebGPUHarness.createOffscreenTarget(s.device, 'rgba8unorm', W, H);
+		var hr = makeHtexRenderer(s.device, 'rgba8unorm', W, H);
+		var timer = null;
+		try { timer = WebGPUHarness.createTimestampTimer(s.device); } catch (err) { ctx.note('timing', 'timestamp timer setup failed: ' + err.message); }
+		try {
+			var n = W * H;
+			var flat0 = new Float32Array(n), flatTop = new Float32Array(n).fill(0.15), mid = new Float32Array(n).fill(0.05);
+			// known-field oracles (ramps ported from render.js TERRAIN_RAMP/DELTA_RAMP into WGSL_HTEX)
+			var t0 = performance.now();
+			hr.render(target, flat0, flat0, 0, 0, 0, timer);
+			var submitMs = performance.now() - t0;
+			var w0 = performance.now();
+			await s.device.queue.onSubmittedWorkDone();
+			var queueMs = performance.now() - w0;
+			var gpuMs = null;
+			if (timer) { try { gpuMs = await timer.resolveMs(); } catch (err) { ctx.note('timing', 'timestamp resolve failed: ' + err.message); } }
+			var r0 = performance.now();
+			var img = await target.readPixels();
+			var readMs = performance.now() - r0;
+			ctx.note('timing', 'HTEX render CPU submit (JS+writeTexture+submit, excl. GPU exec): ' + submitMs.toFixed(3) + ' ms');
+			ctx.note('timing', 'HTEX queue completion wait (onSubmittedWorkDone; queue+driver+exec, not GPU exec alone): ' + queueMs.toFixed(3) + ' ms');
+			ctx.note('timing', gpuMs !== null ? ('HTEX GPU execution (timestamp-query): ' + gpuMs.toFixed(6) + ' ms') : 'HTEX GPU execution: timestamp-query unavailable on this device');
+			ctx.note('timing', 'HTEX readback (copy+queue wait+map): ' + readMs.toFixed(3) + ' ms');
+			var c = pxAt(img.rgba, W, W >> 1, H >> 1);
+			ctx.check('terrain', 'flat h=0 → ramp base (16,26,36)', nearPx(c, [16, 26, 36], 3), 'got ' + c.join(','));
+			hr.render(target, flatTop, flatTop, 0, 0, 0, null);
+			img = await target.readPixels();
+			c = pxAt(img.rgba, W, W >> 1, H >> 1);
+			ctx.check('terrain', 'flat h=0.15 → ramp top (246,248,250)', nearPx(c, [246, 248, 250], 3), 'got ' + c.join(','));
+			hr.render(target, mid, mid, 2, 0, 1, null);
+			img = await target.readPixels();
+			c = pxAt(img.rgba, W, W >> 1, H >> 1);
+			ctx.check('terrain', 'delta mode h=h0 → delta midpoint (24,30,42)', nearPx(c, [24, 30, 42], 3), 'got ' + c.join(','));
+			// real map, determinism + mode separation + thumbnails for the human check
+			var sim = SIM.create(536, 1048, Object.assign(SIM.defaultParams(), SIM.erosionDefaults()), 7);
+			sim.reset('lab');
+			hr.render(target, sim.map.heights, sim.erosion.initialHeights, 0, sim.map.tilt, 1, null);
+			var a = await target.readPixels();
+			hr.render(target, sim.map.heights, sim.erosion.initialHeights, 0, sim.map.tilt, 1, null);
+			var b = await target.readPixels();
+			var diff = BrowserTest.diffPixels(a.rgba, b.rgba);
+			ctx.check('terrain', 'real-map height render deterministic', diff.diffPx === 0, 'diffPx ' + diff.diffPx);
+			var stats = BrowserTest.analyzePixels(a.rgba, W, H);
+			ctx.check('terrain', 'real-map height render has terrain variation', stats.maxLuma - stats.meanLuma > 5 && stats.litPixels > 0, 'meanLuma ' + stats.meanLuma.toFixed(1) + ' · maxLuma ' + stats.maxLuma.toFixed(0));
+			hr.render(target, sim.map.heights, sim.erosion.initialHeights, 2, sim.map.tilt, 1, null);
+			var d = await target.readPixels();
+			var modeDiff = BrowserTest.diffPixels(a.rgba, d.rgba);
+			ctx.check('terrain', 'height vs delta modes differ', modeDiff.diffPx > n * 0.2, 'diffPx ' + modeDiff.diffPx + '/' + n);
+			ctx.thumbnails.push({ label: 'terrain height 128x256', rgba: a.rgba, width: W, height: H, meta: 'production WGSL_HTEX · lab map' });
+			ctx.thumbnails.push({ label: 'terrain delta 128x256', rgba: d.rgba, width: W, height: H, meta: 'production WGSL_HTEX · h vs baseline' });
+		} finally {
+			if (timer) timer.dispose();
+			hr.dispose(); target.dispose();
+		}
+	}
+
+	/* ---------------- visual: production renderer, offscreen readback ---------------- */
+	function swapRB(rgba) {
+		var out = new Uint8Array(rgba.length);
+		for (var i = 0; i < rgba.length; i += 4) { out[i] = rgba[i + 2]; out[i + 1] = rgba[i + 1]; out[i + 2] = rgba[i]; out[i + 3] = rgba[i + 3]; }
+		return out;
+	}
+	async function renderProduction(ctx, scene, W, H, simW, simH, params, thumbLabel) {
+		var canvas = document.createElement('canvas');
+		canvas.width = W; canvas.height = H;
+		var renderer = WEBGPU.create(canvas);
+		var ok = await renderer.ready;
+		ctx.check('visual', scene + ' production renderer ready (real WebGPU)', ok === true && renderer.state === 'ready', 'state ' + renderer.state);
+		if (!ok) { renderer.destroy(); return null; }
+		BrowserTest.hookDevice(renderer.device);
+		var sim = SIM.create(simW, simH, params, 99);
+		sim.reset(scene);
+		for (var f = 0; f < 45; f++) { scriptSim(sim, f); sim.frame(1 / 60); }
+		// present into a harness offscreen target instead of the swapchain (swapchains lack COPY_SRC)
+		var target = WebGPUHarness.createOffscreenTarget(renderer.device, renderer.format, W, H);
+		renderer.ctx = { configure: function () {}, getCurrentTexture: function () { return { createView: function () { return target.view; } }; } };
+		var view = { scale: Math.min(W / sim.W, H / sim.H), ox: 0, oy: 0, dpr: 1, w: W, h: H };
+		view.ox = (W - sim.W * view.scale) * 0.5; view.oy = (H - sim.H * view.scale) * 0.5;
+		var opts = { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false };
+		var t0 = performance.now();
+		renderer.render(sim, view, opts);
+		var submitMs = performance.now() - t0;
+		var w0 = performance.now();
+		await renderer.device.queue.onSubmittedWorkDone();
+		var queueMs = performance.now() - w0;
+		var r0 = performance.now();
+		var shot = await target.readPixels();
+		var readMs = performance.now() - r0;
+		ctx.note('timing', scene + ' render CPU build+submit (draw-list build + uploads + submit, excl. GPU exec): ' + submitMs.toFixed(3) + ' ms · queue completion wait: ' + queueMs.toFixed(3) + ' ms · readback (incl. queue wait+map): ' + readMs.toFixed(3) + ' ms');
+		ctx.check('visual', scene + ' draw list built', renderer.cmdLen > 0 && renderer.color.n > 0, 'commands ' + renderer.cmdLen + ' · color verts ' + renderer.color.n);
+		var rgba = renderer.format.indexOf('bgra') === 0 ? swapRB(shot.rgba) : shot.rgba;
+		var stats = BrowserTest.analyzePixels(rgba, W, H);
+		ctx.check('visual', scene + ' frame lit + finite', stats.litPixels > W * H * 0.05 && stats.nonFinite === 0, 'litPx ' + stats.litPixels + ' · meanLuma ' + stats.meanLuma.toFixed(1));
+		renderer.render(sim, view, opts);
+		var shot2 = await target.readPixels();
+		var rgba2 = renderer.format.indexOf('bgra') === 0 ? swapRB(shot2.rgba) : shot2.rgba;
+		var diff = BrowserTest.diffPixels(rgba, rgba2);
+		ctx.check('visual', scene + ' static re-render deterministic', diff.diffPx === 0, 'diffPx ' + diff.diffPx);
+		ctx.thumbnails.push({ label: thumbLabel, rgba: rgba, width: W, height: H, meta: scene + ' · production renderer · ' + renderer.format });
+		var out = { renderer: renderer, sim: sim, canvas: canvas };
+		target.dispose();
+		return out;
+	}
+	async function suiteVisual(ctx) {
+		var lab = await renderProduction(ctx, 'lab', 384, 640, 536, 1048, Object.assign(SIM.defaultParams(), SIM.erosionDefaults()), 'app lab 384x640');
+		var foam = await renderProduction(ctx, 'foam', 512, 320, 900, 560, SIM.defaultParams(), 'app foam 512x320');
+		// leave a live production frame on the stage canvas for the human check
+		if (lab) {
+			var stage = document.getElementById('stage');
+			var live = WEBGPU.create(stage);
+			if (await live.ready) {
+				BrowserTest.hookDevice(live.device);
+				var view = { scale: Math.min(384 / lab.sim.W, 640 / lab.sim.H), ox: 0, oy: 0, dpr: 1, w: 384, h: 640 };
+				view.ox = (384 - lab.sim.W * view.scale) * 0.5; view.oy = (640 - lab.sim.H * view.scale) * 0.5;
+				for (var f = 0; f < 30; f++) {
+					lab.sim.frame(1 / 60);
+					live.render(lab.sim, view, { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false });
+					await new Promise(function (r) { requestAnimationFrame(r); });
+				}
+				ctx.note('visual', 'stage canvas shows 30 live production frames of lab — human check: river channel, gas bubbles, film lines, no smearing');
+			}
+			lab.renderer.destroy();
+		}
+		if (foam) foam.renderer.destroy();
+	}
+
+	async function run(kind, ctx) {
+		if (kind === 'device') { await suiteDevice(ctx); return; }
+		if (kind === 'sim') { suiteSim(ctx); return; }
+		if (kind === 'terrain') { await suiteTerrain(ctx); return; }
+		if (kind === 'visual') { await suiteVisual(ctx); return; }
+		ctx.onProgress('device'); await suiteDevice(ctx);
+		ctx.onProgress('sim'); suiteSim(ctx);
+		ctx.onProgress('terrain'); await suiteTerrain(ctx);
+		ctx.onProgress('visual'); await suiteVisual(ctx);
+	}
+
+	BrowserTest.mount({
+		suites: [
+			{ id: 'all', label: 'Run all checks', desc: 'device + sim + terrain + visual' },
+			{ id: 'device', label: 'Run device', desc: 'adapter, device, production shader compilation' },
+			{ id: 'sim', label: 'Run sim (CPU)', desc: 'sim invariants + CPU frame timing' },
+			{ id: 'terrain', label: 'Run terrain (GPU)', desc: 'WGSL_HTEX oracles + GPU timing' },
+			{ id: 'visual', label: 'Run visual', desc: 'production renderer offscreen readback' },
+		],
+		run: run,
+		controls: 'controls', out: 'out', status: 'status', banner: 'summary-banner', filmstrip: 'filmstrip',
+		copyBtn: 'copy', saveBtn: 'save', sendBtn: 'send', screenshotFramesBtn: 'shots',
+		logPrefix: 'plateau-webgpu-smoke',
+	});
+})();
+</script>
+</body>
+</html>

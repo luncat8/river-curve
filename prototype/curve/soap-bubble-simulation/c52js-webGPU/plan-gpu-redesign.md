@@ -95,3 +95,7 @@ every phase — if gas, cloth, particles or erosion break, `lab` shows it.
 `node smoke.js` (all scenes incl. `lab`, mock-WebGPU draw-list checks),
 WGSL parse of every shader block, invariant checks (sediment ledger, finite
 positions) at the new scale. No phase lands on frame-time vibes.
+Real-hardware gate: `browser-tests.md` suites via `_run_webgpu-smoke.py`
+(device/shader compile, GPU heightmap oracles, production-renderer readback,
+CPU/GPU/queue/readback timings labelled separately) — node mocks validate
+plumbing only, never GPU correctness or performance.

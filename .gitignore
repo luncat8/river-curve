@@ -1,2 +1,4 @@
 node_modules/
 .vscode/
+prototype/curve/soap-bubble-simulation/c52js-webGPU/experiments/logs/
+__pycache__/
