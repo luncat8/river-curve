@@ -2,247 +2,372 @@
 
 ## Question
 
-The film is drawn as a top-down image: a terrain raster, film lines and gas
-discs (`render.js` builds a 2D draw list, `webgpu.js` runs it through six 2D
-pipelines). How do we render the gas figures as glass soap bubbles — gas amount
-→ pressure → a membrane that rises, so the middle of a cell stands higher than
-its pinned edges — and the water figures as a thick, mercury-like liquid layer,
-without touching the default renderer, the interaction or the terrain?
+The default view renders the simulation top-down: a terrain raster, film lines
+and gas fills (`render.js` builds a 2D draw list, `webgpu.js` runs it through
+six 2D pipelines). How do we render the gas figures as glass soap bubbles — gas
+amount → pressure → a membrane that rises, tallest away from its pinned edges —
+and the water figures as a thick, mercury-like liquid layer, without touching
+the default renderer, the simulation, the 2D interaction or the terrain?
 
 ## Why the material needs a camera and a light
 
-A membrane has no thickness at the scale of the screen and no colour of its own,
-so a top-down orthographic image of one is nearly nothing. Three cues carry
+A membrane has no thickness at screen scale and no colour of its own, so a
+top-down orthographic image of one conveys almost nothing. Three cues carry
 "glass", and all three are geometric:
 
 - **The rim under rotation.** As the camera orbits, a shell's silhouette slides
-  against what is behind it and the Fresnel term brightens where the surface
-  turns away. Rotation is not decoration here, it is the cue that proves the
-  surface is curved and three-dimensional.
-- **The sun.** One bright lobe, and a darker side where the surface faces away.
-  Without a light direction the membrane is a flat lens shape with no highlight.
-- **The refracted background.** The terrain and the film lines behind the shell
-  are bent by the wall, and the bend changes as the camera moves. A still image
-  can imitate this; only a moving camera makes it read as refraction.
+  against what lies behind it and Fresnel reflectance brightens where the
+  surface turns away. Rotation proves the surface is curved and
+  three-dimensional.
+- **The sun.** One bright specular lobe, and a darker side facing away. Without
+  a light direction a membrane reads as a flat lens with no highlight.
+- **The refracted background.** Terrain, film lines and farther shells bend
+  behind the wall, and the bend shifts continuously as the camera moves. A
+  static screen-space UV offset cannot rotate, has no depth order between
+  overlapping bubbles, and leaves the 3D orbit cue absent.
 
-An earlier draft of this plan kept the orthographic view and put the material in
-a screen-space pass over the rendered image (offset the colour sample by
-`(ior - 1) * ∇h`). That can fake a rim, but it cannot rotate, it has no real
-depth order between two bubbles, and it leaves the requested interaction
-unimplemented. It is dropped. The physics survives — gas pressure still sets the
-membrane height — but the height now displaces a real surface seen through a
-real perspective camera.
+Gas pressure still sets the membrane height, but that height displaces a real
+3D surface viewed through a perspective camera.
 
 ## Decision
 
-**A separate experimental view with its own camera, its own light and its own
-render targets.** It reads the live simulation, renders the same world as glass
-and mercury in perspective, and is off by default. The existing 2D presentation,
-the CPU default backend and every existing suite stay exactly as they are.
+**A separate experimental view with its own camera, light, shaders and render
+targets.** It reads the live simulation without mutating it, renders the same
+world as glass and mercury in perspective, and is off by default. The existing
+2D presentation, the CPU default backend and every existing suite stay
+unchanged.
 
-The experimental view owns the canvas while it is mounted: `WEBGPU.frame` is not
-called, `GLASS.frame` is. One encoder, one render pass into the MSAA colour
-target with the swapchain as resolve target — the same shape as today's pass,
-which is the only way to keep the two presentations from fighting over the
-canvas. Unmounting hands the canvas back and the next `WEBGPU.frame` redraws the
-2D world with no residue.
+While mounted, the experimental view owns the canvas: `APP.drawFrame` calls
+`GLASS.frame` instead of `APP.gpu.render`, and `APP.wireInput` bypasses its 2D
+brush/gas pointer and wheel handlers so orbiting never mutates the simulation.
+
+### Device sharing and single-encoder multi-pass rendering
+
+Because WebGPU cannot sample a colour attachment that is currently bound for
+writing in the same render pass, refraction of terrain, film lines and farther
+shells uses **one command encoder** with multiple passes over glass-owned
+targets matching the active swapchain/target `format` (`bgra8unorm` or
+`rgba8unorm`):
+
+1. **Opaque pass.** Renders the procedural sky, terrain heightfield mesh (or
+   flat rounded dish for non-river scenes), film and wall ribbons, mercury water
+   sheet, and optional river beads into a glass-owned 4× MSAA colour texture
+   (`storeOp: 'store'`, simultaneous `resolveTarget: sceneTex`) and a
+   glass-owned 4× MSAA `depth24plus` texture (`storeOp: 'store'`, usage
+   `RENDER_ATTACHMENT | TEXTURE_BINDING`). Storing `msaaTex` while resolving
+   into `sceneTex` preserves 4× MSAA crispness on opaque edges without an extra
+   copy pass.
+2. **Glass pass(es).** Loads `msaaTex` and binds `depthTex` as read-only
+   (`depthReadOnly: true`, `depthWriteEnabled: false`, omitting
+   `depthLoadOp`/`depthStoreOp`) so hardware depth testing rejects shells behind
+   terrain while the fragment shader also reads `depthTex` as
+   `texture_depth_multisampled_2d` (clamping refraction when an offset lands on
+   closer opaque geometry). All texture lookups inside branches use
+   `textureSampleLevel(..., 0.0)` to stay valid in WGSL uniform control flow.
+   - **Live mode:** active bubble faces are sorted back-to-front by camera
+     distance and grouped into `min(ceil(layers / 2), 3)` depth buckets. Each
+     bucket draws far faces (`front` culled) then near faces (`back` culled),
+     resolving intermediate buckets back into `sceneTex` so a nearer bubble
+     bends both its own far wall and farther bubbles behind it, and resolving
+     the final pass directly into the swapchain (or offscreen test view).
+   - **Gallery mode:** one fullscreen triangle executes the analytical
+     two-face `hollow_bubbles` crossing loop against the gallery shell buffer
+     and resolves directly into the swapchain (or offscreen test view).
+
+`GLASS.mount` borrows the caller's existing `GPUDevice`, `format` and resolve
+target provider (`APP.gpu.device`, `APP.gpu.format`, `APP.gpu.ctx` in the app;
+an optional `timestamp-query`-enabled device and offscreen `target.view` in the
+browser suite). It never opens a second device and never calls `ctx.configure`.
+`GLASS.unmount` removes its canvas listeners, clears its lazy controls host and
+destroys only `GLASS`-owned textures, buffers and pipelines; the next
+`APP.gpu.render` redraws the 2D frame with no residue.
 
 ## Isolation (hard rules)
 
 The view is experimental and must not become a dependency of the default path.
 
-- **New directory `glass/`.** Every file there belongs to the view, carries its
-  own `// owns:` header and its own WGSL. Nothing in `webgpu.js`, `render.js`,
-  `sim.js`, `map.js`, `mesh.js` or `banks.js` changes.
-- **Touch points are enumerable and inert:** one `<script>` tag per glass file in
-  `index.html`, one checkbox in the lab panel (`ui.js`), one guarded call in
-  `APP.tick` (`main.js`), one script tag and one `ORDER` entry in
-  `webgpu-smoke.html`, and the new `harness/suite-glass.js`. If a fifth touch
-  point appears, the design is wrong.
-- **Off means nothing runs.** The glass files are loaded eagerly because dynamic
-  script loading is unreliable from `file://` (classic script tags are fine,
-  module loading is not), so inertness is by design instead of by load timing:
-  the files define `window.GLASS` and register nothing else. Flag off — no
-  pipelines compiled, no buffers allocated, no encoder created, no frame hook
-  taken.
-- **The flag is explicit and never implied.** `?glass=1` in the URL, or the
-  panel checkbox; no other flag turns it on. The default backend stays `cpu`,
-  and `backend: gpu` does not imply the glass view.
-- **Read-only toward the simulation.** The view copies a snapshot once per frame
-  (film nodes and edges, per-face gas and pressure, wet mask and water depth,
-  terrain grid) and never writes back. Orbiting the camera must leave the sim
-  state hash unchanged.
-- **Its own targets.** Today's single pass uses the depth-stencil attachment as
-  a *stencil* buffer for the fill rule (`depthWriteEnabled: false`,
-  `depthCompare: 'always'`, keep/invert/increment faces), so depth cannot be
-  turned on inside it without breaking the 2D fill rule. The glass view
-  therefore creates its own colour and `depth24plus` attachments; it never
-  reuses or reconfigures the 2D ones.
+- **New directory `glass/`.** Every file owns one responsibility, begins with
+  the 2-line `// owns:` / `// edit for:` header, uses classic scripts (no
+  modules, `file://`-friendly), guards `module.exports` for Node, and reuses
+  existing `style.css` classes. Nothing in `webgpu.js`, `render.js`, `sim.js`,
+  `map.js`, `mesh.js`, `banks.js`, `erosion.js`, `style.css` or `smoke.js`
+  changes.
+- **Exactly five touch points outside `glass/`:**
+  1. `<script src="glass/...">` tags in `index.html` (before `main.js`).
+  2. One `3D glass (experimental)` checkbox and one empty hidden controls host
+     div inside the `View` section of `ui.js` (plus `UI.syncGlass`).
+  3. Guarded `APP.glassOn` wiring in `main.js` (`?glass=1` read in `boot`,
+     `onGlass` mount/unmount once `APP.gpu.ready` resolves, `drawFrame`
+     dispatch, 2D canvas pointer/wheel bypass while active, camera re-frame on
+     scene change, and `GLASS.unmount` in `destroy`).
+  4. `<script>` tags for `glass/*.js` and `harness/suite-glass.js`, a `Run glass`
+     suite entry, and `stageNote` handling in `webgpu-smoke.html`.
+  5. The new `harness/suite-glass.js` (plus `tests/glass.test.js` for headless
+     Node checks).
+  If a sixth production touch point appears, revisit the design.
+- **Off means nothing runs.** Because `file://` dynamic script loading is
+  unreliable, the glass scripts load eagerly as classic tags and stay inert by
+  design: they expose `window.GLASS` and allocate no GPU resources, DOM controls,
+  listeners or scratch buffers at load time. With the flag off, zero extra
+  pipelines, shaders, buffers, textures or encoders are created.
+- **Explicit flag only.** Enabled solely by `?glass=1` in the URL (parsed safely
+  when `window.location` or `URLSearchParams` is absent) or the `View` checkbox.
+  The default backend stays `cpu`, and `backend: gpu` does not imply the glass
+  view.
+- **Read-only toward the simulation.** The view reads simulation arrays and
+  `sim.getFaceLoops()` once per frame and never writes back to `sim`, `sim.map`
+  or `sim.erosion`. Orbiting leaves the simulation state hash unchanged.
+- **Dedicated targets.** The 2D pass uses `depth24plus-stencil8` solely as a
+  fill-rule stencil (`depthWriteEnabled: false`, `depthCompare: 'always'`). The
+  glass view owns separate 4× MSAA colour, resolved `sceneTex` and `depth24plus`
+  attachments and never touches the 2D ones.
+
+## Module map (`glass/`)
+
+- `glass/camera.js` — perspective orbit camera, right-handed view/projection
+  matrices (WebGPU `[0, 1]` depth), three-quarter defaults, `rayToGround(px, py)`
+  and pointer/wheel drag controller.
+- `glass/relief.js` — zero-alloc live-gas face classifier, per-face CPU Poisson
+  solver (`∇²h = -p`, `h = 0` on boundary), and read-only wet-mask → sloped
+  water-depth + meniscus field.
+- `glass/geom.js` — zero-alloc 3D CPU mesh builders (terrain heightfield, flat
+  vessel dish, exact-rim subdivided Poisson outer/inner membrane shells, film
+  and wall ribbons, mercury water sheet + contact skirt, river beads, and
+  gallery shell arrays for 1 / 4 / 32 presets).
+- `glass/shaders.js` — shared `WGSL_COMMON` library (procedural sky, sun lobe,
+  ambient gradient, Schlick Fresnel, guarded Snell crossing, Beer-Lambert, thin
+  film, terrain ramps) plus opaque, water, live-glass and gallery analytical
+  `hollow_bubbles` WGSL sources.
+- `glass/renderer.js` — WebGPU pipeline/buffer/target lifecycle, 16-byte-aligned
+  (`vec4`/`mat4x4`) uniform packing, single-encoder multi-pass dispatch,
+  optional per-pass `timestampWrites` and split CPU timing.
+- `glass/panel.js` — lazy controls (live / gallery 1 / 4 / 32 selector, reset
+  camera, sun azimuth/elevation/intensity, material dials, layers, mercury
+  dials, timing readout) mounted inside the hidden host only while active.
+- `glass/glass.js` — `window.GLASS` facade (`mount`, `unmount`, `frame`,
+  `isMounted`, `params`, `setMode`, `resetCamera`, `frameScene`,
+  `setGalleryShells`, `isBubbleFace`, `simStateHash`).
 
 ## Camera
 
-One perspective camera, its own state, independent of the sim's coordinate
-convention: sim `(x, y)` maps to world `(x, h * scale, y)` with `+Y` up, so the
-map lies in the XZ plane and terrain height becomes the vertical axis.
+One perspective camera, right-handed, `+Y` up, WebGPU clip `z ∈ [0, 1]`. Sim
+`(x, y)` maps to world `(x, h * hScale, y)` (`hScale = 180` default for terrain
+so `[-0.02, 0.15]` heights plus `±tilt` read as a gentle 3D slope across the
+`512 × 1024` river box). Because `(x, y) → (x, 0, y)` flips 2D orientation, 2D
+CCW triangles swap `(i1, i2)` so upward faces stay CCW in world space.
 
-- Orbit: yaw and pitch by drag, dolly by wheel, `fov` and near/far fixed per
-  view preset. Pitch clamped just above the ground plane so the camera never
-  goes under the terrain.
-- Target at the river scene's centre, distance defaulted to frame the wall.
-- Reset button and a default three-quarter view, because a bug in the camera
-  must never leave the user unable to get back to the default presentation.
-- `rayToGround(px, py)` intersects the picking ray with the `y = 0` plane, so a
-  click can still reach the brush in sim coordinates. Interaction mapping is a
-  later phase, but the camera exposes it from the start.
+- **Orbit:** yaw and pitch by drag, dolly by wheel (clamped distance), fixed
+  `fov` (42°) and near/far scaled from scene radius. Pitch clamped to
+  `[0.08, 1.48]` rad so the camera stays above the terrain and avoids gimbal
+  lock at zenith.
+- **Target & reset:** centred at `(sim.cx, targetY, sim.cy)` with distance
+  sized to frame `hypot(sim.hx, sim.hy)` in a three-quarter default view (and a
+  centred preset for gallery mode). A reset button returns immediately to the
+  default view.
+- **`rayToGround(px, py)`** intersects the unprojected picking ray from canvas
+  pixel `(px, py)` with a horizontal plane `y = planeY` (default `0`) and
+  returns `{ x, y, t }` (in a caller-supplied scratch object, or `null` if the
+  ray points away/parallel). Full brush interaction is deferred, while the API
+  is present from V0.
 
 ## Light
 
-- One directional sun (azimuth, elevation, intensity) — the lobe that makes the
-  highlight, drawn from the same uniforms the material uses.
-- A two-stop sky/ground ambient gradient sampled by the normal, so surfaces
-  facing away from the sun still separate from the background.
-- A cheap procedural sky sampled by the reflection vector, standing in for the
-  reference shaders' environment cube. A real probe is deferred; the sun plus a
-  gradient is enough to read glass, and it costs no texture.
-- Everything is a uniform, not a `#define`, so tuning the material never forces
-  a pipeline rebuild. The reference set warns about cold compiles from macro
-  branching; a debug view cannot afford a one-minute first frame.
+- One directional sun (azimuth, elevation, intensity) driving terrain diffuse
+  shading, the Blinn-Phong glass/mercury specular lobe, and the visible sun
+  disc in the procedural sky.
+- A two-stop sky/ground hemisphere ambient gradient sampled by the surface
+  normal so shadow faces stay separated from the background.
+- A procedural sky (horizon glow, zenith gradient, subtle studio rim and sun
+  disc) sampled by the reflection vector in place of an environment cube map.
+- Every parameter is a uniform (never a `#define`), so tuning never triggers
+  shader recompilation.
 
 ## Geometry from the simulation (read-only)
 
-- **Gas → membrane shells.** For each live gas face, fit a lens whose rim sits
-  on the film line and whose apex height comes from the membrane equation
-  `∇²h = -p` with `h = 0` on the edges and the wall — the small-deflection
-  membrane solve, driven by `p = min(PMAX, gas / max(area, A_MIN))`, which the
-  sim already computes and conserves every substep. The solve runs on the CPU
-  inside `glass/relief.js` (≤ the face count × a small grid, so a few thousand
-  cells at most), which keeps it out of the default GPU pipeline and makes it
-  testable in node. Each shell is two surfaces: outer, and inner at
-  `(1 - wall)` of the size, which is what makes a crossing read as hollow glass
-  rather than a solid blob.
-- **Water → a thick sheet.** The wet region extruded to the waterline against
-  the bed, with a meniscus lift at the contact line. `map.js` has terrain
-  height, reserve and the erosion ledger but no per-cell water amount, so depth
-  is derived here from the wet mask and the waterline; that derivation is the
-  one real approximation in the plan and lives in one function.
-- **Film lines → ribbons.** Thin tubes along the edges so junctions and the wall
-  survive the change of view and still silhouette against the sky.
-- **Terrain → a heightfield mesh** shaded with the existing ramps, so the view
-  shows the same world rather than a different one.
+- **Live-gas face classifier.** The simulation keeps a large outer ambient face
+  touching the vessel walls (55–97% of `boxArea` in `lab`, `foam`, `void`,
+  `drift`, `particles`, plus three ~30% wave bands in `strata`). A single
+  predicate `isBubbleFace(sim, f, group)` selects only enclosed live gas cells:
+  `SIM.hasLiveGas(sim.scene)`, `falive[f] === 1`, `friver[f] !== 1`,
+  `farea[f] >= SIM.A_MIN`, excluding `farea >= 0.12 * boxArea` in `lab`
+  (matching `webgpu.js` and `render.js`), and otherwise excluding
+  `farea >= 0.45 * boxArea` or `(wallNodes > 0 && farea >= 0.22 * boxArea)`.
+- **Gas → exact-rim Poisson membrane shells.** For each selected gas face, solve
+  `∇²h = -p` with `p = clamp(fP[f], 0, SIM.PMAX)` and Dirichlet `h = 0` outside
+  the polygon on a padded `21 × 21` local grid (even-odd scanline mask across
+  all loops, fixed-iteration SOR `ω = 1.65` starting from `0` for strict
+  determinism, pooled in flat preallocated typed arrays). Scale heights by
+  `membraneGain / max(R_eff, 8)` (`R_eff = sqrt(area / π)`, `membraneGain = 2.0`
+  default) so apex height is strictly linear in `fP`, scales proportionally with
+  bubble radius (≈ `0.5 * p * R` for a circular cell), and avoids infinite rim
+  slope. Triangulate the face's outer loop (with zero-alloc hole bridging when
+  `loops.length > 1`) via `MESH.triangulateLoop` into preallocated scratch, then
+  barycentrically subdivide every ear triangle (`K = 4`, or `K = 3` when
+  `> 16` bubble faces). Stamped boundary edges force `h === 0` strictly on the
+  film line; interior vertices sample bilinear `h` and central-difference
+  gradients identically across shared diagonals for crack-free, smooth-normal
+  meshes. Both outer (`h`) and inner (`(1 - wall) * h`) layers are emitted,
+  with `wall` applied in the vertex shader so tuning `wall` (including `0`)
+  requires no geometry rebuild.
+- **Water → a thick mercury sheet.** Because `map.js` holds no per-cell water
+  amount, `sim.erosion.wetMask` is refreshed only on smoothing steps, and
+  `sim.erosion` is `null` in the `river` scene, `glass/relief.js` calls
+  `EROSION.updateWetMask` into its own preallocated `wetScratch` (zero mutation
+  of `sim`, exact match to `EROSION.measure` and `suite-terrain.js`). On wet
+  cells, compute the integer/chamfer distance `dist` to the nearest dry cell
+  and a locally smoothed bank-rim elevation (respecting the downhill `±tilt`
+  slope so the sheet stays level locally instead of pooling at the bottom edge).
+  Set `depth = max(baseDepth, localBank - bed) + meniscusAmp * exp(-dist / meniscusWidth)`
+  for `wet === 1` and `depth === 0` strictly for `wet === 0`, closing the
+  wet-cell ledger exactly (`count(depth > 0) === count(wet === 1)` and interior
+  4-neighbor wet count equals `EROSION.measure().wetCells`). Extrude the sheet
+  over wet grid quads with vertical rim skirts at wet/dry transitions.
+- **Film lines and walls → ribbons.** Narrow bevelled 3D strips along live film
+  and vessel wall edges sitting just above the local bed (or `y = 0` on
+  non-river scenes) so junctions, pins and the rounded-rect wall stay crisp
+  against the sky.
+- **Terrain → a heightfield mesh** sampled over `sim.map` (`nx × ny`) shaded in
+  WGSL with the same `height` / `total` / `delta` / `gradient` ramps as
+  `webgpu.js` plus directional sun lighting. Non-river scenes receive a subtle
+  rounded-rectangle studio dish with soft radial vignette and reference grid so
+  refraction is immediately legible.
 
 ## Material
 
-Glass and mercury share one routine with different constants.
+Glass and mercury share one `WGSL_COMMON` library with separate uniforms.
 
-Per ray, per shell (the reference's membrane-crossing model, ported to WGSL):
+### Glass (`hollow_bubbles` crossing model)
 
-1. Fresnel at the near face with `f0 = ((ior - 1) / (ior + 1))²` (Schlick),
-   reflection term added to throughput.
-2. Refract in, traverse the chord through the glass wall, refract out — two
-   separate faces, so near and far walls are separate events.
-3. Beer-Lambert over that chord: `exp(-σ * density * t)`.
-4. Thin-film interference from wall thickness and view angle, palette
-   `0.5 + 0.5 * cos(2π (d * vec3(1, 0.82, 0.66) + phase))`, modulated by a swirl
-   sample — decoration, and the first thing to turn off if it costs too much.
-5. Per-channel IOR for dispersion, and one sun lobe (Blinn-Phong with a narrow
-   exponent) for the highlight.
-6. Crossings bounded by `layers` (6, as in the reference), so a ray through
-   several bubbles terminates; depth order is exact because the crossing
-   distances are sorted analytically rather than sampled.
+Per crossing across a hollow wall (outer and inner faces):
 
-Reference dials carried over: IOR 1.45, wall 0.06, absorption density 0.7,
-iridescence 0.55, dispersion 0.35. Water: IOR 1.33 with a metallic-weighted
-`f0` (0.55–0.85 — mercury, not a puddle), high absorption per metre, no
-iridescence, a dark rim and the meniscus band at the contact line.
+1. Guarded Schlick Fresnel at the near face with
+   `f0 = ((ior - 1) / (ior + 1))²`, scaled smoothly to `0` as `wall → 0` so a
+   zero-thickness shell vanishes cleanly without reflection ghosting.
+2. Guarded Snell refraction into the wall (`1 → ior`), traverse the chord `t`
+   (exact analytic distance between `R` and `R * (1 - wall)` spheres in gallery
+   mode; local slab thickness along the refracted ray in live mode), refract
+   back out (`ior → 1`), handling total internal reflection without dividing by
+   zero.
+3. Beer-Lambert attenuation over the chord: `exp(-σ * density * t)` (with a
+   subtle cool glass absorption coefficient `σ` that collapses to equal RGB
+   when `dispersion === 0` and tint is neutral).
+4. Thin-film interference from optical path `d` and view angle:
+   `0.5 + 0.5 * cos(2π * (d * vec3(1.0, 0.82, 0.66) + phase))`, modulated by a
+   smooth procedural band and scaled by `iridescence` (first toggle to zero if
+   desired).
+5. Per-channel IOR offsets (`ior + dispersion * 0.04 * vec3(+1, 0, -1)`) for
+   chromatic dispersion (collapsing cleanly to identical RGB rays when
+   `dispersion === 0`), plus a narrow Blinn-Phong sun lobe for the highlight.
+6. In gallery mode, analytic ray–sphere crossings (outer and inner face of each
+   shell) are insertion-sorted by distance `t` and traversed up to `layers`
+   (default `6`, uniform-controlled), shading the exiting refracted 3D ray
+   against the procedural sky and reference floor/stripe backdrop.
 
-A **gallery mode** renders the same material on hand-placed objects (1, 4 and 32
-of them, matching the reference variants' declared counts) so the material can
-be judged and tested without the simulation in the way.
+Defaults: `ior = 1.45`, `wall = 0.06`, `density = 0.7`, `iridescence = 0.55`,
+`dispersion = 0.35`, `layers = 6`.
 
-## Phases
+### Mercury water
 
-- **V0 — skeleton, flag, isolation.** `glass/` files, `window.GLASS`, camera and
-  sun on screen, terrain heightfield only, mounted from `?glass=1` and the
-  checkbox, `GLASS.mount` / `GLASS.unmount`.
-  Gate: flag off reproduces the default frame bit-identically (readback hash of
-  the existing visual suite frame); flag on renders terrain from a perspective
-  camera; changing yaw and sun azimuth each change the frame hash; unmount
-  restores the default frame bit-identically.
-- **V1 — geometry.** Membrane shells fitted to the live gas faces, film ribbons,
-  the water sheet, terrain mesh.
-  Gate: one shell per live gas face, every rim inside its face polygon within a
-  pixel, apex height monotone in `fP` and exactly 0 on the film line, water
-  sheet absent on dry cells, and no per-frame allocation in the build (counted,
-  not assumed).
-- **V2 — the glass material.** Crossings, Fresnel, chord absorption, dispersion,
-  thin film, sun lobe, gallery mode.
-  Gate, by readback of the gallery, never a golden image: the refraction offset
-  points against the surface gradient; rim brightness is monotone in IOR; wall
-  thickness 0 makes the shell invisible against the background; absorption is
-  monotone in chord length; setting dispersion to 0 collapses the channels;
-  every pixel finite; two runs byte-identical.
+Shared Fresnel, sky reflection, Beer-Lambert and sun-lobe helpers with
+liquid-metal constants: `waterIor = 1.33`, metallic-weighted `mercuryF0 = 0.72`
+(tunable `0.55–0.85`), high per-metre absorption (`waterAbsorption = 2.8`) over
+derived `depth`, zero iridescence, a darkened Fresnel/grazing rim, and a bright
+highlighted meniscus band within `meniscusWidth` of the wet/dry contact line.
+
+### Gallery mode
+
+Renders the same material on hand-placed hollow shells — `1`, `4` and `32`
+objects — plus an optional programmatic `setGalleryShells` hook for automated
+invariant tests without simulation state in the way.
+
+## Phases and gates
+
+- **V0 — skeleton, flag, isolation.** `glass/` modules, `window.GLASS`, camera
+  and sun, terrain heightfield, `?glass=1` and `View` checkbox,
+  `GLASS.mount` / `GLASS.unmount`.
+  Gate: flag off creates zero extra pipelines/shaders/buffers/textures and
+  reproduces the default 2D frame bit-identically; flag on renders terrain in
+  perspective; changing yaw and sun azimuth each change the readback; unmount
+  restores the default 2D frame bit-identically.
+- **V1 — geometry.** Exact-rim Poisson membrane shells, film/wall ribbons,
+  mercury water sheet, terrain mesh.
+  Gate: one shell per classified live gas face, every rim vertex on/inside its
+  face polygon within 1 px (0 px on exact loop nodes), apex height strictly
+  monotone in `fP` and exactly `0` on boundary edges, water sheet absent on dry
+  cells, and zero per-frame typed-array/object growth in steady-state builds.
+- **V2 — glass material.** Crossings, Fresnel, chord absorption, dispersion,
+  thin film, sun lobe, gallery mode (1 / 4 / 32).
+  Gate (gallery readback invariants, never golden images): refraction offset
+  points against the surface gradient; rim brightness is monotone in `ior`;
+  `wall === 0` makes the shell invisible against the background (`maxAbs <= 1`);
+  absorption is monotone in chord length / density; `dispersion === 0` (with
+  `iridescence === 0` and neutral tint) collapses R/G/B channel differences to
+  zero; every pixel finite; two runs byte-identical.
 - **V3 — mercury water.** Depth → thickness, per-metre absorption, metallic
   `f0`, dark rim, meniscus band.
-  Gate: absorption monotone in depth, dry cells untouched, band width within a
-  pixel of its declared thickness, and the depth field closes against the
-  wet-cell ledger the terrain suite already reports.
-- **V4 — live view and interaction.** Orbit, dolly, reset, sun controls, the
-  layers toggle, the live sim snapshot each frame.
-  Gate: orbiting leaves the sim state hash unchanged; the frame stays
-  deterministic across two runs at fixed camera and sun; cost is reported as a
-  split (GPU pass time by timestamp, and the CPU geometry build separately), and
-  nothing is compared against the 2D draw-list build as if it were the same work.
-- **V5 — suite.** `harness/suite-glass.js` behind `?run=glass`, included by
-  `?run=all` only once V2 is green, skipping cleanly with no WebGPU adapter.
-  Gate: `?run=glass` green, the existing 70 tests still green, `node --test` 12
-  pass, `node smoke.js` PASS with the glass files present but disabled.
+  Gate: absorption monotone in depth, dry cells untouched, meniscus band width
+  within 1 cell/pixel of its declared `meniscusWidth`, and the depth field
+  closes against the wet-cell mask and `EROSION.measure().wetCells`.
+- **V4 — live view and interaction.** Orbit, dolly, reset, sun/material/layers
+  controls, live read-only snapshot each frame, split timing readout.
+  Gate: orbiting leaves `simStateHash` unchanged; repeated frames at fixed sim,
+  camera and sun are byte-identical; timings report CPU geometry build, CPU
+  submit, queue-completion wait, and GPU pass timestamp (when supported) as
+  separate labelled numbers.
+- **V5 — suites.** `harness/suite-glass.js` behind `?run=glass` (added to
+  `?run=all` `ORDER` only after V2 passes on a real WebGPU browser; skips
+  cleanly without a WebGPU adapter), plus headless `tests/glass.test.js`.
+  Gate: `node smoke.js` PASS with glass scripts loaded and disabled,
+  `node --test 'tests/*.test.js'` PASS, `python3 -m unittest discover -s tests`
+  PASS, and in a WebGPU browser `?run=glass` plus existing suites green.
 
 ## Validation rules (all phases)
 
-- Acceptance is invariants, never bit-equality of pixels and never a golden
-  image: sign of the refraction offset, monotonicity in IOR / thickness / depth,
-  conservation of the wet-cell ledger, finiteness, determinism.
-- The one bit-identical comparison allowed is the default path with the flag
-  off — that is the isolation guarantee, not a rendering snapshot.
-- Cost numbers are labelled as what they are: a timestamped pass is GPU exec, a
-  wall number that waits on the queue includes the wait and says so. The glass
-  view is experimental, so its cost is reported, not gated against the default.
-- Node mocks validate plumbing only; the material needs the real-browser suite
-  (`python3 _run_webgpu-smoke.py` or the `/tmp/br` recipe).
+- Acceptance uses invariants, never golden images: sign of refraction offset,
+  monotonicity in IOR / thickness / depth / pressure, wet-cell ledger closure,
+  finiteness, determinism.
+- Bit-identical pixel equality is reserved for the flag-off and post-unmount
+  isolation gates against the 2D path, and for identical-input determinism.
+- Cost numbers state what they measure: timestamp-query intervals are GPU pass
+  execution (only when enabled); `onSubmittedWorkDone()` is queue completion;
+  `performance.now()` around `geom.build` is CPU build time. Experimental view
+  cost is reported, not gated against the 2D renderer.
+- Node tests validate CPU math, isolation, allocation stability, WGSL static
+  rules and mock-GPU plumbing; shader compilation and pixel invariants require
+  a real WebGPU browser (`python3 _run_webgpu-smoke.py --query run=glass` or
+  serving the repo root to a WebGPU browser).
 
 ## Measured context (this checkout)
 
 - Renderer: `render.js` builds a 2D draw list (`commands 39 · colour verts
-  29 706` for lab, `93 · 64 587` for foam); `webgpu.js` runs six 2D pipelines
-  plus the heightmap presentation pipeline, single pass, MSAA resolve into the
-  swapchain, depth-stencil attachment used as a stencil buffer — no camera, no
-  usable depth. `mesh.js` is 2D tessellation only (circles, rounded rects, ear
-  clipping), so the 3D geometry is new work, not a reuse.
-- Film: 618 nodes, 620 edges, 8 faces in the test river scene; the wall is a
-  rounded rectangle, so the pinned-apex boundary is exact rather than
-  approximated.
-- Gas: `Σgas` 523 899 with per-face pressure 0.836–1.185 in the lab scene and
-  the ledger closing every substep, so the relief solve is driven by a quantity
-  that is already conserved.
-- Water: no per-cell water amount in `map.js`; depth comes from the wet mask and
-  the waterline, and that is the plan's single approximation.
+  29 706` for `lab`, `93 · 64 587` for `foam`); `webgpu.js` runs six 2D
+  pipelines (plus heightmap storage presentation), single pass, 4× MSAA resolve
+  into the swapchain, `depth24plus-stencil8` used strictly for stencil.
+  `mesh.js` is 2D tessellation only (ear-clipping `triangulateLoop` reused for
+  face triangulation).
+- Scenes: `lab` has 7 faces (1 outer land 87.4%, 1 river 8.7%, 5 bubbles
+  0.4–1.1%); `foam` starts with 39 faces (1 outer 55.5%, 38 bubbles) and blooms
+  to ~68 welded cells; `void` has 2 faces (1 outer 96.7%, 1 bubble); `strata`
+  has 11 faces (3 wall-touching bands 30–34%, 8 bubbles); `banks` has 2 faces
+  (land + river, no live gas).
+- Gas: `Σgas` 523 899 with `fP` 0.836–1.185 in `lab`, conserved every substep.
+- Water: `map.js` holds `heights`, `reserve` and erosion ledger with no
+  per-cell water amount; `erosion.js` provides `EROSION.updateWetMask`
+  scanline rasterization from `friver`.
 - Reference: `hollow_bubbles` (32 objects, wall 0.06, two faces per shell, 6
-  crossings, no marching, exact depth order), `thick_raymarch` (4 objects, 48
-  interior steps, 2 bounces), `thick_chain` (same 4 objects, 3 hops).
+  crossings, exact depth order), `thick_raymarch` (4 objects, 48 interior
+  steps, 2 bounces), `thick_chain` (same 4 objects, 3 hops).
 
 ## Deferred, low priority
 
-- **`thick_chain` hops.** Re-injecting the refracted ray for 2–3 hops is what
-  makes glass-behind-glass legible; it lands after the single-crossing model is
-  accepted, and is the difference between 32 and 4 objects in the reference.
-- **`thick_raymarch` interiors.** A marched SDF of smin-merged touching bubbles,
-  for the case where several gas cells must read as one merged blob.
-- **Per-bubble swirl and spin** (`uSpin`) for the thin-film bands, and the 2×2
-  supersample option.
-- **An environment probe.** A small static cube or prefiltered gradient would
-  improve the rim at grazing angles; the procedural sky stands in until then.
-- **GPU relief solve.** The membrane solve is CPU-side and bounded per face;
-  moving it to compute only pays off if the face count grows by an order of
-  magnitude.
-- **Full interaction in the experimental view** — brush strokes, gas editing and
-  UI parity through `rayToGround`, once presentation is settled.
+- **`thick_chain` hops** — re-injecting the refracted ray for 2–3 analytic hops
+  for heavy glass-behind-glass cascades.
+- **`thick_raymarch` interiors** — marched SDF of `smin`-merged touching
+  bubbles.
+- **Per-bubble swirl/spin** (`uSpin`) and 2×2 supersampling.
+- **Environment probe** — static cube map or prefiltered radiance gradient
+  replacing the procedural sky.
+- **GPU relief solve** — moving the `∇²h = -p` solve to compute if live face
+  counts grow by an order of magnitude.
+- **Full 3D editing** — brush strokes, gas add/sink and UI parity through
+  `rayToGround`.
