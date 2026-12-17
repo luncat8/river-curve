@@ -35,3 +35,11 @@ validation: `node smoke.js` passed (`scenes=10 passes=20 draws=451 textures=0`);
 next: hard-refresh `index.html?glass=1` and `webgpu-smoke.html?run=glass` to visually confirm smooth bubble domes, specular highlights, and WGSL compilation on hardware.
 
 
+
+## 2026-12-17: review of the implemented view, real WGSL gate, harness extraction
+changed: `tests/glass-sandbox.js` (new: vm sandbox + mock GPU, shared), `tests/glass-wgsl.test.js` (new: parse/layout gate and `sampleRelief` parity), `tests/glass.test.js` (491 lines, requires the harness), `browser-tests.md` (missing particles/cloth/backend/glass rows, node-check section).
+found: reviewed `glass/{glass,panel,camera,relief,renderer}.js` and the `liveGlass` WGSL end to end; a real parser confirms all six modules compile cleanly, the 320-byte `GlassU` layout has the packed offsets `packUniforms` writes, every binding matches the bind group layouts the renderer creates, `reliefInfo[slotIdx*2u]` pairs with the 8 floats per slot the uploader writes, and the `sampleRelief` mirror agrees with `sampleBSpline` on live lab relief. No defect warranted a shader or renderer edit, so none was made.
+decisions: the parse gate is optional — it skips with a notice when `wgsl_reflect` is absent (gitignored `node_modules`, no vendoring, no build), while the parity and buffer-contract tests always run; the WGSL mirror lives in the test because the test is the spec for the grid indexing.
+pitfalls: `wgsl_reflect`'s node bundle exports nothing, so the gate must load `wgsl_reflect.module.js` dynamically or it silently skips; terrain and gallery storage bindings sit in group 0, which is what the layouts must match; no browser can be installed here (missing `libnspr4`, no root, no apt), so adapter compilation stays unverified; `node smoke.js` draw totals wobble by ±2 between runs (449/451), so only the flagged number counts.
+validation: `node --test 'tests/*.test.js'` 28 pass / 0 fail with the parser, 27 pass / 1 skipped without; `node smoke.js` PASS `scenes=10 passes=20 draws=451 textures=0`; `python3 -m unittest discover -s tests` 5/5.
+next: run `?run=glass` on hardware, then append `'glass'` to `ORDER`.
