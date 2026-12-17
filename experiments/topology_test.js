@@ -33,6 +33,9 @@ const mkReach = pts => {
 
 const mass = reaches => reaches.reduce((sum, r) => sum + RIVER.massOf(r.samples), 0);
 
+// stations held by preserved remnant copies (geometry kept out of the live reaches)
+const remnantStations = river => (river.remnants || []).reduce((sum, r) => sum + r.samples.length, 0);
+
 // the fixpoint every resolve pass must reach: nothing left to weld, junction or dock
 const assertSettled = (river, label) => {
 	assert.equal(RIVER.findTopoWeld(river), null, `${label}: weldable pair remains`);
@@ -48,13 +51,16 @@ const assertSettled = (river, label) => {
 	for (let i = 4; i >= 0; i--) pts.push([60.5 + (5 - i) * 1.2, 40 + i * 4]); // diverging tail
 	const river = { reaches: [mkReach(pts)] };
 	const before = mass(river.reaches);
+	const detaches0 = RIVER.topoStats.detach;
+	const rem0 = remnantStations(river);
 	RIVER.resolveTopology(map, river);
 	const after = mass(river.reaches);
 	assert.ok(Math.abs(after - before) < 1e-9, `neck: mass ${before} -> ${after}`);
-	assert.ok(river.reaches.length >= 2, `neck: loop detached (${river.reaches.length} reaches)`);
+	assert.ok(RIVER.topoStats.detach > detaches0, 'neck: the waist was cut loose');
 	const ring = river.reaches.find(r => r.closed);
-	assert.ok(ring, 'neck: a closed leftover exists');
-	assert.equal(ring.discharge, 0, 'neck: leftover carries no discharge');
+	const rem = remnantStations(river) - rem0;
+	if (ring) assert.equal(ring.discharge, 0, 'neck: leftover carries no discharge');
+	assert.ok(ring || rem > 0, `neck: the loop survives as a leftover or a remnant (rem ${rem})`);
 	assert.ok(river.reaches[0].samples.length >= 3, 'neck: main keeps its polyline');
 	assertSettled(river, 'neck');
 }

@@ -78,29 +78,38 @@ const makeReach = (count, spacing) => {
 };
 let samples = makeReach(30, 4);
 let before = RIVER.massOf(samples);
-RIVER.subdivide(samples);
+RIVER.remesh(samples);
 close(RIVER.massOf(samples), before, 'spacing repair is a no-op at normal spacing', 1e-12);
 // stretch the reach: longer spans gain midpoints, same mass
 for (const s of samples) s.y *= 1.7;
 before = RIVER.massOf(samples);
 const nBefore = samples.length;
-RIVER.subdivide(samples);
+RIVER.remesh(samples);
 assert.ok(samples.length > nBefore, 'stretched reach gains stations');
-close(RIVER.massOf(samples), before, 'subdivide preserves sum when stretched', 1e-12);
-// compress: old stations are kept, same mass
+close(RIVER.massOf(samples), before, 'remesh preserves sum when stretched', 1e-12);
+// compress: short spans fold stations away — the survivors keep their exact positions,
+// mass is conserved and the span lands back inside the spacing band
 for (const s of samples) s.y *= 0.5;
 before = RIVER.massOf(samples);
 const nMid = samples.length;
-RIVER.subdivide(samples);
-assert.equal(samples.length, nMid, 'compressed reach keeps its stations');
-close(RIVER.massOf(samples), before, 'subdivide preserves sum when compressed', 1e-12);
+const survivors = new Set(samples.map(s => s.x + ',' + s.y));
+RIVER.remesh(samples);
+assert.ok(samples.length < nMid, `compressed reach folds stations back (${samples.length} of ${nMid})`);
+close(RIVER.massOf(samples), before, 'remesh preserves sum when compressed', 1e-12);
+assert.ok(samples.every(s => survivors.has(s.x + ',' + s.y)), 'folding never moves a surviving station');
+const loBand = RIVER.SAMPLE_SPACING * 0.5;
+const hiBand = RIVER.SAMPLE_SPACING * 1.5;
+for (let i = 1; i < samples.length; i++) {
+	const d = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+	assert.ok(d >= loBand - 1e-9 && d <= hiBand + 1e-9, `folded span ${d} inside the band`);
+}
 // a single loaded station survives subdivision without vanishing
 samples = makeReach(12, 4);
 for (const s of samples) { s.load = 0; s.y *= 1.7; }
 samples[5].load = 0.37;
 before = RIVER.massOf(samples);
-RIVER.subdivide(samples);
-close(RIVER.massOf(samples), before, 'sparse load is preserved across subdivide', 1e-12);
+RIVER.remesh(samples);
+close(RIVER.massOf(samples), before, 'sparse load is preserved across remesh', 1e-12);
 
 // moving-sine fixture: a sinusoidal bend in clear water with elastic gain below the stall must translate
 // downstream. Signed shift comes from cross-correlating the detrended x(y) profile over a fixed y grid.

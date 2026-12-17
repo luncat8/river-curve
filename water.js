@@ -414,7 +414,7 @@ const WATER = {
 			if (sample.y < 0) sample.y = 0;
 			else if (sample.y > RIVER.MAP_NY - 1) sample.y = RIVER.MAP_NY - 1;
 		}
-		RIVER.subdivide(samples);
+		RIVER.remesh(samples);
 		return reach;
 	},
 
@@ -425,6 +425,78 @@ const WATER = {
 		for (let i = 0; i < n; i++) copy[i] = disp[i];
 		for (let i = 1; i < n - 1; i++) disp[i] = 0.25 * copy[i - 1] + 0.5 * copy[i] + 0.25 * copy[i + 1];
 		return disp;
+	},
+
+	// Fable/c52 curve-stability operators applied as weak forces on the geometry, after the
+	// migration drive has had its say. The bilaplacian reacts only to curvature *change*, so a
+	// broad meander is untouched while station-to-station zigzag dies; anti-kink rounds only
+	// corners sharper than ~45°; tangential equalization slides a station along its own chord
+	// to even the two spans it bounds, which changes spacing without changing the shape.
+	// Amplitude is the section's own activity: clear, moving water is what cuts the bank, so
+	// the same water relaxes the shape it cuts, and a saturated or dry section is left alone.
+	// Never a fixed geometric filter — that is what drags a river off its bed. Kept small:
+	// bends must still sharpen into point bars (source_deposition_test's bend contrast) while
+	// station-scale kinks are left to ELASTIC_KINK and the remesh band.
+	ELASTIC_SCALE: 0.001,
+	ELASTIC_KINK: 0.3,
+	ELASTIC_TANGENT: 0.05,
+	// tan²(45°/2): bends gentler than this carry no kink drive
+	ELASTIC_KINK_C0: 0.17,
+	elasticScratch: null,
+	elasticReach(reach) {
+		const samples = reach.samples;
+		const n = samples.length;
+		if (n < 3) return reach;
+		let scratch = WATER.elasticScratch;
+		if (!scratch || scratch.length < n * 2) scratch = WATER.elasticScratch = new Float64Array(n * 2);
+		const ly = n;
+		for (let i = 1; i < n - 1; i++) {
+			const a = samples[i - 1];
+			const b = samples[i];
+			const c = samples[i + 1];
+			scratch[i] = (a.x + c.x) * 0.5 - b.x;
+			scratch[ly + i] = (a.y + c.y) * 0.5 - b.y;
+		}
+		scratch[0] = scratch[n - 1] = 0;
+		scratch[ly] = scratch[ly + n - 1] = 0;
+		for (let i = 1; i < n - 1; i++) {
+			const sample = samples[i];
+			// junction visits stay anchored: the two arms of a crossing meet at one point
+			// that bond snapping and dock projection own
+			if (sample.joint) continue;
+			const activity = WATER.elasticActivity(samples, i);
+			if (!(activity > 0)) continue;
+			const lx = scratch[i];
+			const lyy = scratch[ly + i];
+			let dx = WATER.ELASTIC_SCALE * activity * (lx - (scratch[i - 1] + scratch[i + 1]) * 0.5);
+			let dy = WATER.ELASTIC_SCALE * activity * (lyy - (scratch[ly + i - 1] + scratch[ly + i + 1]) * 0.5);
+			const tx = samples[i + 1].x - samples[i - 1].x;
+			const ty = samples[i + 1].y - samples[i - 1].y;
+			const t2 = tx * tx + ty * ty;
+			if (t2 > 1e-12) {
+				const q = 4 * (lx * lx + lyy * lyy) / t2 - WATER.ELASTIC_KINK_C0;
+				if (q > 0) {
+					const k = WATER.ELASTIC_KINK * activity * (q > 1 ? 1 : q);
+					dx += k * lx;
+					dy += k * lyy;
+				}
+				const slide = WATER.ELASTIC_TANGENT * activity * (lx * tx + lyy * ty) / t2;
+				dx += slide * tx;
+				dy += slide * ty;
+			}
+			sample.x = RIVER.clamp(sample.x + dx, RIVER.MAP_NX - 1);
+			sample.y = RIVER.clamp(sample.y + dy, RIVER.MAP_NY - 1);
+		}
+		return reach;
+	},
+
+	// 1 = clear water actively cutting, falling to a quarter for saturated or resting water
+	elasticActivity(samples, i) {
+		const sample = samples[i];
+		const clean = LAW.balanceFactor(LAW.saturation(sample.load, WATER.sectionLength(samples, i)));
+		const speed = sample.speed;
+		const flow = speed > 0 ? speed / (speed + LAW.MIN_SPEED) : 0;
+		return (0.25 + 0.75 * clean) * flow;
 	},
 
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
@@ -457,6 +529,7 @@ const WATER = {
 		LAW.updateReach(reach);
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
+		reach.lastExport = exported;
 		// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
 		// open mode feeds the slider's clear-water concentration instead
 		const source = samples[0];
@@ -470,15 +543,20 @@ const WATER = {
 		}
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
-		// closed leftovers never migrate — a lake keeps the shape it was cut with
-		if (!reach.closed) WATER.migrateReach(reach, opts.migrate);
+		// every reach is live water — a detached side path erodes and relaxes like the main channel
+		WATER.migrateReach(reach, opts.migrate);
+		WATER.elasticReach(reach);
 		const L = WATER.ledger;
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
+		// a docked loop is fed and drained by the reach it shares a junction with: its inlet
+		// was diverted from that reach's mouth and its export returns there (returnExports),
+		// so only the source reach recycles into itself and only it reports to the ledger
+		const docked = reach.routeDone && reach.routeMouth;
 		if (opts.recycle) {
-			WATER.feedSources(reach, exported, out);
+			if (!docked) WATER.feedSources(reach, exported, out);
 			L.recycled += out.recycled;
-		} else {
+		} else if (!docked) {
 			L.exported += exported;
 		}
 		return out;
@@ -512,6 +590,10 @@ const WATER = {
 		out.moved = 0;
 		const reachRes = WATER.stepResult;
 		if (!(dt > 0) || !river) return out;
+		// the junction node first: each docked leftover learns its share of the target's
+		// flow, and the sediment split follows that share before anything moves
+		RIVER.routeFlow(river);
+		WATER.divertInlets(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
 			out.eroded += step.eroded;
@@ -521,10 +603,54 @@ const WATER = {
 			out.rejected += step.rejected;
 			out.moved += step.moved;
 		}
+		// what a docked loop exported belongs to the reach it shares a junction with: it
+		// re-enters at the mouth, so the ledger only ever counts the source reach's own loss
+		WATER.returnExports(river);
 		// after every reach has migrated: weld pinched necks, cut loops into leftover reaches
 		// and dock crossings, so no rendered frame ever shows the centreline crossing itself
 		RIVER.resolveTopology(map, river);
 		return out;
+	},
+
+	// the split is a flow split, so the sediment splits with it: the target's mouth hands the
+	// loop its share of the load it is carrying, and the target advects the rest
+	divertInlets(river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			const mouth = reach.routeMouth;
+			if (!reach.routeDone || !mouth) continue;
+			const target = river.reaches[mouth.ti];
+			if (!target || mouth.s1 >= target.samples.length) continue;
+			const src = target.samples[mouth.s1];
+			const cut = src.load * mouth.share;
+			if (!(cut > 0)) continue;
+			src.load -= cut;
+			reach.samples[0].load += cut;
+		}
+		return river;
+	},
+
+	// a docked loop drains back into the target at the mouth it left from: the export stays
+	// inside the river, so no reach reports it and the ledger never double-counts it
+	returnExports(river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			const mouth = reach.routeMouth;
+			if (!reach.routeDone || !mouth) continue;
+			const amount = reach.lastExport;
+			if (!(amount > 0)) continue;
+			const target = river.reaches[mouth.ti];
+			if (!target || !target.samples.length) continue;
+			// the target may have been remeshed this step: re-find the mouth by geometry,
+			// at whichever end of this reach is the one docked to it
+			const list = reach.samples;
+			let idx = RIVER.nearestStation(target.samples, list[list.length - 1]);
+			if (idx < 0) idx = RIVER.nearestStation(target.samples, list[0]);
+			if (idx < 0) continue;
+			target.samples[idx].load += amount;
+			reach.lastExport = 0;
+		}
+		return river;
 	},
 
 	defaults: { recycle: false, validate: null, depositRate: 0 },

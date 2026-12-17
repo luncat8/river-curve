@@ -177,9 +177,14 @@ const RIVER = {
 
 	MAP_NX: MAP.NX,
 	MAP_NY: MAP.NY,
-	// Split long spans locally without moving existing stations or deleting old channel geometry.
-	subdivide(samples) {
+	// One bounded c52-style pass keeps every span inside [0.5, 1.5] x SAMPLE_SPACING: a long
+	// span gains a station at a bounded cubic midpoint, a short span folds one away. Neither
+	// operation moves any other station, so bends are never re-interpolated and no feature is
+	// sampled away; a fold that would leave an over-long span waits for the split instead of
+	// the two chasing each other inside one pass.
+	remesh(samples) {
 		if (samples.length < 2) return samples;
+		const lo = RIVER.SAMPLE_SPACING * 0.5;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
 		const cap = samples.length * 4 + 64;
 		let ops = 0;
@@ -187,16 +192,71 @@ const RIVER = {
 		while (i + 1 < samples.length && ops < cap) {
 			const a = samples[i];
 			const b = samples[i + 1];
+			// a non-finite ds fails both comparisons and moves on instead of spinning
 			const ds = Math.hypot(b.x - a.x, b.y - a.y);
-			// a non-finite ds fails the comparison and moves on instead of spinning
 			if (ds > hi) {
 				// joint gaps split like any other: splitting only adds interior stations,
 				// the joint itself never moves
 				RIVER.splitSpan(samples, i);
 				ops++;
+			} else if (ds < lo && RIVER.foldSpan(samples, i)) {
+				// the pair before the fold changed with it, so step back and re-check
+				ops++;
+				i = i > 0 ? i - 1 : 0;
 			} else i++;
 		}
 		return samples;
+	},
+
+	// |turn| at station j, or -1 when j may not be folded: an endpoint or an anchored joint
+	foldable(samples, j) {
+		const n = samples.length;
+		if (j <= 0 || j >= n - 1 || samples[j].joint) return -1;
+		const a = samples[j - 1];
+		const b = samples[j];
+		const c = samples[j + 1];
+		let d = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(b.y - a.y, b.x - a.x);
+		while (d > Math.PI) d -= 2 * Math.PI;
+		while (d < -Math.PI) d += 2 * Math.PI;
+		return Math.abs(d);
+	},
+
+	// Fold one station of a short span away: never an endpoint, never an anchored joint, and
+	// never when the merge would leave an over-long span (split and fold would then chase each
+	// other inside one pass). Of the two candidates the gentler merge wins — it keeps a corner
+	// vertex instead of cutting across it — and the folded station's cell passes to its two
+	// survivors in the arc ratio they keep, the exact overlap of the removed midpoint cell, so
+	// suspended concentration stays uniform across the change.
+	foldSpan(samples, i) {
+		const n = samples.length;
+		if (n < 3 || i + 1 >= n) return false;
+		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		let drop = -1;
+		let bestMerged = Infinity;
+		let bestTurn = Infinity;
+		for (let k = i; k <= i + 1; k++) {
+			const turn = RIVER.foldable(samples, k);
+			if (turn < 0) continue;
+			const merged = Math.hypot(samples[k + 1].x - samples[k - 1].x, samples[k + 1].y - samples[k - 1].y);
+			if (!(merged > 0) || merged > hi) continue;
+			if (merged < bestMerged - 1e-9 || (merged <= bestMerged + 1e-9 && turn < bestTurn)) {
+				drop = k;
+				bestMerged = merged;
+				bestTurn = turn;
+			}
+		}
+		if (drop < 0) return false;
+		const prev = samples[drop - 1];
+		const gone = samples[drop];
+		const next = samples[drop + 1];
+		const l1 = Math.hypot(gone.x - prev.x, gone.y - prev.y);
+		const l2 = Math.hypot(next.x - gone.x, next.y - gone.y);
+		const merged = l1 + l2;
+		if (!(merged > 0)) return false;
+		prev.load += gone.load * (l2 / merged);
+		next.load += gone.load * (l1 / merged);
+		samples.splice(drop, 1);
+		return true;
 	},
 
 	// The bounded four-point midpoint matches c52; junctions and endpoints use a straight tangent.
@@ -263,11 +323,27 @@ const RIVER = {
 		RIVER.updateSlopes(samples);
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		const q = head > 0 ? reach.discharge : 0;
+		// routeFlow owns q for a reach it routed: a docked leftover is driven by the
+		// junction node, not by its own head, which is flat across a mouth by construction.
+		// A reach refreshed outside the river step keeps the old rule — discharge behind a
+		// positive head. The junction dip then takes the loop's share out of the stations
+		// between the mouths, so the through path keeps only what the loop does not take.
+		const q = reach.routeQ === undefined ? (head > 0 ? reach.discharge : 0) : reach.routeQ;
+		for (let i = 0; i < n; i++) samples[i].q = q;
+		const dips = reach.routeDips;
+		if (dips) {
+			for (let k = 0; k < dips.length; k++) {
+				const dip = dips[k];
+				for (let i = dip.from; i <= dip.to && i < n; i++) {
+					const s = samples[i];
+					s.q = s.q > dip.q ? s.q - dip.q : 0;
+				}
+			}
+		}
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
-			s.q = q;
-			if (!respond || !(q > 0) || !(s.slope > 0)) continue;
+			// wet width only answers to a reach that actually falls toward its outlet
+			if (!respond || !(head > 0) || !(s.q > 0) || !(s.slope > 0)) continue;
 			const oldRef = s.wRef;
 			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
 			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
@@ -279,9 +355,12 @@ const RIVER = {
 	},
 
 	// Q change: wet width moves by the Manning-reference delta; eroded excess is preserved.
-	// Closed leftover reaches never take discharge — they are lakes, not channels.
+	// A leftover is live water: it carries whatever routing gives it at the junction, and
+	// the slider's discharge stands until the next routeFlow works out that share.
 	setReachQ(map, reach, q) {
-		reach.discharge = reach.closed ? 0 : q;
+		reach.discharge = q;
+		reach.routeQ = undefined;
+		if (reach.routeDips) reach.routeDips.length = 0;
 		RIVER.refresh(map, reach, true);
 		return reach;
 	},
@@ -482,8 +561,9 @@ const RIVER = {
 	TOPO_EXPAND: 1,    // bucket expansion so pairs within WELD share a bucket
 	WELD: 1,           // neck gap in cells that triggers a cut
 	TOUCH: 0.75,       // a crossing this close to either endpoint lands on it, not across it
-	JOINT_EPS: 1e-6,   // a constructed touch: the joint sits on the other line to float precision
-	JOINT_R: 0.25,     // a cut candidate this close to an existing joint is already cut
+	TOUCH_SPAN: 6,     // stations either side of a touch looked at when testing the other line
+	JOINT_R: 0.25,     // a cut candidate this close to an existing joint is already cut; also
+	                   // the reach a joint must sit at to read as a touch on the other line
 	CLEAN_MAX: 3,      // a leftover with at most this many stations is absorbed, not detached
 	CLEAN_R: 2,        // a crossing loop within this radius of the intersection is a fold artifact
 	ABSORB_MAX: 6,     // a leftover the channel cut down to this size folds into the channel
@@ -495,7 +575,6 @@ const RIVER = {
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)
 	near: { s: 0, t: 0, d: 0 },
-	dockScratch: { x: 0, y: 0 }, // reused point for midpoint dock projection
 
 	// CSR-style grid over every reach's segments: bucketed with TOPO_EXPAND so any pair
 	// within WELD shares a cell, queried from the segments' own cells (each pair is then
@@ -821,24 +900,30 @@ const RIVER = {
 							// arm's line, and a plain fold tip has no joint — both still cut.
 							const reachA = river.reaches[r1r];
 							const reachB = river.reaches[r2r];
-							const eps = RIVER.JOINT_EPS;
+							// a mouth is projected onto the other polyline, so it sits at
+							// float precision against the segment it landed on and off the
+							// line of the segment it got paired with by the turn at the
+							// vertex: the touch test is a windowed distance to the other
+							// LINE at JOINT_R, not a per-segment eps that only ever sees
+							// the segment the projection happened to choose
+							const span = RIVER.TOUCH_SPAN;
 							let jA = false;
 							if (dA0 < touch && reachA.samples[i1].joint) {
-								const perp = Math.abs((dx - cx) * (reachA.samples[i1].y - cy) - (dy - cy) * (reachA.samples[i1].x - cx)) / (lenB || 1);
-								if (perp < eps || reachA.samples[i1].bond) jA = true;
+								const s = reachA.samples[i1];
+								if (s.bond || RIVER.polylineNear(reachB.samples, s.x, s.y, i2, span, RIVER.JOINT_R)) jA = true;
 							}
 							if (!jA && dA1 < touch && reachA.samples[i1 + 1].joint) {
-								const perp = Math.abs((dx - cx) * (reachA.samples[i1 + 1].y - cy) - (dy - cy) * (reachA.samples[i1 + 1].x - cx)) / (lenB || 1);
-								if (perp < eps || reachA.samples[i1 + 1].bond) jA = true;
+								const s = reachA.samples[i1 + 1];
+								if (s.bond || RIVER.polylineNear(reachB.samples, s.x, s.y, i2 + 1, span, RIVER.JOINT_R)) jA = true;
 							}
 							let jB = false;
 							if (dB0 < touch && reachB.samples[i2].joint) {
-								const perp = Math.abs((bx - ax) * (reachB.samples[i2].y - ay) - (by - ay) * (reachB.samples[i2].x - ax)) / (lenA || 1);
-								if (perp < eps || reachB.samples[i2].bond) jB = true;
+								const s = reachB.samples[i2];
+								if (s.bond || RIVER.polylineNear(reachA.samples, s.x, s.y, i1, span, RIVER.JOINT_R)) jB = true;
 							}
 							if (!jB && dB1 < touch && reachB.samples[i2 + 1].joint) {
-								const perp = Math.abs((bx - ax) * (reachB.samples[i2 + 1].y - ay) - (by - ay) * (reachB.samples[i2 + 1].x - ax)) / (lenA || 1);
-								if (perp < eps || reachB.samples[i2 + 1].bond) jB = true;
+								const s = reachB.samples[i2 + 1];
+								if (s.bond || RIVER.polylineNear(reachA.samples, s.x, s.y, i1 + 1, span, RIVER.JOINT_R)) jB = true;
 							}
 							if (jA || jB) continue;
 						}
@@ -930,20 +1015,16 @@ const RIVER = {
 		const ringStations = [RIVER.cloneStation(pa)];
 		for (let k = a + 1; k < b; k++) ringStations.push(samples[k]);
 		ringStations.push(RIVER.cloneStation(pb));
-		// both breach ends share one mouth point, so the loop's arms meet in a T instead of
-		// crossing each other in the one-cell gap
-		const mx = (pa.x + pb.x) * 0.5;
-		const my = (pa.y + pb.y) * 0.5;
-		ringStations[0].x = mx;
-		ringStations[0].y = my;
-		ringStations[ringStations.length - 1].x = mx;
-		ringStations[ringStations.length - 1].y = my;
+		// both mouths stay where the loop was attached: the ring is a parallel path from pa
+		// to pb, so the junction node has two points to split flow between and the through
+		// channel keeps only what the loop does not take. The mouths are anchored joints on
+		// the target's own vertices, so the pair still reads as a touch, not a crossing.
 		samples.splice(a + 1, b - a - 1);
 		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true };
 		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
 		RIVER.refresh(map, ring);
 		LAW.updateReach(ring);
-		RIVER.subdivide(ring.samples);
+		RIVER.remesh(ring.samples);
 		river.reaches.push(ring);
 		return true;
 	},
@@ -998,7 +1079,7 @@ const RIVER = {
 				samples.splice(a + 1, 1);
 			}
 		}
-		RIVER.subdivide(samples);
+		RIVER.remesh(samples);
 		return true;
 	},
 
@@ -1021,7 +1102,7 @@ const RIVER = {
 		const bond = ++RIVER.BOND_ID;
 		RIVER.insertVisit(samples, hit.iB + 1, hit.tB, hit.bx, hit.by, bond);
 		RIVER.insertVisit(samples, hit.iA + 1, hit.tA, hit.ax, hit.ay, bond);
-		RIVER.subdivide(samples);
+		RIVER.remesh(samples);
 		return true;
 	},
 
@@ -1067,8 +1148,10 @@ const RIVER = {
 		partA[idx].y = a1y;
 		partB[0].x = a2x;
 		partB[0].y = a2y;
-		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, closed: true };
-		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, closed: true };
+		// both pieces inherit what the split reach was routed at: they replace it, so the
+		// frame after the cut still shows water instead of two dead stubs
+		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true };
+		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true };
 		keep.dock = { to: hit.rA, first: false, last: true };
 		extra.dock = { to: hit.rA, first: true, last: false };
 		river.reaches[hit.rB] = keep;
@@ -1077,7 +1160,7 @@ const RIVER = {
 		for (let i = 0; i < 2; i++) {
 			RIVER.refresh(map, both[i]);
 			LAW.updateReach(both[i]);
-			RIVER.subdivide(both[i].samples);
+			RIVER.remesh(both[i].samples);
 		}
 		return true;
 	},
@@ -1157,6 +1240,9 @@ const RIVER = {
 
 	resolveTopology(map, river) {
 		if (!river || !river.reaches || !river.reaches.length) return river;
+		// every splice below shifts station and reach indices: the routing computed for the
+		// old layout is void from here, and the next step's routeFlow starts over
+		RIVER.unroute(river);
 		RIVER.absorbDegenerate(river);
 		RIVER.bondSnap(river);
 		RIVER.dockFollow(river);
@@ -1182,10 +1268,36 @@ const RIVER = {
 				continue;
 			}
 			RIVER.absorbDegenerate(river);
+			// the grid is only valid for the reaches it was built from: rebuild it after
+			// the final absorb so an outside findTopoWeld/findTopoCross sees this state
+			RIVER.buildTopoGrid(map, river);
+			RIVER.finishRouting(map, river);
 			return river;
 		}
 		stats.cap++;
 		RIVER.absorbDegenerate(river);
+		RIVER.buildTopoGrid(map, river);
+		RIVER.finishRouting(map, river);
+		return river;
+	},
+
+	// a reach born in this pass has no routed discharge yet, and a cut may have replaced a
+	// docked one with fresh stations: work the junction shares out now and refresh, so the
+	// frame rendered after this step shows live water instead of a loop waiting for the next
+	// step's routeFlow. The dips are index-based and consumed here — routeQ is a scalar and
+	// stays.
+	finishRouting(map, river) {
+		RIVER.routeFlow(river);
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			// a reach is refreshed when routing moved its water: a share of its own, or a
+			// dip another reach took out of its span
+			if (reach.routeQ !== undefined || (reach.routeDips && reach.routeDips.length)) {
+				RIVER.refresh(map, reach);
+				LAW.updateReach(reach);
+			}
+		}
+		RIVER.unroute(river);
 		return river;
 	},
 
@@ -1215,6 +1327,179 @@ const RIVER = {
 		}
 	},
 
+	// C = w·d^(5/3)/(n·√L): LAW.referenceWidth solved for Q over one unit of head, so a
+	// split by C runs on the same law that already sizes the channel. from/to select the
+	// span (the whole reach, or the target's channel between two mouths); minLen floors a
+	// contact path that is shorter than one weld cell.
+	channelConductance(samples, from, to, roughness, minLen) {
+		const n = samples.length;
+		if (n < 2 || !(roughness > 0)) return 0;
+		let a = from < to ? from : to;
+		let b = from < to ? to : from;
+		if (a < 0) a = 0;
+		if (b > n - 1) b = n - 1;
+		let w = 0;
+		let d = 0;
+		let len = 0;
+		let count = 0;
+		for (let i = a; i <= b; i++) {
+			const s = samples[i];
+			w += s.w;
+			d += s.d;
+			count++;
+			if (i < b) len += Math.hypot(samples[i + 1].x - s.x, samples[i + 1].y - s.y);
+		}
+		if (!count) return 0;
+		w /= count;
+		d /= count;
+		if (!(w > 0) || !(d > 0)) return 0;
+		if (len < minLen) len = minLen;
+		if (!(len > 0)) return 0;
+		return w * Math.pow(d, 5 / 3) / (roughness * Math.sqrt(len));
+	},
+
+	// does a point lie on the polyline within `limit`, looking only at the stations around
+	// `index`: a mouth touches the other line where it was projected, and the turn at a
+	// vertex means the paired segment's own line is not the line it sits on
+	polylineNear(poly, x, y, index, span, limit) {
+		const lo = index - span < 0 ? 0 : index - span;
+		const hi = index + span + 1 > poly.length - 1 ? poly.length - 1 : index + span + 1;
+		const r2 = limit * limit;
+		for (let i = lo; i < hi; i++) {
+			const a = poly[i];
+			const b = poly[i + 1];
+			const dx = b.x - a.x;
+			const dy = b.y - a.y;
+			const len2 = dx * dx + dy * dy;
+			if (!(len2 > 0)) continue;
+			let t = ((x - a.x) * dx + (y - a.y) * dy) / len2;
+			if (t < 0) t = 0;
+			else if (t > 1) t = 1;
+			const px = a.x + dx * t - x;
+			const py = a.y + dy * t - y;
+			if (px * px + py * py <= r2) return true;
+		}
+		return false;
+	},
+
+	// index of the polyline station a point sits on, -1 when nothing is within DOCK_R
+	nearestStation(poly, s) {
+		const limit = RIVER.DOCK_R * RIVER.DOCK_R;
+		let best = -1;
+		let bestD = limit;
+		for (let i = 0; i < poly.length; i++) {
+			const dx = poly[i].x - s.x;
+			const dy = poly[i].y - s.y;
+			const d = dx * dx + dy * dy;
+			if (d <= bestD) {
+				bestD = d;
+				best = i;
+			}
+		}
+		return best;
+	},
+
+	// what a reach actually carries at one of its stations: its routed discharge minus every
+	// junction split already taken out of that span
+	routedQAt(reach, i) {
+		let q = reach.routeQ === undefined ? reach.discharge : reach.routeQ;
+		const dips = reach.routeDips;
+		if (dips) {
+			for (let k = 0; k < dips.length; k++) {
+				const dip = dips[k];
+				if (i >= dip.from && i <= dip.to) q -= dip.q;
+			}
+		}
+		return q > 0 ? q : 0;
+	},
+
+	// junction routing — the draft's head-difference + conductance node. A leftover docked
+	// onto another reach takes a share of that reach's flow at its mouth instead of standing
+	// at Q = 0, and the target keeps only what the loop does not take (the dip subtracts the
+	// share from the stations between the mouths, so no water is created). Reaches that are
+	// not docked keep their own discharge: this only ever changes docked leftovers.
+	routeFlow(river) {
+		const reaches = river.reaches;
+		const n = reaches.length;
+		for (let r = 0; r < n; r++) {
+			const reach = reaches[r];
+			reach.routeQ = undefined;
+			reach.routeDone = false;
+			if (reach.routeDips) reach.routeDips.length = 0;
+		}
+		// one pass per dock level: a ring of a ring splits what its target already carries
+		for (let pass = 0; pass < n; pass++) {
+			let moved = false;
+			for (let r = 0; r < n; r++) {
+				const reach = reaches[r];
+				const dock = reach.dock;
+				if (!dock || reach.routeDone) continue;
+				const ti = dock.to;
+				if (!(ti >= 0 && ti < n) || ti === r) {
+					reach.dock = null;
+					continue;
+				}
+				const target = reaches[ti];
+				const ts = target.samples;
+				const list = reach.samples;
+				if (!ts.length || !list.length) continue;
+				// only the ends that actually dock count: a ring has two mouths, a split
+				// piece has one, and a piece with none is not attached to anything
+				const sFirst = dock.first ? RIVER.nearestStation(ts, list[0]) : -1;
+				const sLast = dock.last ? RIVER.nearestStation(ts, list[list.length - 1]) : -1;
+				if (sFirst < 0 && sLast < 0) continue;
+				const sUp = sFirst >= 0 && (sLast < 0 || sFirst <= sLast) ? sFirst : sLast;
+				const sDown = sFirst >= 0 && sLast >= 0 && sFirst !== sLast
+					? (sFirst < sLast ? sLast : sFirst) : sUp;
+				const base = target.routeQ === undefined ? target.discharge : target.routeQ;
+				if (!(base > 0)) continue;
+				const cLoop = RIVER.channelConductance(list, 0, list.length - 1, reach.roughness, 0);
+				if (!(cLoop > 0)) continue;
+				// the target's own channel between the mouths is the path the loop parallels;
+				// a single-mouth branch has no second contact, so it faces one weld cell
+				const cHere = RIVER.channelConductance(ts, sUp, sDown, target.roughness, RIVER.WELD);
+				const share = cHere > 0 ? cLoop / (cLoop + cHere) : 1;
+				const qMouth = RIVER.routedQAt(target, sUp);
+				if (!(share > 0) || !(qMouth > 0)) continue;
+				let mouth = reach.routeMouth;
+				if (!mouth) mouth = reach.routeMouth = { ti: 0, s1: 0, s2: 0, share: 0 };
+				mouth.ti = ti;
+				mouth.s1 = sUp;
+				mouth.s2 = sDown;
+				mouth.share = share;
+				reach.routeQ = qMouth * share;
+				reach.routeDone = true;
+				const lo = sUp;
+				const hi = sDown;
+				if (hi > lo) {
+					const dips = target.routeDips || (target.routeDips = []);
+					const pool = target.routeDipPool || (target.routeDipPool = []);
+					let dip = pool[dips.length];
+					if (!dip) dip = pool[dips.length] = { from: 0, to: 0, q: 0 };
+					dip.from = lo;
+					dip.to = hi - 1;
+					dip.q = reach.routeQ;
+					dips.push(dip);
+				}
+				moved = true;
+			}
+			if (!moved) break;
+		}
+		return river;
+	},
+
+	// topology splices reaches and stations. Only the junction dip is index-based, so only
+	// it is dropped: each reach keeps the scalar discharge routeFlow gave it, and the cuts
+	// below refresh their reaches with live water instead of resetting them to Q = 0.
+	unroute(river) {
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			reach.routeDone = false;
+			if (reach.routeDips) reach.routeDips.length = 0;
+		}
+		return river;
+	},
+
 	// docked leftover mouths track their through-line: the station is re-projected onto the
 	// target reach each step, so a migrating channel slides along a mouth instead of
 	// re-crossing it. Beyond DOCK_R the dock releases and the mouth stays put.
@@ -1231,42 +1516,23 @@ const RIVER = {
 			}
 			const list = reach.samples;
 			let moved = false;
-			if (dock.first && dock.last && list.length >= 2) {
-				// a ring's two mouth ends track as ONE point: project their midpoint and put
-				// both ends on it, so the arms can never re-cross in the gap
-				const f = list[0];
-				const l = list[list.length - 1];
-				const scratch = RIVER.dockScratch;
-				scratch.x = (f.x + l.x) * 0.5;
-				scratch.y = (f.y + l.y) * 0.5;
-				const res = RIVER.snapStation(scratch, target.samples);
-				if (res < 0) {
-					dock.first = false;
-					dock.last = false;
-				} else {
-					if (scratch.x !== f.x || scratch.y !== f.y || scratch.x !== l.x || scratch.y !== l.y) moved = true;
-					f.x = scratch.x;
-					f.y = scratch.y;
-					l.x = scratch.x;
-					l.y = scratch.y;
-				}
-			} else {
-				if (dock.first && list.length) {
-					const res = RIVER.snapStation(list[0], target.samples);
-					if (res < 0) dock.first = false;
-					else if (res > 0) moved = true;
-				}
-				if (dock.last && list.length) {
-					const res = RIVER.snapStation(list[list.length - 1], target.samples);
-					if (res < 0) dock.last = false;
-					else if (res > 0) moved = true;
-				}
+			// every mouth tracks its own place on the target: a ring stays a two-ended
+			// parallel path with a real head across it instead of collapsing onto one point
+			if (dock.first && list.length) {
+				const res = RIVER.snapStation(list[0], target.samples);
+				if (res < 0) dock.first = false;
+				else if (res > 0) moved = true;
+			}
+			if (dock.last && list.length) {
+				const res = RIVER.snapStation(list[list.length - 1], target.samples);
+				if (res < 0) dock.last = false;
+				else if (res > 0) moved = true;
 			}
 			if (!dock.first && !dock.last) {
 				reach.dock = null;
 				continue;
 			}
-			if (moved) RIVER.subdivide(list);
+			if (moved) RIVER.remesh(list);
 		}
 	},
 
