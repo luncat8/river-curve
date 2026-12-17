@@ -38,7 +38,7 @@ for (let i = 0; i < uniform.length; i++) uniform[i].load = 0.5 * LAW.SEDIMENT_CA
 const uniformMass = RIVER.massOf(uniform);
 const spacing = RIVER.SAMPLE_SPACING;
 RIVER.SAMPLE_SPACING = 2.5;
-RIVER.adaptSpacing(uniform);
+RIVER.subdivide(uniform);
 RIVER.SAMPLE_SPACING = spacing;
 CURVE.measureSpacing(uniform);
 close(RIVER.massOf(uniform), uniformMass, 'subdivide conserves uniform sediment');

@@ -414,7 +414,7 @@ const WATER = {
 			if (sample.y < 0) sample.y = 0;
 			else if (sample.y > RIVER.MAP_NY - 1) sample.y = RIVER.MAP_NY - 1;
 		}
-		RIVER.adaptSpacing(samples);
+		RIVER.subdivide(samples);
 		return reach;
 	},
 

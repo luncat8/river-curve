@@ -23,7 +23,7 @@ function sine() {
 }
 const fixed = sine();
 const start = fixed.map(s => [s.x, s.y]);
-RIVER.adaptSpacing(fixed);
+RIVER.subdivide(fixed);
 assert.deepEqual(fixed.map(s => [s.x, s.y]), start, 'in-bounds spacing needs no repair');
 for (let step = 0; step < 10000; step++) WATER.migrateReach({ samples: fixed });
 assert.deepEqual(fixed.map(s => [s.x, s.y]), start, 'zero displacement never smooths stationary bends');
@@ -33,7 +33,7 @@ const stretched = sine();
 for (const s of stretched) { s.y *= 1.7; s.load = 0.5; }
 const beforePos = stretched.map(s => [s.x, s.y]);
 const massBefore = RIVER.massOf(stretched);
-RIVER.adaptSpacing(stretched);
+RIVER.subdivide(stretched);
 let missing = 0;
 for (const p of beforePos) {
 	if (!stretched.some(s => s.x === p[0] && s.y === p[1])) missing++;
@@ -49,14 +49,52 @@ for (let i = 1; i < stretched.length; i++) {
 assert.ok(Math.abs(RIVER.massOf(stretched) - massBefore) <= 1e-9 * Math.max(1, massBefore), 'subdivide conserves load');
 const spaced = sine();
 spaced[10].y += 3;
-RIVER.adaptSpacing(spaced);
+RIVER.subdivide(spaced);
 for (let i = 1; i < spaced.length; i++) {
 	const d = Math.hypot(spaced[i].x - spaced[i - 1].x, spaced[i].y - spaced[i - 1].y);
-	assert.ok(d >= lo - 1e-9 && d <= hi + 1e-9, `uneven span ${d} repaired into bounds`);
+	assert.ok(d <= hi + 1e-9, `uneven span ${d} repaired into bounds`);
+}
+// a new station lies on its span: subdividing a straight span creates no angle
+const line = [];
+for (let i = 0; i < 4; i++) {
+	const s = RIVER.section(50, 20 + i * 8);
+	s.w = s.wRef = 8;
+	s.d = 0.05;
+	line.push(s);
+}
+RIVER.subdivide(line);
+for (const s of line) assert.equal(s.x, 50, 'subdivide keeps straight spans straight');
+// Sharp U-turn regression: every inserted point stays on an old span, retaining the old path.
+const bendPoints = [[20, 20], [30, 20], [30, 50], [20, 30]];
+const bend = bendPoints.map(([x, y]) => {
+	const s = RIVER.section(x, y);
+	s.w = s.wRef = 8;
+	s.d = 0.05;
+	return s;
+});
+const oldBend = bend.map(s => [s.x, s.y]);
+RIVER.subdivide(bend);
+for (const [x, y] of oldBend) {
+	assert.ok(bend.some(s => s.x === x && s.y === y), 'subdivide retains each old bend station');
+}
+for (let i = 1; i < bend.length - 1; i++) {
+	const p = bend[i];
+	if (oldBend.some(([x, y]) => x === p.x && y === p.y)) continue;
+	const onOldSpan = oldBend.some(([ax, ay], j) => {
+		if (j + 1 >= oldBend.length) return false;
+		const [bx, by] = oldBend[j + 1];
+		const cross = (p.x - ax) * (by - ay) - (p.y - ay) * (bx - ax);
+		const dot = (p.x - ax) * (p.x - bx) + (p.y - ay) * (p.y - by);
+		return Math.abs(cross) < 1e-9 && dot <= 1e-9;
+	});
+	assert.ok(onOldSpan, 'new bend station stays on the old water path');
+	const a = bend[i - 1], c = bend[i + 1];
+	const cross = (p.x - a.x) * (c.y - p.y) - (p.y - a.y) * (c.x - p.x);
+	assert.ok(Math.abs(cross) < 1e-9, 'subdivision creates no kink inside an old span');
 }
 // repeated repair of the same geometry is idempotent: nothing left to do
 const once = spaced.map(s => [s.x, s.y]);
-RIVER.adaptSpacing(spaced);
+RIVER.subdivide(spaced);
 assert.deepEqual(spaced.map(s => [s.x, s.y]), once, 'repair reaches a fixpoint in one pass');
 
 // Causal lag persists beyond a bend, but straight local geometry has no bend-driven cut.
