@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+	<meta name="theme-color" content="#05070b">
+	<meta name="description" content="Plateau (WebGPU) — an interactive 2D study of soap films drawn as chains of dots: gas cells, pressure, junctions and a magnetic brush, rendered on the GPU.">
+	<title>Plateau — WebGPU soap films, cells &amp; pressure</title>
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<aside id="panel">
+		<header class="panel-head">
+			<div>
+				<h1 class="panel-title">Plateau</h1>
+				<p class="panel-sub">films · cells · pressure</p>
+			</div>
+			<p class="panel-blurb">Soap films drawn as chains of dots. Every closed region holds a fixed amount of gas and leans on its borders; where films touch they weld into junctions.</p>
+			<button type="button" id="panel-toggle" class="panel-toggle" aria-expanded="false">controls</button>
+		</header>
+		<div id="panel-body" class="panel-body"></div>
+	</aside>
+
+	<main class="workspace">
+		<div id="stage">
+			<canvas id="canv"></canvas>
+			<div id="hint">
+				<p id="hint-text" class="hint-pill"></p>
+			</div>
+		</div>
+		<footer id="hud" class="hud">
+			<div class="hud-group" id="hud-left">
+				<span data-hud="particles-wrap">particles <span class="hud-val" data-hud="particles">0</span></span>
+				<span class="hide-md" data-hud="erosion-wrap">cut <span class="c-cyan" data-hud="eroded">0.0</span> fill <span class="c-gold" data-hud="deposited">0.0</span><span data-hud="bank-wrap"> bank <span class="c-amber" data-hud="bank">0.0</span></span></span>
+				<span>cells <span class="hud-val" data-hud="cells">0</span></span>
+				<span>dots <span class="hud-val" data-hud="points">0</span></span>
+				<span class="hide-sm">junctions <span class="hud-val" data-hud="junctions">0</span></span>
+				<span class="hide-lg"><span class="hud-val" data-hud="fps">60</span> fps</span>
+			</div>
+			<div class="hud-group" id="hud-right">
+				<span class="hud-paused" data-hud="paused" hidden>paused</span>
+				<span data-hud="hover-river" hidden><span data-hud="hover-kind">land</span>&nbsp;&nbsp;h <span class="hud-hi" data-hud="hover-h">0.000</span><span data-hud="hover-dh-wrap">&nbsp;&nbsp;Δh <span data-hud="hover-dh">+0.000</span></span>&nbsp;&nbsp;g <span class="hud-hi" data-hud="hover-g">0.000</span>&nbsp;&nbsp;|∇g| <span class="hud-hi" data-hud="hover-slope">0.0000</span></span>
+				<span data-hud="hover-cell" hidden>cell&nbsp;&nbsp;p <span class="hud-hi" data-hud="hover-p">1.000</span>&nbsp;&nbsp;gas <span class="hud-hi" data-hud="hover-gas">0</span></span>
+				<span class="hide-sm hud-formula" data-hud="formula">−∇(h + tilt)</span>
+			</div>
+		</footer>
+	</main>
+
+	<script src="../../../../map.js"></script>
+	<script src="../../../../report.js"></script>
+	<script src="erosion.js"></script>
+	<script src="banks.js"></script>
+	<script src="sim.js"></script>
+	<script src="render.js"></script>
+	<script src="mesh.js"></script>
+	<script src="webgpu.js"></script>
+	<script src="snapshot.js"></script>
+	<script src="ui.js"></script>
+	<script src="main.js"></script>
+</body>
+</html>

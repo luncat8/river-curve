@@ -1,0 +1,455 @@
+// owns: boot, main loop, resize fit, input dispatch and wiring between sim, renderers and UI
+// edit for: load-order wiring, shortcuts, adaptive quality, scene switching
+
+const $ = id => document.getElementById(id);
+
+const APP = {
+	RIVER_CELL_PX: 4,
+	RIVER_MARGIN: 12,
+	START_SCENE: 'banks',
+	START_MAP_VIEW: 'height',
+	RIVER_DEFAULT_KEYS: [
+		'terrainSeed', 'noise', 'tilt', 'spawnRate', 'shrinkSpeed',
+		'riverGravity', 'inertia', 'bounce', 'wallPush', 'particleSpread',
+		'spawnSpread', 'maxSpeed', 'maxParticles', 'tension', 'elasticity',
+		'returnSpeed', 'friction', 'angleRate', 'erodeRate', 'depositRate',
+		'sedimentCapacity', 'sourceSediment', 'bankErode', 'bankResistance',
+		'helicalShift', 'bedSmooth', 'bankSlump', 'bedFloor', 'segCapacity',
+		'shoreExchange', 'bedExchange', 'barHeight', 'bankDrift', 'bankUndercut',
+	],
+
+	stage: null,
+	canvas: null,
+	sim: null,
+	gpu: null,
+	ctx2d: null,
+	ro: null,
+	params: null,
+	scene: 'banks',
+	primary: 'add',
+	coarse: false,
+	mapViewManual: false,
+	touched: false,
+	shift: false,
+	seed: 0,
+	copyTimer: 0,
+	hintTimer: 0,
+	raf: 0,
+	last: 0,
+	hudAt: 0,
+	fps: 60,
+	lite: false,
+	slowFor: 0,
+	fastFor: 0,
+	drops: 0,
+	alive: false,
+
+	view: { scale: 1, ox: 0, oy: 0, dpr: 1, w: 1, h: 1 },
+	cursor: { x: 0, y: 0, inside: false },
+	probe: { height: 0, ground: 0, delta: 0, gx: 0, gy: 0, mag: 0 },
+	viewOpts: { dots: true, fill: true, mapView: 'height' },
+	frameOpts: { dots: true, fill: true, mapView: 'height', lite: false, cursorX: 0, cursorY: 0, cursorShown: false },
+	hud: {
+		cells: 0, points: 0, junctions: 0, particles: 0, fps: 60,
+		paused: false, hover: false, p: 1, gas: 0,
+		height: 0, ground: 0, delta: 0, slope: 0, inRiver: false,
+		eroded: 0, deposited: 0, bank: 0,
+	},
+
+	clamp(v, a, b) {
+		return v < a ? a : v > b ? b : v;
+	},
+
+	fit() {
+		const stage = APP.stage;
+		const canvas = APP.canvas;
+		if (!stage || !canvas) return;
+		const r = stage.getBoundingClientRect();
+		const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+		const cw = Math.max(1, Math.round(r.width * dpr));
+		const ch = Math.max(1, Math.round(r.height * dpr));
+		if (canvas.width !== cw) canvas.width = cw;
+		if (canvas.height !== ch) canvas.height = ch;
+		const v = APP.view;
+		v.dpr = dpr;
+		v.w = r.width;
+		v.h = r.height;
+		const sim = APP.sim;
+		if (!sim) return;
+		v.scale = Math.min(r.width / sim.W, r.height / sim.H);
+		v.ox = (r.width - sim.W * v.scale) * 0.5;
+		v.oy = (r.height - sim.H * v.scale) * 0.5;
+	},
+
+	build(which) {
+		const stage = APP.stage;
+		if (!stage) return;
+		let W;
+		let H;
+		if (SIM.isRiverScene(which)) {
+			// match the 128x256 main heightmap aspect so terrain gradients stay isotropic
+			W = MAP.NX * APP.RIVER_CELL_PX + 2 * APP.RIVER_MARGIN;
+			H = MAP.NY * APP.RIVER_CELL_PX + 2 * APP.RIVER_MARGIN;
+		} else {
+			const r = stage.getBoundingClientRect();
+			const cw = Math.max(r.width, 240);
+			const ch = Math.max(r.height, 240);
+			const aspect = APP.clamp(cw / ch, 0.5, 2.4);
+			const area = APP.clamp(cw * ch, 520000, 1250000);
+			W = Math.round(Math.sqrt(area * aspect));
+			H = Math.round(area / W);
+		}
+		APP.seed += 1;
+		const sim = SIM.create(W, H, APP.params, APP.seed * 7919 + (Date.now() & 0xffff));
+		sim.reset(which);
+		APP.sim = sim;
+		APP.cursor.inside = false;
+		APP.fit();
+	},
+
+	onParam(key, value) {
+		APP.params[key] = value;
+		UI.syncParam(key, value);
+		if ((key === 'terrainSeed' || key === 'noise' || key === 'tilt') && APP.sim && SIM.isRiverScene(APP.sim.scene)) {
+			APP.sim.syncTerrain();
+		}
+	},
+
+	onBumpSeed(delta) {
+		APP.onParam('terrainSeed', Math.max(0, Math.round(APP.params.terrainSeed) + delta));
+	},
+
+	onResetRiverDefaults() {
+		const fresh = SIM.defaultParams();
+		if (APP.scene === 'banks') Object.assign(fresh, SIM.banksDefaults());
+		else if (APP.scene === 'erosion') Object.assign(fresh, SIM.erosionDefaults());
+		const keys = APP.RIVER_DEFAULT_KEYS;
+		for (let i = 0; i < keys.length; i++) APP.params[keys[i]] = fresh[keys[i]];
+		UI.syncParams(APP.params);
+		if (APP.sim && SIM.isRiverScene(APP.sim.scene)) {
+			APP.sim.syncTerrain(SIM.isErosionScene(APP.scene));
+		}
+	},
+
+	onScene(next) {
+		const prev = APP.scene;
+		if (next !== prev && SIM.isRiverScene(next)) {
+			const preset = next === 'banks'
+				? SIM.banksDefaults()
+				: next === 'erosion'
+					? SIM.erosionDefaults()
+					: SIM.riverFlowDefaults();
+			Object.assign(APP.params, preset);
+			if (next === 'river' && APP.viewOpts.mapView === 'delta') {
+				APP.viewOpts.mapView = 'total';
+			} else if (!APP.mapViewManual) {
+				APP.viewOpts.mapView = SIM.isErosionScene(next) ? 'height' : 'total';
+			}
+		}
+		APP.scene = next;
+		APP.build(next);
+		UI.syncParams(APP.params);
+		UI.syncScene(next, APP.viewOpts.mapView, APP.coarse);
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(next));
+		APP.refreshHud();
+	},
+
+	onPrimary(tool) {
+		APP.primary = tool;
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+	},
+
+	onMapView(view) {
+		APP.mapViewManual = true;
+		APP.viewOpts.mapView = view;
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+	},
+
+	onDots(on) {
+		APP.viewOpts.dots = !!on;
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+	},
+
+	onFill(on) {
+		APP.viewOpts.fill = !!on;
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+	},
+
+	flashCopy(kind, text) {
+		SNAPSHOT.copyText(text);
+		UI.setCopied(kind);
+		clearTimeout(APP.copyTimer);
+		APP.copyTimer = setTimeout(() => UI.setCopied(null), 900);
+	},
+
+	onCopyParams() {
+		if (!APP.sim) return;
+		APP.flashCopy('params', SNAPSHOT.formatParameters(APP.sim, APP.viewOpts));
+	},
+
+	onCopyTopology() {
+		if (!APP.sim) return;
+		APP.flashCopy('topology', SNAPSHOT.formatTopology(APP.sim, APP.viewOpts));
+	},
+
+	markTouched() {
+		if (APP.touched) return;
+		APP.touched = true;
+		UI.hideHint();
+	},
+
+	drawFrame() {
+		const sim = APP.sim;
+		if (!sim) return;
+		const c = APP.cursor;
+		const vo = APP.viewOpts;
+		const fo = APP.frameOpts;
+		fo.dots = vo.dots;
+		fo.fill = vo.fill;
+		fo.mapView = vo.mapView;
+		fo.lite = APP.lite;
+		fo.cursorX = c.x;
+		fo.cursorY = c.y;
+		fo.cursorShown = c.inside;
+		if (APP.gpu && APP.gpu.state === 'ready') APP.gpu.render(sim, APP.view, fo);
+		else if (APP.ctx2d) RENDER.draw(APP.ctx2d, sim, APP.view, fo);
+	},
+
+	refreshHud() {
+		const sim = APP.sim;
+		if (!sim) return;
+		const f = sim.hoverFace;
+		const c = APP.cursor;
+		const pr = APP.probe;
+		const h = APP.hud;
+		const isRiver = SIM.isRiverScene(sim.scene);
+		const isErosion = SIM.isErosionScene(sim.scene) && !!sim.erosion;
+		const isBanks = sim.scene === 'banks' && !!sim.banks;
+		if (isRiver && f >= 0) sim.sampleTerrain(c.x, c.y, pr);
+		h.cells = sim.stats.cells;
+		h.points = sim.stats.points;
+		h.junctions = sim.stats.junctions;
+		h.particles = sim.particles.length;
+		h.fps = Math.round(APP.fps);
+		h.paused = !!APP.params.paused;
+		h.hover = f >= 0;
+		h.p = f >= 0 ? sim.fP[f] : 1;
+		h.gas = f >= 0 ? sim.fgas[f] : 0;
+		h.height = isRiver && f >= 0 ? pr.height : 0;
+		h.ground = isRiver && f >= 0 ? pr.ground : 0;
+		h.delta = isErosion && f >= 0 ? pr.delta : 0;
+		h.slope = isRiver && f >= 0 ? pr.mag : 0;
+		h.inRiver = isRiver && f >= 0 && sim.friver[f] === 1;
+		h.eroded = isErosion ? sim.erosion.eroded : 0;
+		h.deposited = isErosion ? sim.erosion.deposited : 0;
+		h.bank = isBanks ? sim.banks.bankStored : 0;
+		UI.updateHud(h, isRiver, isErosion, isBanks);
+	},
+
+	tick(now) {
+		if (!APP.alive) return;
+		const el = (now - APP.last) * 0.001;
+		APP.last = now;
+		if (APP.sim) {
+			APP.sim.frame(el);
+			APP.drawFrame();
+			if (el > 0 && el < 0.5) {
+				APP.fps += (1 / el - APP.fps) * 0.08;
+				if (!APP.lite) {
+					APP.slowFor = APP.fps < 40 ? APP.slowFor + el : 0;
+					if (APP.slowFor > 1.5) {
+						APP.lite = true;
+						APP.drops++;
+						APP.fastFor = 0;
+					}
+				} else if (APP.drops < 2) {
+					APP.fastFor = APP.fps > 57 ? APP.fastFor + el : 0;
+					if (APP.fastFor > 8) {
+						APP.lite = false;
+						APP.slowFor = 0;
+					}
+				}
+			}
+			if (now - APP.hudAt > 220) {
+				APP.hudAt = now;
+				APP.refreshHud();
+			}
+		}
+		if (typeof requestAnimationFrame === 'function') APP.raf = requestAnimationFrame(APP.tick);
+	},
+
+	bumpBrush(delta) {
+		APP.onParam('brushRadius', APP.clamp(APP.params.brushRadius + delta, 14, 90));
+	},
+
+	syncBrush() {
+		const sim = APP.sim;
+		const c = APP.cursor;
+		if (sim && c.inside) sim.pointerAt(c.x, c.y, !APP.shift);
+	},
+
+	// once the pointer is on the canvas, keys belong to the simulation, not to the last-clicked control
+	releaseFocus() {
+		const a = document.activeElement;
+		if (a && a !== document.body && typeof a.blur === 'function') a.blur();
+	},
+
+	place(e) {
+		const sim = APP.sim;
+		if (!sim) return null;
+		const r = APP.canvas.getBoundingClientRect();
+		const v = APP.view;
+		const x = (e.clientX - r.left - v.ox) / v.scale;
+		const y = (e.clientY - r.top - v.oy) / v.scale;
+		const c = APP.cursor;
+		c.x = x;
+		c.y = y;
+		c.inside = true;
+		APP.shift = !!e.shiftKey;
+		sim.pointerAt(x, y, !e.shiftKey);
+		return sim;
+	},
+
+	leave() {
+		APP.cursor.inside = false;
+		if (APP.sim) APP.sim.pointerGone();
+	},
+
+	wireInput() {
+		const canvas = APP.canvas;
+		canvas.addEventListener('wheel', e => {
+			e.preventDefault();
+			APP.bumpBrush(e.deltaY > 0 ? -3 : 3);
+		}, { passive: false });
+		canvas.addEventListener('pointerenter', APP.releaseFocus);
+		canvas.addEventListener('pointermove', e => { APP.place(e); });
+		canvas.addEventListener('pointerdown', e => {
+			APP.releaseFocus();
+			const sim = APP.place(e);
+			if (!sim) return;
+			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(e.pointerId);
+			APP.markTouched();
+			if (SIM.isRiverScene(sim.scene)) return;
+			const c = APP.cursor;
+			if (e.button === 2 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
+				sim.gasMode = -1;
+			} else if (e.button === 1) {
+				e.preventDefault();
+				sim.addBubble(c.x, c.y);
+			} else if (e.button === 0) {
+				if (APP.primary === 'add') sim.gasMode = 1;
+				else if (APP.primary === 'sink') sim.gasMode = -1;
+				else if (APP.primary === 'bubble') sim.addBubble(c.x, c.y);
+			}
+		});
+		canvas.addEventListener('pointerup', e => {
+			if (APP.sim && e.buttons === 0) APP.sim.gasMode = 0;
+			if (e.pointerType !== 'mouse') APP.leave();
+		});
+		canvas.addEventListener('pointercancel', () => {
+			if (APP.sim) APP.sim.gasMode = 0;
+			APP.leave();
+		});
+		canvas.addEventListener('pointerleave', APP.leave);
+		canvas.addEventListener('contextmenu', e => e.preventDefault());
+		canvas.addEventListener('auxclick', e => e.preventDefault());
+
+		window.addEventListener('keydown', e => {
+			const t = e.target;
+			const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT');
+			if (e.key === 'Shift') {
+				APP.shift = true;
+				APP.syncBrush();
+				return;
+			}
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			const k = e.key.toLowerCase();
+			if (k === ' ' && !(t && t.tagName === 'BUTTON')) {
+				e.preventDefault();
+				APP.onParam('paused', !APP.params.paused);
+			} else if (typing) {
+				return;
+			} else if (k === 'b') {
+				if (APP.sim && APP.cursor.inside) APP.sim.addBubble(APP.cursor.x, APP.cursor.y);
+			} else if (k === 'r') {
+				APP.build(APP.scene);
+			} else if (k === '[') {
+				APP.bumpBrush(-4);
+			} else if (k === ']') {
+				APP.bumpBrush(4);
+			}
+		});
+		window.addEventListener('keyup', e => {
+			if (e.key === 'Shift') {
+				APP.shift = false;
+				APP.syncBrush();
+			}
+		});
+		window.addEventListener('blur', () => {
+			APP.shift = false;
+			if (APP.sim) APP.sim.gasMode = 0;
+		});
+	},
+
+	boot() {
+		APP.stage = $('stage');
+		APP.canvas = $('canv');
+		if (!APP.stage || !APP.canvas) return;
+		APP.coarse = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+		APP.primary = APP.coarse ? 'none' : 'add';
+		APP.scene = APP.START_SCENE;
+		APP.viewOpts.mapView = APP.START_MAP_VIEW;
+		APP.params = Object.assign(SIM.defaultParams(), SIM.banksDefaults());
+
+		UI.mount({
+			onParam: APP.onParam,
+			onBumpSeed: APP.onBumpSeed,
+			onResetRiverDefaults: APP.onResetRiverDefaults,
+			onScene: APP.onScene,
+			onReset: () => { APP.build(APP.scene); APP.refreshHud(); },
+			onPrimary: APP.onPrimary,
+			onMapView: APP.onMapView,
+			onDots: APP.onDots,
+			onFill: APP.onFill,
+			onCopyParams: APP.onCopyParams,
+			onCopyTopology: APP.onCopyTopology,
+		});
+		APP.build(APP.scene);
+		UI.syncParams(APP.params);
+		UI.syncScene(APP.scene, APP.viewOpts.mapView, APP.coarse);
+		UI.syncView(APP.viewOpts.mapView, APP.primary, APP.viewOpts.dots, APP.viewOpts.fill, SIM.isErosionScene(APP.scene));
+		APP.refreshHud();
+
+		APP.alive = true;
+		APP.gpu = WEBGPU.create(APP.canvas);
+		APP.gpu.ready.then(ok => {
+			if (APP.alive && !ok) {
+				APP.ctx2d = APP.canvas.getContext('2d');
+				APP.drawFrame();
+			}
+		});
+
+		if (typeof ResizeObserver === 'function') {
+			APP.ro = new ResizeObserver(APP.fit);
+			APP.ro.observe(APP.stage);
+		} else if (typeof window !== 'undefined') {
+			window.addEventListener('resize', APP.fit);
+		}
+		APP.wireInput();
+		APP.hintTimer = setTimeout(APP.markTouched, 12000);
+		APP.last = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		if (typeof requestAnimationFrame === 'function') APP.raf = requestAnimationFrame(APP.tick);
+	},
+
+	destroy() {
+		APP.alive = false;
+		if (APP.gpu) APP.gpu.destroy();
+		if (APP.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(APP.raf);
+		if (APP.ro) APP.ro.disconnect();
+		clearTimeout(APP.hintTimer);
+		clearTimeout(APP.copyTimer);
+	},
+};
+
+if (typeof document !== 'undefined') APP.boot();
+if (typeof module !== 'undefined') module.exports = APP;
