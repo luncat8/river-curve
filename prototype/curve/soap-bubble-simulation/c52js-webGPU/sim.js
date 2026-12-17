@@ -2,8 +2,11 @@
 // edit for: graph remesh/weld, face rebuild, physics constants, scene presets, river particle dynamics
 
 const SIM = {
-	isRiverScene: (scene) => scene === "river" || scene === "erosion" || scene === "banks",
-	isErosionScene: (scene) => scene === "erosion" || scene === "banks",
+	isRiverScene: (scene) => scene === "river" || scene === "erosion" || scene === "banks" || scene === "lab",
+	isErosionScene: (scene) => scene === "erosion" || scene === "banks" || scene === "lab",
+	// lab is the one river scene where cells also hold live gas (P = n/A, pressure forces, add/sink)
+	hasLiveGas: (scene) => !SIM.isRiverScene(scene) || scene === "lab",
+	SCENES_WITH_GAS_RIVER: true,
 
 	/**
 	 * Plateau — a 2D film / cell simulation.
@@ -1336,6 +1339,19 @@ const SIM = {
 				this.addLoop(this.cx, crownY + r, r, -2, -2, true, pinCount);
 				this.bloomTime = 0;
 				this.bloomRate = 0;
+				if (scene === "lab") {
+					// gas bubbles on the land beside the channel: same film, live pressure,
+					// so one scene exercises gas + cloth + river particles + erosion together
+					const bx = this.hx * 0.58;
+					const br2 = Math.min(52, this.hx * 0.16);
+					this.addLoop(this.cx - bx, this.cy - this.hy * 0.28, br2);
+					this.addLoop(this.cx + bx, this.cy - this.hy * 0.34, br2 * 0.8);
+					this.addLoop(this.cx - bx * 1.05, this.cy + this.hy * 0.30, br2 * 0.9);
+					this.addLoop(this.cx + bx * 1.02, this.cy + this.hy * 0.34, br2 * 1.05);
+					this.addLoop(this.cx - bx * 0.45, this.cy + this.hy * 0.02, br2 * 0.62);
+					this.bloomTime = 1.2;
+					this.bloomRate = 0.2;
+				}
 			}
 			else {
 				this.addLoop(this.cx, this.cy, Math.min(70, this.hy * 0.3));
@@ -1356,7 +1372,7 @@ const SIM = {
 					BANKS.reset(this.banks, this);
 			}
 			// every enclosed bubble swells a little at start (a lot for foam)
-			if (!SIM.isRiverScene(scene)) {
+			if (SIM.hasLiveGas(scene)) {
 				for (let f = 0; f < this.fgas.length; f++) {
 					if (this.falive[f] && this.farea[f] < 0.12 * this.boxArea)
 						this.fbloom[f] = 1;
@@ -2330,7 +2346,7 @@ const SIM = {
 			else if (br.r > 0) {
 				br.r = Math.max(0, br.r - 4);
 			}
-			if (!isRiver)
+			if (SIM.hasLiveGas(this.scene))
 				this.computePressure();
 			vx.fill(0, 0, nN);
 			vy.fill(0, 0, nN);
@@ -2353,7 +2369,7 @@ const SIM = {
 					continue;
 				const L = eL[e];
 				const R = eR[e];
-				if (!isRiver && L !== R) {
+				if (SIM.hasLiveGas(this.scene) && L !== R) {
 					const dP = (L >= 0 ? fP[L] : 1) - (R >= 0 ? fP[R] : 1);
 					const fx = 0.5 * SIM.KP * dP * dy;
 					const fy = -0.5 * SIM.KP * dP * dx;
@@ -2702,7 +2718,7 @@ const SIM = {
 			}
 			// slivers and crumbs lose their gas so they can close; bubbles bloom at start
 			const isRiver = SIM.isRiverScene(this.scene);
-			if (isRiver) {
+			if (isRiver && !SIM.hasLiveGas(this.scene)) {
 				let cells = 0;
 				for (let f = 0; f < nF; f++) {
 					if (!falive[f])
@@ -2839,7 +2855,7 @@ const SIM = {
 			const el = Math.min(Math.max(elapsed, 1 / 240), 1 / 30);
 			this.time += el;
 			const f = this.hoverFace;
-			if (!isRiver && f >= 0 && this.gasMode !== 0) {
+			if (SIM.hasLiveGas(this.scene) && f >= 0 && this.gasMode !== 0) {
 				const g = this.fgas[f];
 				if (this.gasMode > 0)
 					this.fgas[f] = g + (SIM.ADD_RATE + 0.12 * g) * el;

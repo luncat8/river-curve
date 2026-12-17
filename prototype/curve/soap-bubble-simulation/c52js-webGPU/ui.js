@@ -4,6 +4,7 @@
 const UI = {
 	SCENES: [
 		{ id: 'banks', label: 'Banks' },
+		{ id: 'lab', label: 'Lab' },
 		{ id: 'erosion', label: 'Erosion' },
 		{ id: 'river', label: 'River' },
 		{ id: 'particles', label: 'Particles' },
@@ -15,6 +16,7 @@ const UI = {
 
 	SCENE_NOTES: {
 		banks: 'Bank segments store eroded sediment, exchange it with passing water, drift downhill, and deposit raised point bars as shores shrink.',
+		lab: 'Stress scene: river particles erode terrain while gas bubbles beside the channel hold live pressure (P = n/A) on the same film. LMB adds gas, RMB sinks it.',
 		erosion: 'River flow erodes hills behind outer banks (cyan), deposits golden point bars inside bends, and gradually smooths the wet riverbed.',
 		river: 'Particles spawn below the pinned crown, roll downhill along total height gradient, and shape shrinking walls into river banks.',
 		particles: 'A circular film pinned at its crown. Flying particles push the film and bounce from it.',
@@ -522,7 +524,7 @@ const UI = {
 		UI.refs.mapViewSub.textContent = isErosion && mapView === 'delta' ? 'teal cut · gold fill' : 'heightmap overlay';
 
 		UI.refs.riverPtrNote.hidden = !isRiver;
-		UI.refs.toolWrap.hidden = isRiver;
+		UI.refs.toolWrap.hidden = isRiver && scene !== 'lab';
 
 		UI.canvas.setAttribute(
 			'aria-label',

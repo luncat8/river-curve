@@ -360,7 +360,7 @@ async function run() {
 	const ok = await app.gpu.ready;
 	assert.equal(ok, true, 'WebGPU renderer initializes cleanly');
 	assert.equal(app.gpu.state, 'ready');
-	assert.equal(env.mockGpu.stats.pipelines, 6, 'all 6 pipelines compiled (bg, color, inv, mark, col, tex)');
+	assert.equal(env.mockGpu.stats.pipelines, 6, 'all 6 pipelines compiled (bg, color, inv, mark, col, htex)');
 	assert.equal(env.mockGpu.stats.shaders.length, 3, 'all 3 WGSL modules created');
 	assert.equal(app.scene, 'banks', 'starts in banks scene');
 	assert.equal(app.viewOpts.mapView, 'height', 'starts in height map view');
@@ -387,7 +387,7 @@ async function run() {
 			const p = r.cmdPipe[i];
 			const s = r.cmdStart[i];
 			const n = r.cmdCount[i];
-			const mesh = p === webgpu.PIPE_TEX ? r.tex : r.color;
+			const mesh = p === webgpu.PIPE_HTEX ? r.tex : r.color;
 			assert.ok(p >= 0 && p <= 5, `${label}: invalid pipeline ${p}`);
 			assert.ok(n > 0 && s >= 0 && s + n <= mesh.n, `${label}: draw range ${s}+${n} > ${mesh.n}`);
 			if (p === webgpu.PIPE_INV || p === webgpu.PIPE_MARK) {
@@ -405,6 +405,7 @@ async function run() {
 
 	const scenes = [
 		{ name: 'banks', river: true, mapView: 'height' },
+		{ name: 'lab', river: true, mapView: 'height' },
 		{ name: 'erosion', river: true, mapView: 'delta' },
 		{ name: 'river', river: true, mapView: 'gradient' },
 		{ name: 'river', river: true, mapView: 'off' },
@@ -431,7 +432,7 @@ async function run() {
 		assertDrawList(`${sc.name}/${sc.mapView} full`);
 
 		const hasBg = Array.from(app.gpu.cmdPipe.subarray(0, app.gpu.cmdLen)).includes(webgpu.PIPE_BG);
-		const hasTex = Array.from(app.gpu.cmdPipe.subarray(0, app.gpu.cmdLen)).includes(webgpu.PIPE_TEX);
+		const hasTex = Array.from(app.gpu.cmdPipe.subarray(0, app.gpu.cmdLen)).includes(webgpu.PIPE_HTEX);
 		const expectTerrain = sc.river && sc.mapView !== 'off';
 		assert.equal(hasTex, expectTerrain, `${sc.name}/${sc.mapView}: terrain presence`);
 		assert.equal(hasBg, !expectTerrain, `${sc.name}/${sc.mapView}: background gradient presence`);

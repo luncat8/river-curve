@@ -329,7 +329,7 @@ const APP = {
 			if (!sim) return;
 			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(e.pointerId);
 			APP.markTouched();
-			if (SIM.isRiverScene(sim.scene)) return;
+			if (SIM.isRiverScene(sim.scene) && sim.scene !== 'lab') return;
 			const c = APP.cursor;
 			if (e.button === 2 || (e.button === 0 && (e.altKey || e.ctrlKey))) {
 				sim.gasMode = -1;

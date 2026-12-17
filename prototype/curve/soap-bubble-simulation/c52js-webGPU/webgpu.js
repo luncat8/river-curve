@@ -7,8 +7,8 @@ const WEBGPU = {
 	PIPE_INV: 2,
 	PIPE_MARK: 3,
 	PIPE_COL: 4,
-	PIPE_TEX: 5,
-	PIPE_NAMES: ['bg', 'color', 'inv', 'mark', 'col', 'tex'],
+	PIPE_HTEX: 5,
+	PIPE_NAMES: ['bg', 'color', 'inv', 'mark', 'col', 'htex'],
 
 	GRADIENT_ARROW_STRIDE: 6,
 	CORNER_SEGS: 8,
@@ -155,22 +155,26 @@ struct VO {
 }
 `,
 
-	WGSL_TEXTURE: `
+	// terrain colouring on GPU: heights (+ baseline) are data textures, the ramp/shade/contour
+	// math that used to run per-pixel on CPU in RENDER.ensureTerrainImage runs here instead
+	WGSL_HTEX: `
 struct U {
 	scale : f32, tx : f32, ty : f32, cw : f32,
 	ch : f32, gCx : f32, gCy : f32, gR : f32,
 	gC0 : vec4<f32>, gC1 : vec4<f32>,
+	tMode : f32, tNx : f32, tNy : f32, tTilt : f32,
+	tEro : f32, tPad0 : f32, tPad1 : f32, tPad2 : f32,
 }
 @group(0) @binding(0) var<uniform> u : U;
-@group(0) @binding(1) var tex : texture_2d<f32>;
-@group(0) @binding(2) var samp : sampler;
+@group(0) @binding(1) var hTex : texture_2d<f32>;
+@group(0) @binding(2) var h0Tex : texture_2d<f32>;
 
 struct VO {
 	@builtin(position) pos : vec4<f32>,
 	@location(0) color : vec4<f32>,
 	@location(1) uv : vec2<f32>,
 }
-@vertex fn vtc(@location(0) p : vec2<f32>, @location(1) uv : vec2<f32>, @location(2) c : vec4<f32>) -> VO {
+@vertex fn vth(@location(0) p : vec2<f32>, @location(1) uv : vec2<f32>, @location(2) c : vec4<f32>) -> VO {
 	var o : VO;
 	let px = p.x * u.scale + u.tx;
 	let py = p.y * u.scale + u.ty;
@@ -179,10 +183,108 @@ struct VO {
 	o.uv = uv;
 	return o;
 }
-@fragment fn ftc(i : VO) -> @location(0) vec4<f32> {
-	return textureSample(tex, samp, i.uv) * i.color;
+fn hAt(c : vec2<i32>) -> f32 {
+	let m = vec2<i32>(i32(u.tNx) - 1, i32(u.tNy) - 1);
+	return textureLoad(hTex, clamp(c, vec2<i32>(0), m), 0).r;
+}
+fn groundAt(c : vec2<i32>) -> f32 {
+	let last = max(u.tNy - 1.0, 1.0);
+	return hAt(c) + u.tTilt * (1.0 - 2.0 * f32(c.y) / last);
+}
+fn ramp3(t : f32, a : vec3<f32>, b : vec3<f32>, c : vec3<f32>, d : vec3<f32>) -> vec3<f32> {
+	var col = mix(a, b, clamp(t / 0.35, 0.0, 1.0));
+	col = mix(col, c, clamp((t - 0.35) / 0.35, 0.0, 1.0));
+	col = mix(col, d, clamp((t - 0.7) / 0.3, 0.0, 1.0));
+	return col;
+}
+fn terrainRamp(t : f32) -> vec3<f32> {
+	let v = clamp(t, 0.0, 1.0);
+	var col = mix(vec3<f32>(16.0, 26.0, 36.0), vec3<f32>(26.0, 52.0, 62.0), v / 0.10);
+	col = mix(col, vec3<f32>(46.0, 84.0, 68.0), clamp((v - 0.10) / 0.15, 0.0, 1.0));
+	col = mix(col, vec3<f32>(104.0, 118.0, 76.0), clamp((v - 0.25) / 0.20, 0.0, 1.0));
+	col = mix(col, vec3<f32>(154.0, 146.0, 112.0), clamp((v - 0.45) / 0.20, 0.0, 1.0));
+	col = mix(col, vec3<f32>(196.0, 186.0, 170.0), clamp((v - 0.65) / 0.17, 0.0, 1.0));
+	col = mix(col, vec3<f32>(246.0, 248.0, 250.0), clamp((v - 0.82) / 0.18, 0.0, 1.0));
+	return col;
+}
+fn slopeRamp(t : f32) -> vec3<f32> {
+	let v = clamp(t, 0.0, 1.0);
+	var col = mix(vec3<f32>(14.0, 24.0, 34.0), vec3<f32>(30.0, 74.0, 96.0), v / 0.30);
+	col = mix(col, vec3<f32>(66.0, 128.0, 104.0), clamp((v - 0.30) / 0.25, 0.0, 1.0));
+	col = mix(col, vec3<f32>(150.0, 160.0, 96.0), clamp((v - 0.55) / 0.23, 0.0, 1.0));
+	col = mix(col, vec3<f32>(236.0, 214.0, 128.0), clamp((v - 0.78) / 0.22, 0.0, 1.0));
+	return col;
+}
+fn deltaRamp(t : f32) -> vec3<f32> {
+	let v = clamp(t, 0.0, 1.0);
+	var col = mix(vec3<f32>(22.0, 122.0, 186.0), vec3<f32>(48.0, 172.0, 206.0), v / 0.25);
+	col = mix(col, vec3<f32>(24.0, 30.0, 42.0), clamp((v - 0.25) / 0.25, 0.0, 1.0));
+	col = mix(col, vec3<f32>(206.0, 148.0, 68.0), clamp((v - 0.50) / 0.25, 0.0, 1.0));
+	col = mix(col, vec3<f32>(248.0, 212.0, 128.0), clamp((v - 0.75) / 0.25, 0.0, 1.0));
+	return col;
+}
+@fragment fn fth(i : VO) -> @location(0) vec4<f32> {
+	let nx = i32(u.tNx);
+	let ny = i32(u.tNy);
+	var cell = vec2<i32>(i32(i.uv.x * u.tNx), i32(i.uv.y * u.tNy));
+	cell = clamp(cell, vec2<i32>(0), vec2<i32>(nx - 1, ny - 1));
+	let h = hAt(cell);
+	let h0 = textureLoad(h0Tex, cell, 0).r;
+	let lt = vec2<i32>(max(cell.x - 1, 0), cell.y);
+	let rt = vec2<i32>(min(cell.x + 1, nx - 1), cell.y);
+	let up = vec2<i32>(cell.x, max(cell.y - 1, 0));
+	let dn = vec2<i32>(cell.x, min(cell.y + 1, ny - 1));
+	let invDx = select(1.0, 0.5, cell.x > 0 && cell.x < nx - 1);
+	let invDy = select(1.0, 0.5, cell.y > 0 && cell.y < ny - 1);
+	let mode = i32(u.tMode + 0.5);
+	var col : vec3<f32>;
+	if (mode == 2) {
+		col = deltaRamp(0.5 + (h - h0) * (1.0 / 0.08));
+		let hx = (hAt(rt) - hAt(lt)) * invDx;
+		let hy = (hAt(dn) - hAt(up)) * invDy;
+		let shade = clamp(1.0 - (hx + hy) * 58.0, 0.76, 1.24);
+		col *= shade;
+	} else if (mode == 3) {
+		let gx = (groundAt(rt) - groundAt(lt)) * invDx;
+		let gy = (groundAt(dn) - groundAt(up)) * invDy;
+		col = slopeRamp(sqrt(gx * gx + gy * gy) / 0.004);
+	} else {
+		var t : f32;
+		if (mode == 1) {
+			let totalBase = -u.tTilt - select(0.0, 0.025, u.tEro > 0.5);
+			t = (groundAt(cell) - totalBase) / (0.15 + 2.0 * u.tTilt + select(0.0, 0.025, u.tEro > 0.5));
+		} else if (u.tEro > 0.5) {
+			t = (h + 0.025) / 0.16;
+		} else {
+			t = h / 0.15;
+		}
+		col = terrainRamp(t);
+		if (u.tEro > 0.5) {
+			let hx = (hAt(rt) - hAt(lt)) * invDx;
+			let hy = (hAt(dn) - hAt(up)) * invDy;
+			var shade = clamp(1.0 - (hx * 0.78 + hy * 0.62) * 86.0, 0.74, 1.28);
+			let gMag = sqrt(hx * hx + hy * hy);
+			if (gMag > 0.0005) {
+				let phase = fract(h / 0.02);
+				let dist = min(phase, 1.0 - phase);
+				let lineW = min(0.18, (gMag / 0.02) * 0.75);
+				if (dist < lineW) { shade *= 0.88 + 0.12 * (dist / lineW); }
+			}
+			col *= shade;
+			let dh = h - h0;
+			if (dh > 0.002) {
+				let a = min(0.32, (dh - 0.002) * 14.0);
+				col += (vec3<f32>(244.0, 206.0, 132.0) - col) * a;
+			} else if (dh < -0.002) {
+				let a = min(0.28, (-dh - 0.002) * 6.5);
+				col += (vec3<f32>(22.0, 58.0, 88.0) - col) * a;
+			}
+		}
+	}
+	return vec4<f32>(col / 255.0, 1.0) * i.color;
 }
 `,
+
 
 	withAlpha(rgb, alpha, out) {
 		out[0] = rgb[0];
@@ -208,7 +310,7 @@ struct VO {
 			this.cmdStart = new Int32Array(64);
 			this.cmdCount = new Int32Array(64);
 			this.cmdLen = 0;
-			this.u = new Float32Array(16);
+			this.u = new Float32Array(24);
 			this.rectPts = new Float32Array((WEBGPU.CORNER_SEGS + 1) * 8);
 			this.cScratch = new Uint8Array(4);
 			this.cScratch2 = new Uint8Array(4);
@@ -219,6 +321,11 @@ struct VO {
 			this.tVer = -1;
 			this.tView = '';
 			this.tEro = null;
+			this.hTex = null;
+			this.h0Tex = null;
+			this.bgHtex = null;
+			this.bglHtex = null;
+			this.hStage = null;
 			this.cw = 0;
 			this.ch = 0;
 			this.pipes = null;
@@ -227,14 +334,10 @@ struct VO {
 			this.format = '';
 			this.ubuf = null;
 			this.bgShared = null;
-			this.bglTex = null;
-			this.bgTex = null;
-			this.sampler = null;
 			this.msaaTex = null;
 			this.msaaView = null;
 			this.depthTex = null;
 			this.depthView = null;
-			this.terrainTex = null;
 			this.colorAttachment = {
 				view: null,
 				resolveTarget: null,
@@ -278,22 +381,18 @@ struct VO {
 						buffer: { type: 'uniform' },
 					}],
 				});
-				const bglTex = device.createBindGroupLayout({
-					entries: [
-						{
-							binding: 0,
-							visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-							buffer: { type: 'uniform' },
-						},
-						{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-						{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-					],
-				});
 				const modColor = device.createShaderModule({ code: WEBGPU.WGSL_COLOR });
 				const modGrad = device.createShaderModule({ code: WEBGPU.WGSL_GRADIENT });
-				const modTex = device.createShaderModule({ code: WEBGPU.WGSL_TEXTURE });
+				const modHtex = device.createShaderModule({ code: WEBGPU.WGSL_HTEX });
+				const bglHtex = device.createBindGroupLayout({
+					entries: [
+						{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+						{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+						{ binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+					],
+				});
+				const htexLayout = device.createPipelineLayout({ bindGroupLayouts: [bglHtex] });
 				const sharedLayout = device.createPipelineLayout({ bindGroupLayouts: [bglShared] });
-				const texLayout = device.createPipelineLayout({ bindGroupLayouts: [bglTex] });
 				const msaa = { count: 4, alphaToCoverageEnabled: false };
 				const keepFace = { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'keep' };
 				const invertFace = { compare: 'always', failOp: 'invert', depthFailOp: 'invert', passOp: 'invert' };
@@ -323,24 +422,18 @@ struct VO {
 					makePipe(sharedLayout, modColor, 'vsc', 'fsc', WEBGPU.COLOR_LAYOUT, stencilOnlyTarget, invertFace),
 					makePipe(sharedLayout, modColor, 'vsc', 'fsc', WEBGPU.COLOR_LAYOUT, stencilOnlyTarget, markFace),
 					makePipe(sharedLayout, modColor, 'vsc', 'fsc', WEBGPU.COLOR_LAYOUT, colorTarget, testClearFace),
-					makePipe(texLayout, modTex, 'vtc', 'ftc', WEBGPU.TEX_LAYOUT, colorTarget, keepFace),
+					makePipe(htexLayout, modHtex, 'vth', 'fth', WEBGPU.TEX_LAYOUT, colorTarget, keepFace),
 				];
-				this.ubuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+				this.bglHtex = bglHtex;
+				this.ubuf = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 				this.bgShared = device.createBindGroup({
 					layout: bglShared,
 					entries: [{ binding: 0, resource: { buffer: this.ubuf } }],
-				});
-				this.sampler = device.createSampler({
-					magFilter: 'linear',
-					minFilter: 'linear',
-					addressModeU: 'clamp-to-edge',
-					addressModeV: 'clamp-to-edge',
 				});
 				if (this.destroyed) {
 					device.destroy();
 					return false;
 				}
-				this.bglTex = bglTex;
 				this.device = device;
 				this.ctx = ctx;
 				this.format = format;
@@ -362,7 +455,8 @@ struct VO {
 			this.state = 'failed';
 			if (this.msaaTex) { this.msaaTex.destroy(); this.msaaTex = null; }
 			if (this.depthTex) { this.depthTex.destroy(); this.depthTex = null; }
-			if (this.terrainTex) { this.terrainTex.destroy(); this.terrainTex = null; }
+			if (this.hTex) { this.hTex.destroy(); this.hTex = null; }
+			if (this.h0Tex) { this.h0Tex.destroy(); this.h0Tex = null; }
 			if (this.ubuf) { this.ubuf.destroy(); this.ubuf = null; }
 			if (this.color.gpuBuf) { this.color.gpuBuf.destroy(); this.color.gpuBuf = null; }
 			if (this.tex.gpuBuf) { this.tex.gpuBuf.destroy(); this.tex.gpuBuf = null; }
@@ -408,33 +502,41 @@ struct VO {
 			if (mesh.bytes > 0) this.device.queue.writeBuffer(mesh.gpuBuf, 0, mesh.u8, 0, mesh.bytes);
 		}
 
-		// writeTexture uploads RGBA bytes directly without requiring RENDER_ATTACHMENT on terrainTex
-		uploadTerrain(img) {
+		// heights (and the erosion baseline) go up as raw f32 data; colouring is the HTEX fragment shader's job.
+		// rows are padded to the 256-byte writeTexture pitch rule in a reused staging buffer
+		uploadHeights(map, erosion) {
 			const device = this.device;
-			const w = img.width;
-			const h = img.height;
-			if (!this.terrainTex || this.terrainTex.width !== w || this.terrainTex.height !== h) {
-				if (this.terrainTex) this.terrainTex.destroy();
-				this.terrainTex = device.createTexture({
-					size: [w, h],
-					format: 'rgba8unorm',
-					usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-				});
-				this.bgTex = device.createBindGroup({
-					layout: this.bglTex,
+			const w = map.nx;
+			const hgt = map.ny;
+			if (!this.hTex || this.hTex.width !== w || this.hTex.height !== hgt) {
+				if (this.hTex) this.hTex.destroy();
+				if (this.h0Tex) this.h0Tex.destroy();
+				const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+				this.hTex = device.createTexture({ size: [w, hgt], format: 'r32float', usage });
+				this.h0Tex = device.createTexture({ size: [w, hgt], format: 'r32float', usage });
+				this.bgHtex = device.createBindGroup({
+					layout: this.bglHtex,
 					entries: [
 						{ binding: 0, resource: { buffer: this.ubuf } },
-						{ binding: 1, resource: this.terrainTex.createView() },
-						{ binding: 2, resource: this.sampler },
+						{ binding: 1, resource: this.hTex.createView() },
+						{ binding: 2, resource: this.h0Tex.createView() },
 					],
 				});
 			}
-			device.queue.writeTexture(
-				{ texture: this.terrainTex },
-				img.data,
-				{ bytesPerRow: w * 4, rowsPerImage: h },
-				{ width: w, height: h },
-			);
+			const pitchF = Math.ceil((w * 4) / 256) * 64;
+			const write = (tex, src) => {
+				if (pitchF === w) {
+					device.queue.writeTexture({ texture: tex }, src, { bytesPerRow: w * 4, rowsPerImage: hgt }, { width: w, height: hgt });
+					return;
+				}
+				const need = pitchF * hgt;
+				if (!this.hStage || this.hStage.length < need) this.hStage = new Float32Array(need);
+				const st = this.hStage;
+				for (let y = 0; y < hgt; y++) st.set(src.subarray(y * w, y * w + w), y * pitchF);
+				device.queue.writeTexture({ texture: tex }, st.subarray(0, need), { bytesPerRow: pitchF * 4, rowsPerImage: hgt }, { width: w, height: hgt });
+			};
+			write(this.hTex, map.heights);
+			write(this.h0Tex, erosion ? erosion.initialHeights : map.heights);
 		}
 
 		render(sim, view, opts) {
@@ -479,10 +581,10 @@ struct VO {
 			const texBuf = this.tex.gpuBuf;
 			for (let i = 0; i < this.cmdLen; i++) {
 				const p = pipeIds[i];
-				const isTex = p === WEBGPU.PIPE_TEX;
+				const isTex = p === WEBGPU.PIPE_HTEX;
 				if (p !== curPipe) {
 					pass.setPipeline(pipes[p]);
-					pass.setBindGroup(0, isTex ? this.bgTex : this.bgShared);
+					pass.setBindGroup(0, isTex ? this.bgHtex : this.bgShared);
 					curPipe = p;
 				}
 				const buf = isTex ? texBuf : colorBuf;
@@ -608,19 +710,23 @@ struct VO {
 			if (hasTerrain) {
 				const erosion = isErosion ? sim.erosion : null;
 				const mode = mapView === 'delta' && !erosion ? 'total' : mapView;
-				if (this.tMap !== sim.map || this.tVer !== sim.mapVersion || this.tView !== mode || this.tEro !== erosion || !this.terrainTex) {
-					const img = RENDER.ensureTerrainImage(sim.map, sim.mapVersion, mapView, erosion, isErosion);
-					this.uploadTerrain(img);
+				if (this.tMap !== sim.map || this.tVer !== sim.mapVersion || this.tEro !== erosion || !this.hTex) {
+					this.uploadHeights(sim.map, erosion);
 					this.tMap = sim.map;
 					this.tVer = sim.mapVersion;
-					this.tView = mode;
 					this.tEro = erosion;
 				}
+				this.tView = mode;
+				U[16] = mode === 'height' ? 0 : mode === 'total' ? 1 : mode === 'delta' ? 2 : 3;
+				U[17] = sim.map.nx;
+				U[18] = sim.map.ny;
+				U[19] = sim.map.tilt > 0 ? sim.map.tilt : 0;
+				U[20] = erosion ? 1 : 0;
 				const bw = x1 - x0;
 				const bh = y1 - y0;
 				const tStart = this.tex.n;
 				this.tex.fanUV(mx, my, pts, ptCount, x0, y0, 1 / bw, 1 / bh, C.white);
-				this.push(WEBGPU.PIPE_TEX, tStart, this.tex.n - tStart);
+				this.push(WEBGPU.PIPE_HTEX, tStart, this.tex.n - tStart);
 				const glaze = mapView === 'gradient' || mapView === 'delta'
 					? C.glazeLow
 					: isErosion
@@ -777,7 +883,8 @@ struct VO {
 				const tris = this.faceTris[g];
 				if (!tris || tris.length === 0) continue;
 				let fill;
-				if (isRiver) {
+				const labBubble = sim.scene === 'lab' && sim.friver[f] !== 1 && sim.farea[f] < 0.12 * sim.boxArea;
+				if (isRiver && !labBubble) {
 					const riverCell = sim.friver[f] === 1;
 					if (!riverCell && f !== hover) continue;
 					if (riverCell) {

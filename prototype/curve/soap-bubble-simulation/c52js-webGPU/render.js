@@ -445,7 +445,8 @@ const RENDER = {
 		for (let g = 0; g < groups.length; g++) {
 			const f = groups[g].face;
 			const loops = groups[g].loops;
-			if (isRiver) {
+			const labBubble = sim.scene === 'lab' && sim.friver[f] !== 1 && sim.farea[f] < 0.12 * sim.boxArea;
+			if (isRiver && !labBubble) {
 				const riverCell = sim.friver[f] === 1;
 				if (!riverCell && f !== hover) continue;
 				ctx.beginPath();
