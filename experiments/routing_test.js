@@ -124,4 +124,45 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	assert.equal(main.routeQ, undefined, 'routing: an undocked reach is never routed');
 }
 
+// 5) resistance: conductance falls with length and with curvature, and the junction hands
+// the less resistant loop the bigger share
+{
+	// equal arc (30 cells) and equal width: only the bend budget differs
+	const straightPts = [];
+	for (let i = 0; i <= 6; i++) straightPts.push([20 + i * 5, 20]);
+	const curlyPts = [[20, 20], [25, 20], [25, 25], [30, 25], [30, 30], [35, 30], [35, 35]];
+	const straight = mkReach(straightPts);
+	const curly = mkReach(curlyPts);
+	const cStraight = RIVER.channelConductance(straight.samples, 0, straight.samples.length - 1, RIVER.ROUGHNESS, 0);
+	const cCurly = RIVER.channelConductance(curly.samples, 0, curly.samples.length - 1, RIVER.ROUGHNESS, 0);
+	assert.ok(cCurly > 0 && cStraight > cCurly,
+		`resistance: a curly branch conducts less (${cCurly.toFixed(3)} < ${cStraight.toFixed(3)})`);
+	// same straight shape, twice the arc: length alone halves nothing but the square root
+	const longPts = [];
+	for (let i = 0; i <= 12; i++) longPts.push([20 + i * 5, 20]);
+	const long = mkReach(longPts);
+	const cLong = RIVER.channelConductance(long.samples, 0, long.samples.length - 1, RIVER.ROUGHNESS, 0);
+	assert.ok(cLong > 0 && cLong < cStraight * 0.75,
+		`resistance: a longer branch conducts less (${cLong.toFixed(3)} vs ${cStraight.toFixed(3)})`);
+
+	// two loops on one junction: the shorter, straighter one takes the bigger share
+	const through = mkReach([[20, 20], [30, 25], [40, 30], [50, 35], [60, 40], [70, 45]]);
+	const shortLoop = mkReach([[40, 30], [42, 40], [50, 44], [58, 40], [50, 35]]);
+	shortLoop.closed = true;
+	shortLoop.discharge = 0;
+	shortLoop.dock = { to: 0, first: true, last: true };
+	const longLoop = mkReach([[40, 30], [38, 44], [44, 54], [56, 54], [62, 44], [58, 34], [50, 35]]);
+	longLoop.closed = true;
+	longLoop.discharge = 0;
+	longLoop.dock = { to: 0, first: true, last: true };
+	const river2 = { reaches: [through, shortLoop, longLoop] };
+	RIVER.routeFlow(river2);
+	assert.ok(shortLoop.routeMouth && longLoop.routeMouth, 'resistance: both loops dock at the junction');
+	assert.ok(shortLoop.routeMouth.share > longLoop.routeMouth.share,
+		`resistance: the shorter loop takes the bigger share (${shortLoop.routeMouth.share.toFixed(3)} > ${longLoop.routeMouth.share.toFixed(3)})`);
+	const dipped = (through.routeDips || []).reduce((sum, dip) => sum + dip.q, 0);
+	assert.ok(Math.abs(dipped - (shortLoop.routeQ + longLoop.routeQ)) < 1e-12,
+		'resistance: the through path gives up exactly what the two loops took');
+}
+
 console.log('routing_fixtures=pass');

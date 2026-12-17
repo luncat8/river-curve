@@ -135,3 +135,68 @@ Two independent display faults, both measured with a 40k default-scene run
 - Watch the long-run leftover count: 19 cutoffs by 40k on the curved scene is far above the
   SP=4 build (0 by 40k). If it reads as clutter rather than meandering, raise
   `ELASTIC_SCALE` toward the equivalent 0.004 or widen the anti-kink before touching density.
+
+## Seventh pass — does the junction split follow hydraulic resistance?
+
+### Question
+Does water distribution between channels correspond to hydraulic resistance built from
+length, dH, curvature and width — and did the sixth pass's width work break or
+overcomplicate the connection?
+
+### What the node does today (`routeFlow` + `channelConductance`)
+`share = C_loop / (C_loop + C_span)` with `C = w·d^(5/3)/(n·√L)` — `LAW.referenceWidth`
+solved for Q over one unit of head. Two branches between the same two mouths see the same
+node head, so `Q_i = C_i·√dH` and **dH cancels in the share**: the split is already a pure
+resistance ratio. `dH` was previously only implicit; it is now in the arithmetic
+(`river.js` routeFlow) with the cancellation documented and a flat/adverse node head
+falling back to the same ratio rather than inventing one.
+
+Resistance inputs, before this pass: width ✓, depth ✓, roughness ✓, arc length ✓,
+**curvature ✗ (only via arc length)**, dH — cancels by construction ✓.
+
+### What was added
+`RIVER.BEND_LOSS = 0.5`: `channelConductance` now accumulates the total absolute turn of
+the span and prices it at `BEND_LOSS × w` of equivalent length per radian —
+`L_eff = L + BEND_LOSS·turn·w`. A curly branch of the same arc now conducts less than a
+straight one, which is the form loss a meander makes the water pay for.
+
+Measured effect on the default scene (same seed, 30k steps, one junction tracked over
+time): the first junction's share fell 0.0221 -> 0.0162, another 0.2475 -> 0.1929 —
+curly loops give up flow exactly as intended.
+
+### Did the sixth pass break the connection? (measured: no)
+- `share === C_loop/(C_loop+C_span)` to 4 decimals in every probed junction — the split is
+  exactly the conductance ratio, before and after.
+- The width **seed** (a cut channel takes its own discharge's width) is the user's own
+  principle, low discharge -> small width. The width **floor** at that reference binds at
+  0-2 stations out of 13 probed — it is a safety net, normally inactive, and it exists
+  because `applyWidth` fills banks by absolute volume, which drove a low-discharge reach to
+  `w ~ 1e-35` and `speed = q/(w*d)` to 2.34 (10x the through channel), which resized the
+  global `maxSpeed` until every path rendered dark.
+- Long-run health (`/tmp/health.js`, default scene, 60k steps, curvature build):
+
+  | step | reaches (open/closed) | junctions | maxShare | throughMinQ | speed | ledger |
+  |---|---|---|---|---|---|---|
+  | 0 | 1/0 | 0 | - | 2.00e-2 | 0.046..0.180 | 0 |
+  | 20000 | 1/3 | 1 | 0.016 | 2.00e-2 | 0..0.281 | 4.6e-13 |
+  | 30000 | 1/14 | 5 | 0.925 | 1.58e-2 | 0..0.338 | 4.6e-13 |
+  | 40000 | 1/15 | 5 | 0.260 | 1.85e-2 | 0..0.250 | 4.6e-13 |
+  | 60000 | 1/24 | 8 | 0.171 | 1.94e-2 | 0..0.214 | -4.6e-13 |
+
+  Exactly one open reach (source to sink) survives with essentially its full discharge at
+  every checkpoint, 24 docked leftovers carry their shares, speeds stay inside the through
+  channel's band (no ramp blow-up), and the ledger closes to 1e-12. The `maxShare 0.925`
+  row was a transient on an internal reach, not the main path; it fell back to 0.17-0.26.
+
+### Fixture
+`routing_test` case 5: equal-arc curly vs straight branches (curly conducts less), twice
+the arc (conducts less), and two loops on one junction where the shorter, straighter one
+takes the bigger share while the through path gives up exactly what the two loops took.
+
+### Open question for the next pass
+The absolute discharge is still imposed (source slider + shares); only the *split* is
+head/resistance derived. Also, a mouth's waterline does not match the node it docks to:
+the probed spans showed `dH_span ~ 0.0000` while the loop beside them showed 0.03, so the
+loop's own waterline is not the node head. That cancels out of the share today, but it
+means `dH` cannot yet drive the absolute flow — making `Q = C·√dH` at each node would need
+the mouth waterlines to agree first.

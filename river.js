@@ -16,6 +16,9 @@ const RIVER = {
 	SEED_WAVELENGTH: 96,
 	FP_CAP: 64,
 	MIGRATION_SMOOTH_PASSES: 2,
+	// junction conductance prices every radian of turn in channel-widths of extra length:
+	// form loss makes a curly branch resist more than a straight one of the same arc
+	BEND_LOSS: 0.5,
 	// reused so footprint rebuilds allocate nothing
 	poly: new Float64Array(16),
 	edge: new Float64Array(16),
@@ -1347,10 +1350,13 @@ const RIVER = {
 		}
 	},
 
-	// C = w·d^(5/3)/(n·√L): LAW.referenceWidth solved for Q over one unit of head, so a
-	// split by C runs on the same law that already sizes the channel. from/to select the
-	// span (the whole reach, or the target's channel between two mouths); minLen floors a
-	// contact path that is shorter than one weld cell.
+	// Branch conductance: LAW.referenceWidth solved for Q over one unit of head,
+	// C = w·d^(5/3)/(n·√L_eff), so a split by C runs on the same law that already sizes
+	// the channel. L_eff is the arc length plus the bend budget: every radian of turn
+	// costs BEND_LOSS channel-widths of equivalent length, which is how curvature enters
+	// the resistance — a curly branch carries less than a straight one of equal arc.
+	// from/to select the span (the whole reach, or the target's channel between two
+	// mouths); minLen floors a contact path shorter than one weld cell.
 	channelConductance(samples, from, to, roughness, minLen) {
 		const n = samples.length;
 		if (n < 2 || !(roughness > 0)) return 0;
@@ -1361,6 +1367,7 @@ const RIVER = {
 		let w = 0;
 		let d = 0;
 		let len = 0;
+		let turn = 0;
 		let count = 0;
 		for (let i = a; i <= b; i++) {
 			const s = samples[i];
@@ -1368,6 +1375,20 @@ const RIVER = {
 			d += s.d;
 			count++;
 			if (i < b) len += Math.hypot(samples[i + 1].x - s.x, samples[i + 1].y - s.y);
+			if (i > a && i < b) {
+				const p = samples[i - 1];
+				const q = samples[i + 1];
+				const ax = s.x - p.x;
+				const ay = s.y - p.y;
+				const bx = q.x - s.x;
+				const by = q.y - s.y;
+				const la = Math.hypot(ax, ay);
+				const lb = Math.hypot(bx, by);
+				if (la > 0 && lb > 0) {
+					const c = (ax * bx + ay * by) / (la * lb);
+					turn += Math.acos(c < -1 ? -1 : c > 1 ? 1 : c);
+				}
+			}
 		}
 		if (!count) return 0;
 		w /= count;
@@ -1375,7 +1396,7 @@ const RIVER = {
 		if (!(w > 0) || !(d > 0)) return 0;
 		if (len < minLen) len = minLen;
 		if (!(len > 0)) return 0;
-		return w * Math.pow(d, 5 / 3) / (roughness * Math.sqrt(len));
+		return w * Math.pow(d, 5 / 3) / (roughness * Math.sqrt(len + RIVER.BEND_LOSS * turn * w));
 	},
 
 	// does a point lie on the polyline within `limit`, looking only at the stations around
@@ -1478,7 +1499,17 @@ const RIVER = {
 				// the target's own channel between the mouths is the path the loop parallels;
 				// a single-mouth branch has no second contact, so it faces one weld cell
 				const cHere = RIVER.channelConductance(ts, sUp, sDown, target.roughness, RIVER.WELD);
-				const share = cHere > 0 ? cLoop / (cLoop + cHere) : 1;
+				// Both branches hang between the same two mouths, so the node head dH is the
+				// head on each of them: Q_i = C_i*sqrt(dH). The shared factor cancels in the
+				// share, which is why the split is a pure resistance ratio — but keeping dH in
+				// the arithmetic states what the share is a share of, and a flat or adverse
+				// node head falls back to that same ratio instead of inventing one.
+				const dH = ts[sUp].wl - ts[sDown].wl;
+				const root = dH > 0 ? Math.sqrt(dH) : 0;
+				const qLoop = cLoop * root;
+				const qSpan = cHere * root;
+				const share = qLoop + qSpan > 0 ? qLoop / (qLoop + qSpan)
+					: (cHere > 0 ? cLoop / (cLoop + cHere) : 1);
 				const qMouth = RIVER.routedQAt(target, sUp);
 				if (!(share > 0) || !(qMouth > 0)) continue;
 				let mouth = reach.routeMouth;
