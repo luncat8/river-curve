@@ -150,7 +150,7 @@ const RENDER = {
 		const overlay = scene.overlay || null;
 		const hasOverlay = !!(overlay && overlay.active);
 		const river = scene.river || null;
-		const needFactors = typeof BALANCE !== 'undefined' && (
+		const needFactors = !scene.shore && typeof BALANCE !== 'undefined' && (
 			BALANCE.isBalance(this.riverView) ||
 			(this.pointer.active && !this.hideTooltipOnce) ||
 			hasOverlay
@@ -163,7 +163,8 @@ const RENDER = {
 		}
 
 		this.lastRange.valid = false;
-		if (river) {
+		if (scene.shore) this.drawShores(ctx, scene.shore, fit);
+		else if (river) {
 			if (hasOverlay) this.drawOverlay(ctx, river, overlay, scene, fit);
 			else this.drawRiver(ctx, river, fit);
 		}
@@ -177,10 +178,10 @@ const RENDER = {
 		if (typeof BALANCE !== 'undefined' && (this.layers.grid || hasOverlay || (river && river.pasted))) {
 			this.drawScaleBar(ctx, fit);
 		}
-		if (typeof BALANCE !== 'undefined' && river && this.width >= 300) {
+		if (!scene.shore && typeof BALANCE !== 'undefined' && river && this.width >= 300) {
 			this.drawLegend(ctx, scene);
 		}
-		if (this.pointer.active && !this.hideTooltipOnce) {
+		if (!scene.shore && this.pointer.active && !this.hideTooltipOnce) {
 			const hover = this.findHover(scene, fit);
 			if (hover) this.drawHoverHighlight(ctx, hover, scene, fit);
 			this.drawTooltip(ctx, scene, fit, hover);
@@ -732,6 +733,35 @@ const RENDER = {
 				ctx.restore();
 			}
 		}
+	},
+
+	drawShores(ctx, shore, fit) {
+		const reaches = shore.reaches;
+		ctx.save();
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.lineWidth = 2;
+		for (let r = 0; r < reaches.length; r++) {
+			const bank = reaches[r];
+			if (bank.n < 2) continue;
+			ctx.strokeStyle = '#60d5c2';
+			ctx.beginPath();
+			for (let i = 0; i < bank.n; i++) {
+				const x = fit.x + bank.leftX[i] * fit.scale;
+				const y = fit.y + bank.leftY[i] * fit.scale;
+				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+			}
+			ctx.stroke();
+			ctx.strokeStyle = '#f0bc6b';
+			ctx.beginPath();
+			for (let i = 0; i < bank.n; i++) {
+				const x = fit.x + bank.rightX[i] * fit.scale;
+				const y = fit.y + bank.rightY[i] * fit.scale;
+				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+			}
+			ctx.stroke();
+		}
+		ctx.restore();
 	},
 
 	drawRiver(ctx, river, fit) {

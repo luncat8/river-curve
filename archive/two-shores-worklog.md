@@ -5,4 +5,13 @@
 - validation: L0 `node --check` passed; mode adapter and DOM smoke passed; L2 full `experiments/*_test.js` plus `dom_smoke.js` passed (22 scripts; topology, sediment ledgers, render and UI fixtures clean); `git diff --check` clean.
 - decisions: kept the river/terrain state untouched across selection; exposed the future mode without presenting the Central-line solver as a Two-shore solver.
 - pitfalls: Two shores is deliberately scaffold-only at this checkpoint; its geometry and water solver are not implemented.
-- next: implement independently owned bank geometry and candidate validation, then wire shore rendering without changing Central-line math.
+- next: add independently owned bank geometry, candidate validation, and shore rendering without changing Central-line math.
+
+## plan-two-shores — explicit initial bank geometry (2026-12-18)
+
+- changed: `shores.js` (feature) — seeded per-reach left/right coordinate arrays from sample normals and half-width; `mode.js`, `main.js`, `render.js`, `index.html` (feature) — refresh seed on world rebuild and render explicit banks without rendering the central-line path in Two shores.
+- changed: `AGENTS.md`, `experiments/dom_smoke.js`, `experiments/mode_selector_test.js` (ownership and fixtures).
+- validation: L0/L1 plus full L2 suite passed; explicit bank offset equals `w/2`; Central-line still uses its existing step/render path; `git diff --check` clean.
+- decisions: keep bank geometry as independent typed-array polylines; Two shores currently has seeded, static banks only, with flow/topology evolution deliberately not claimed.
+- pitfalls: seed projection is a starting correspondence only; contact welding, crossings, stable identities, and conserved flow/sediment remain open.
+- next: implement constant-arc sampling and transactional crossing-free bank updates, then route shared Q/load onto those sections.

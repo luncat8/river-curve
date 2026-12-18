@@ -20,7 +20,7 @@ const APP = {
 	},
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
-	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
+	scene: { map: null, river: null, shore: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
 	speed: 1,
 	paused: false,
 	steps: 0,
@@ -131,11 +131,12 @@ function rebuildOverlay(autoPlace) {
 function draw() {
 	APP.scene.map = activeMap();
 	APP.scene.river = activeRiver();
+	APP.scene.shore = MODE.geometry();
 	APP.scene.dt = APP.dt;
 	APP.scene.depth = APP.scene.map ? (APP.scene.map.depth || APP.depth) : APP.depth;
-	APP.scene.overlay = APP.overlay;
-	APP.scene.strokes = APP.strokes;
-	APP.scene.current = APP.current;
+	APP.scene.overlay = MODE.active === 'central-line' ? APP.overlay : null;
+	APP.scene.strokes = MODE.active === 'central-line' ? APP.strokes : null;
+	APP.scene.current = MODE.active === 'central-line' ? APP.current : null;
 	RENDER.draw(APP.scene);
 	if (APP.pasted) {
 		APP.scene.map = APP.map;
@@ -301,7 +302,7 @@ function advance() {
 }
 
 function setSolverMode(id) {
-	if (!MODE.select(id)) return;
+	if (!MODE.select(id, APP.scene.river)) return;
 	APP.lastTime = 0;
 	APP.accumulator = 0;
 	UI.setSegmentValue('solver-mode', MODE.active);
@@ -390,6 +391,7 @@ function buildWorld() {
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
+	MODE.refresh(APP.scene.river);
 }
 
 function digDrawnIntoSim(button) {

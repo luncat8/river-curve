@@ -8,13 +8,22 @@ const MODE = {
 		{ id: 'two-shores', label: 'Two shores' },
 	],
 
-	select(id) {
+	select(id, river) {
 		for (const option of this.options) {
 			if (option.id !== id) continue;
 			this.active = id;
+			if (id === 'two-shores') SHORE.seed(river);
 			return true;
 		}
 		return false;
+	},
+
+	refresh(river) {
+		if (this.active === 'two-shores') SHORE.seed(river);
+	},
+
+	geometry() {
+		return this.active === 'two-shores' ? SHORE.current : null;
 	},
 
 	step(map, river, dt, dnMax, options) {
@@ -26,7 +35,7 @@ const MODE = {
 	note() {
 		if (this.active === 'central-line')
 			return 'Central-line solver active.';
-		return 'Two shores is scaffold-only: the canvas is a frozen Central-line snapshot. Switch back to resume simulation.';
+		return 'Two-shore bank curves are seeded from the current reach; flow and bank evolution are not active yet.';
 	},
 };
 
