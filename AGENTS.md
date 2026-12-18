@@ -56,6 +56,7 @@ getObj().data().action()
 	bed.js     — owns the connection-map minimum path and the monotone initial channel dig. edit for path search rules, grade floor, channel band width.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
+	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.
 	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.

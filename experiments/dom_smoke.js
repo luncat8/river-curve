@@ -133,6 +133,9 @@ assert.equal(app.map.tilt, 0.2, 'boot seeds the live tilt in height units');
 assert.equal(app.scene.map, app.map, 'scene points at the live map');
 assert.equal(app.scene.river.reaches.length, 1, 'boot creates one centerline reach');
 assert.ok(app.scene.river.reaches[0].samples.length > 2, 'reach has sampled geometry');
+assert.equal(vm.runInContext('MODE.active', scope), 'central-line', 'solver selector defaults to central-line');
+assert.match(vm.runInContext('UI.rows.get("mode-note").textContent', scope), /Central-line solver active/);
+
 for (const sample of app.scene.river.reaches[0].samples) {
 	assert.ok(Number.isFinite(sample.kappa), 'centerline curvature is finite');
 	assert.ok(Number.isFinite(sample.speed), 'section speed is finite');
@@ -160,6 +163,16 @@ assert.equal(sliders.length, 27, 'panel has 14 sim, 8 loop and 5 draw/overlay sl
 assert.equal(checkboxes.length, 13, 'layout has 8 layer, 3 loop, recycle and compare checkboxes');
 const findButton = label => buttons.find(button => button.textContent === label);
 const rowInput = id => vm.runInContext(`UI.rows.get(${JSON.stringify(id + '-input')})`, scope);
+
+const modeSteps = app.steps;
+findButton('Two shores').dispatch('click');
+assert.equal(vm.runInContext('MODE.active', scope), 'two-shores', 'solver selector enters Two shores');
+assert.match(vm.runInContext('UI.rows.get("mode-note").textContent', scope), /frozen Central-line snapshot/);
+vm.runInContext('advance()', scope);
+assert.equal(app.steps, modeSteps, 'scaffold-only mode leaves central-line simulation state frozen');
+findButton('Central-line').dispatch('click');
+assert.equal(vm.runInContext('MODE.active', scope), 'central-line', 'Central-line remains selectable');
+assert.match(vm.runInContext('UI.rows.get("mode-note").textContent', scope), /Central-line solver active/);
 
 findButton('Width').dispatch('click');
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'width', 'width button selects width-as-color view');

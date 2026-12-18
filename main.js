@@ -296,8 +296,23 @@ function advance() {
 	if (APP.pasted) clearPasted();
 	if (!APP.scene.river) return;
 	APP.stepOptions.recycle = APP.recycle;
-	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX, APP.stepOptions);
+	if (!MODE.step(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX, APP.stepOptions)) return;
 	APP.steps++;
+}
+
+function setSolverMode(id) {
+	if (!MODE.select(id)) return;
+	APP.lastTime = 0;
+	APP.accumulator = 0;
+	UI.setSegmentValue('solver-mode', MODE.active);
+	const note = UI.rows.get('mode-note');
+	if (note) note.textContent = MODE.note();
+	if (MODE.active === 'central-line') startLoop();
+	else if (APP.frameId && typeof cancelAnimationFrame === 'function') {
+		cancelAnimationFrame(APP.frameId);
+		APP.frameId = 0;
+	}
+	draw();
 }
 
 function mapSize() {
@@ -761,6 +776,15 @@ function wire() {
 			{ id: 'reset', label: 'Reset', onClick: () => { buildWorld(); rebuildOverlay(true); draw(); renderDataTab(false); } },
 		],
 	});
+	UI.segment({
+		id: 'solver-mode',
+		label: 'Solver mode',
+		value: MODE.active,
+		options: MODE.options,
+		onInput: setSolverMode,
+	});
+	const modeNote = UI.box('mode-note', 'note');
+	modeNote.textContent = MODE.note();
 	UI.segment({
 		id: 'scene',
 		label: 'Scene',
