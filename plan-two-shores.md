@@ -4,6 +4,14 @@
 
 Two explicit left/right bank curves are the physical-bank model. No stored centerline, standalone distribution node or visible circle in normal operation. Junction flow uses a wet face/control volume derived from existing shores. This track can be implemented in parallel with the other modes after the shared flow/GUI contracts are ready.
 
+## Water authority and mode integration
+
+- The two banks are the authoritative water boundary: the connected corridor between them is the waterway. Do not infer its shores from `ground < water level` or rebuild the waterway from a wet-mask contour. This distinguishes Two shores from Water body mode, where the wet region is authoritative and shores are extracted from it.
+- The heightmap is the mutable substrate beneath and outside the channel, not a second water-presence mask. Bank/bed erosion and deposition update `MAP` through measured cut/fill; the shared water discharge and transported sediment determine the local rates and direction of shore change. Keep water flow, bank sediment, and terrain-height ledgers explicit and mutually consistent.
+- Begin with a thin mode interface and a selector in the existing single-page studio. Central-line remains the initial/default mode and stays selectable with its existing solver path unchanged. Add Two shores as a separate adapter; share the existing UI, `LAW`, `MAP`, `BALANCE`, and `RENDER` contracts rather than branching or copying their math. Mode selection changes the active solver/geometry state only; terrain reset and live terrain changes remain separate operations. Do not add placeholder pages or implement deferred modes in this stage.
+- Keep `index.html` as the sole entry point and script-order owner. Put selector controls in the shared studio UI and keep boot/selection wiring in the existing composer; mode-specific state and behavior belong to their feature owner. Use classic scripts and globals, call cross-file behavior only inside functions, and preserve the renderer's geometry-only role.
+- The `c52js-webGPU` soap-film prototype is a conceptual reference for explicit bank edges and bank-local sediment exchange. Its gas/pressure law, particles, WebGPU path, constants, and topology deletion/normalization behavior are not part of this mode and must not be copied as the water solver.
+
 ## Geometry
 
 - Represent banks as continuous curves sampled at arc length, with stable IDs and explicit topology. Only adjacent samples/edges are exempt from intersection tests.
@@ -25,13 +33,15 @@ Two explicit left/right bank curves are the physical-bank model. No stored cente
 
 ## Implementation
 
-1. Implement bank sampling, correspondence, contact and crossing resolution.
-2. Extract wet faces and junction flux interfaces without a standalone distribution entity.
-3. Connect shared flow, erosion and sediment contracts; preserve IDs and history through topology changes.
-4. Add deterministic contact, crossing, merge/split, narrow-width and nested/closed fixtures.
+1. Define the minimal mode adapter and add the shared UI selector for `Central-line` and `Two shores`. Keep Central-line as the default and route its selection to the unchanged solver/render path. Validate switching both ways before adding shore behavior.
+2. Implement bank sampling, correspondence, contact and crossing resolution.
+3. Extract wet faces and junction flux interfaces without a standalone distribution entity.
+4. Connect shared flow, erosion and sediment contracts; preserve IDs and history through topology changes.
+5. Add deterministic contact, crossing, merge/split, narrow-width and nested/closed fixtures.
 
 ## Acceptance
 
+- The selector starts in Central-line; switching to Two shores and back leaves the central-line solver, state, and rendered result unchanged. Both modes use the same page, controls, and render pipeline; no separate mode or preset page is introduced.
 - No unresolved crossings; contact can reach zero without a positive floor or NaN. Validate a candidate against the previous committed coverage, not its own shortened shores; preserve source/outlet coverage and reject/halve an invalid update without losing load.
 - Junctions conserve Q and sediment; no visible distribution circle or stored centerline in normal operation. Split/merge rollback must restore topology (and the parent's edge position) and parent lifetime erosion/deposition (archive `sumEro`/`sumDep` when a parent is consumed); transfer load once and scale retry erosion/deposition by the accepted displacement factor. Compare graph objects by identity, not string form, in failing assertions.
 - Banks and residual water survive dry/blocked states. With sediment-free water and sustained curvature/head, constant-Q erosion has no width cap and its drive tends toward zero; sediment picked up in the reach can deposit and cause local narrowing. Remapping must retain sediment on pruned sections rather than silently dropping it. Make the arc grid follow length at constant spacing; when a few pairs are missing, interpolate across the gap rather than permanently coarsening the grid, and never reconstruct a missing band by widening `ds`.
