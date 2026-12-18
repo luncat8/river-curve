@@ -136,19 +136,39 @@ assert.deepEqual(tiltedHeight, flatHeight, 'height view ignores tilt');
 
 // river views consume reach metrics; each mode must produce distinct segment colors
 const samples = [
-	{ x: 10, y: 10, w: 2, d: 0.05, load: 0.1, speed: 1, kappa: 0 },
-	{ x: 12, y: 12, w: 4, d: 0.05, load: 0.2, speed: 2, kappa: 0.1 },
-	{ x: 14, y: 10, w: 8, d: 0.05, load: 0.3, speed: 3, kappa: -0.2 },
+	{ x: 10, y: 10, w: 2, d: 0.05, q: 0.01, load: 0.1, speed: 1, kappa: 0 },
+	{ x: 12, y: 12, w: 4, d: 0.05, q: 0.04, load: 0.2, speed: 2, kappa: 0.1 },
+	{ x: 14, y: 10, w: 8, d: 0.05, q: 0.08, load: 0.3, speed: 3, kappa: -0.2 },
 ];
 const riverScene = { map: makeMap(), river: { reaches: [{ samples }] } };
 
-for (const view of ['speed', 'sediments', 'width', 'curvature']) {
+for (const view of ['speed', 'sediments', 'width', 'q', 'curvature']) {
 	resetCalls();
 	assert.ok(RENDER.setRiverView(view));
 	RENDER.draw(riverScene);
 	const segmentStrokes = calls.strokes;
 	assert.equal(segmentStrokes.length, 2, `${view} draws one stroke per segment`);
 	assert.notEqual(segmentStrokes[0].style, segmentStrokes[1].style, `${view} colors segments by metric`);
+}
+// live q and width anchor to [0, 0.08+] and [0, 10+] so changing samples[0] does not flash downstream colors
+const pulseSamples = [
+	{ x: 10, y: 10, w: 2, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+	{ x: 12, y: 12, w: 2, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+	{ x: 14, y: 14, w: 2, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+];
+for (const view of ['q', 'width']) {
+	resetCalls();
+	RENDER.setRiverView(view);
+	RENDER.draw({ map: makeMap(), river: { reaches: [{ samples: pulseSamples }] } });
+	const tailBefore = calls.strokes[1].style;
+	pulseSamples[0].q = 0.08;
+	pulseSamples[0].w = 8;
+	resetCalls();
+	RENDER.draw({ map: makeMap(), river: { reaches: [{ samples: pulseSamples }] } });
+	assert.equal(calls.strokes[1].style, tailBefore, `${view} downstream segment color stays unchanged when inlet spikes`);
+	assert.notEqual(calls.strokes[0].style, tailBefore, `${view} inlet segment color changes when inlet spikes`);
+	pulseSamples[0].q = 0.02;
+	pulseSamples[0].w = 2;
 }
 // remnants render via drawRemnants (muted brown) even when banks are off
 resetCalls();

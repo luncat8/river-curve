@@ -128,12 +128,15 @@ const RIVER = {
 			w: 0,
 			d: RIVER.DEPTH,
 			q: RIVER.DISCHARGE,
+			qBase: RIVER.DISCHARGE,
+			qRef: -1,
 			load: 0,
 			speed: 0,
 			kappa: 0,
 			kappaEff: 0,
 			wl: 0,
 			slope: 0,
+			slopeRef: 0,
 			wRef: 0,
 			wExcess: 0,
 			dnL: 0,
@@ -176,10 +179,14 @@ const RIVER = {
 			const sample = samples[i];
 			const ref = LAW.referenceWidth(q, sample.d, sample.slope, reach.roughness);
 			sample.q = q;
+			sample.qBase = q;
+			sample.qRef = q;
+			sample.slopeRef = sample.slope > LAW.MIN_SLOPE ? sample.slope : 0;
 			sample.wRef = ref;
 			sample.w = ref > 0 ? ref : RIVER.DEFAULT_WIDTH;
 			sample.wExcess = sample.w - sample.wRef;
 		}
+		reach.qSeeded = true;
 		RIVER.buildFootprints(map, reach);
 	},
 
@@ -415,6 +422,13 @@ const RIVER = {
 		v.wExcess = v.w - v.wRef;
 		v.d = (a.d + b.d) * 0.5;
 		v.q = (a.q + b.q) * 0.5;
+		v.qBase = ((a.qBase >= 0 ? a.qBase : a.q) + (b.qBase >= 0 ? b.qBase : b.q)) * 0.5;
+		v.qRef = a.qRef >= 0 && b.qRef >= 0
+			? (a.qRef + b.qRef) * 0.5
+			: (a.qRef >= 0 ? a.qRef : (b.qRef >= 0 ? b.qRef : v.q));
+		v.slopeRef = a.slopeRef > 0 && b.slopeRef > 0
+			? (a.slopeRef + b.slopeRef) * 0.5
+			: (a.slopeRef > 0 ? a.slopeRef : b.slopeRef);
 		v.wl = (a.wl + b.wl) * 0.5;
 		v.slope = (a.slope + b.slope) * 0.5;
 		v.joint = false;
@@ -444,8 +458,91 @@ const RIVER = {
 
 	// live geometry/terrain/tilt refresh: spacing, normals, monotone waterline, slopes, footprints.
 	// Reach discharge needs a positive outlet head; pooled sections keep that discharge instead of trapping
-	// flow at Q=0. Wet width is persistent: it moves only by Q/tilt reference deltas (respond) and bank
-	// displacements, never by snapping to the local slope.
+	tiltScratch: null,
+
+	// Mean positive slope across the whole reach, floored at MIN_SLOPE so isolated flat
+	// pool lips cannot inflate Q/roughness/tilt width deltas via 1/sqrt(MIN_SLOPE).
+	reachSlope(samples) {
+		const n = samples.length;
+		if (n < 2) return LAW.MIN_SLOPE;
+		const head = samples[0].wl - samples[n - 1].wl;
+		const len = samples[n - 1].s - samples[0].s;
+		const s = head > 0 && len > 0 ? head / len : 0;
+		return s > LAW.MIN_SLOPE ? s : LAW.MIN_SLOPE;
+	},
+
+	// Anchored reference slope used for Q/roughness width deltas at one station. Recovering it
+	// lazily from (q, n, wRef) matches legacy/manually-seeded stations with zero jump; flooring
+	// by sReach bounds delta when a station was seeded on a local flat.
+	sampleSlopeRef(s, q, n, sReach) {
+		if (!(s.slopeRef > 0)) {
+			if (s.wRef > 0 && q > 0 && s.d > 0 && n > 0) {
+				const k = q * n / (Math.pow(s.d, 5 / 3) * s.wRef);
+				s.slopeRef = k * k;
+			} else {
+				s.slopeRef = s.slope > sReach ? s.slope : sReach;
+			}
+		}
+		return s.slopeRef > sReach ? s.slopeRef : sReach;
+	},
+
+	// Shift s.w and s.wRef strictly by the symmetric Manning-reference delta for (qRef->qNew,
+	// nOld->nNew) at the anchored slopeRef. Local pool-lip slope drift never enters the delta,
+	// so Q/roughness changes never dump stale slope debt and preserve wExcess.
+	syncWidthForFlow(s, qNew, nOld, nNew, sReach) {
+		const qOld = s.qRef >= 0 ? s.qRef : qNew;
+		if (qOld === qNew && nOld === nNew) {
+			s.qRef = qNew;
+			return;
+		}
+		const qAnchor = qOld > 0 ? qOld : qNew;
+		const nAnchor = nOld > 0 ? nOld : nNew;
+		const sRef = RIVER.sampleSlopeRef(s, qAnchor, nAnchor, sReach);
+		const oldRef = qOld > 0 ? LAW.referenceWidth(qOld, s.d, sRef, nOld) : 0;
+		const newRef = qNew > 0 ? LAW.referenceWidth(qNew, s.d, sRef, nNew) : 0;
+		const delta = newRef - oldRef;
+		s.qRef = qNew;
+		if (!delta) return;
+		s.wRef = s.wRef + delta > 0 ? s.wRef + delta : 0;
+		s.w = LAW.widthAfterReferenceChange(s.w, oldRef, newRef, sRef);
+		s.wExcess = s.w - s.wRef;
+	},
+
+	// Project undipped s.qBase minus routeDips onto effective s.q, and optionally shift wet
+	// width for stations whose effective discharge changed. Zero-head open reaches hold stored
+	// width/qRef instead of contracting to zero (and avoid double-adding when head returns).
+	applyReachFlow(reach, respondWidth) {
+		const samples = reach.samples;
+		const n = samples.length;
+		if (!n) return;
+		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
+		const hasHead = reach.closed || head > 0;
+		const easing = reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1;
+		const doWidth = !!(respondWidth && hasHead && !easing);
+		const dips = reach.routeDips;
+		const dipCount = dips ? dips.length : 0;
+		const sReach = doWidth ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
+		const rough = reach.roughness;
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			const base = s.qBase >= 0 ? s.qBase : (s.q >= 0 ? s.q : 0);
+			let q = base;
+			for (let k = 0; k < dipCount; k++) {
+				const dip = dips[k];
+				if (i >= dip.from && i <= dip.to) q -= dip.q;
+			}
+			s.q = q > 0 ? q : 0;
+			if (doWidth) RIVER.syncWidthForFlow(s, s.q, rough, rough, sReach);
+			else if (!(s.qRef >= 0) && hasHead) s.qRef = s.q;
+		}
+	},
+
+	// Update geometry, waterline, slopes, and effective local discharge (qBase minus dips).
+	// Once a reach is seeded (qSeeded), only its inlet node samples[0].qBase takes the boundary
+	// discharge here; downstream stations receive changes via WATER.advectFlow. Unseeded reaches
+	// (e.g. a freshly routed test fixture or revived remnant) fill uniformly on first refresh.
+	// Wet width is persistent: it moves only by symmetric Q/roughness/tilt deltas and bank
+	// displacements, never by snapping to stale local slope.
 	refresh(map, reach, respond) {
 		if (map && map.nx > 0 && map.ny > 0) {
 			RIVER.MAP_NX = map.nx;
@@ -458,52 +555,39 @@ const RIVER = {
 		RIVER.updateSlopes(samples);
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		// routeFlow owns q for a reach it routed: a docked leftover is driven by the
+		// routeFlow owns inlet q for a reach it routed: a docked leftover is driven by the
 		// junction node, not by its own head, which is flat across a mouth by construction.
-		// A reach refreshed outside the river step keeps the old rule — discharge behind a
-		// positive head. The junction dip then takes the loop's share out of the stations
-		// between the mouths, so the through path keeps only what the loop does not take.
-		const q = reach.routeQ === undefined ? (head > 0 ? reach.discharge : 0) : reach.routeQ;
-		for (let i = 0; i < n; i++) samples[i].q = q;
-		const dips = reach.routeDips;
-		if (dips) {
-			for (let k = 0; k < dips.length; k++) {
-				const dip = dips[k];
-				for (let i = dip.from; i <= dip.to && i < n; i++) {
-					const s = samples[i];
-					s.q = s.q > dip.q ? s.q - dip.q : 0;
-				}
+		const qIn = reach.routeQ === undefined ? (head > 0 ? reach.discharge : 0) : reach.routeQ;
+		if (n > 0) {
+			if (!reach.qSeeded) {
+				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
+			} else if (!reach.closed && !(head > 0)) {
+				for (let i = 0; i < n; i++) samples[i].qBase = 0;
+			} else {
+				samples[0].qBase = qIn;
 			}
 		}
-		for (let i = 0; i < n; i++) {
-			const s = samples[i];
-			// wet width only answers to a reach that actually falls toward its outlet. A
-			// station whose slope is only positive through the MIN_SLOPE floor is a pool:
-			// sizing it off the floor asks for a channel tens of cells wide (q=0.06 at the
-			// floor is 79 cells), so it keeps the width it already has instead.
-			if (!respond || !(head > 0) || !(s.q > 0) || s.slope < LAW.MIN_SLOPE) continue;
-			if (reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1) continue;
-			const oldRef = s.wRef;
-			const ref = LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness);
-			s.w = LAW.widthAfterReferenceChange(s.w, oldRef, ref, s.slope);
-			s.wRef = ref;
-		}
-		// A leftover the junction drives on its own share carries the width of that share.
-		// The excess it was born with belongs to the channel it was cut from, and letting it
-		// run narrower than its own reference drives speed = q/(w*d) to an unbounded spike
-		// that resizes the colour ramp until every other water path reads as deleted.
+		RIVER.applyReachFlow(reach, respond || reach.qSeeded);
+		// A leftover the junction drives on its own share carries the width of that share,
+		// evaluated at its anchored slopeRef (floored by reach-mean slope) so a flat pool lip
+		// inside a cut-off loop never balloons. Letting it run narrower than its own reference
+		// drives speed = q/(w*d) to an unbounded spike that resizes the colour ramp.
 		if (reach.closed && reach.routeQ > 0) {
 			const blend = RIVER.WIDTH_SEED_BLEND;
 			const seeding = !reach.widthSeeded;
+			const sReach = RIVER.reachSlope(samples);
 			let stillWide = false;
 			for (let i = 0; i < n; i++) {
 				const s = samples[i];
 				if (!(s.q > 0)) continue;
-				const ref = s.slope >= LAW.MIN_SLOPE ? LAW.referenceWidth(s.q, s.d, s.slope, reach.roughness) : s.wRef;
+				const qAnchor = s.qRef > 0 ? s.qRef : s.q;
+				const sRef = RIVER.sampleSlopeRef(s, qAnchor, reach.roughness, sReach);
+				const ref = LAW.referenceWidth(s.q, s.d, sRef, reach.roughness);
 				if (!(ref > 0)) continue;
 				if (s.w < ref) {
 					s.w = ref;
 					s.wRef = ref;
+					s.qRef = s.q;
 				} else if (seeding && blend > 0) {
 					if (blend >= 1 || s.w <= ref * 1.02) {
 						s.w = ref;
@@ -512,6 +596,7 @@ const RIVER = {
 						if (s.w > ref * 1.02) stillWide = true;
 					}
 					s.wRef = ref;
+					s.qRef = s.q;
 				}
 			}
 			if (seeding && (!stillWide || blend <= 0 || blend >= 1)) reach.widthSeeded = true;
@@ -521,28 +606,87 @@ const RIVER = {
 		return reach;
 	},
 
-	// Q change: wet width moves by the Manning-reference delta; eroded excess is preserved.
-	// A leftover is live water: it carries whatever routing gives it at the junction, and
-	// the slider's discharge stands until the next routeFlow works out that share.
+	// Source Q change on an open reach: updates only the source boundary (samples[0].qBase);
+	// WATER.advectFlow carries the change downstream. Closed/docked leftovers are driven by
+	// routeFlow at their mouth and are never turned into independent sources.
 	setReachQ(map, reach, q) {
-		reach.discharge = q;
-		reach.routeQ = undefined;
-		if (reach.routeDips) reach.routeDips.length = 0;
-		RIVER.refresh(map, reach, true);
+		if (!reach || reach.closed) return reach;
+		const nextQ = q > 0 ? q : 0;
+		reach.discharge = nextQ;
+		const samples = reach.samples;
+		if (samples && samples.length) {
+			const head = samples.length > 1 ? samples[0].wl - samples[samples.length - 1].wl : 0;
+			const qIn = head > 0 ? nextQ : 0;
+			if (!reach.qSeeded) {
+				for (let i = 0; i < samples.length; i++) {
+					samples[i].qBase = samples[i].q >= 0 ? samples[i].q : 0;
+				}
+				reach.qSeeded = true;
+			}
+			samples[0].qBase = qIn;
+		}
+		RIVER.refresh(map, reach, false);
+		if (typeof LAW !== 'undefined') LAW.updateReach(reach);
 		return reach;
 	},
 
-	// roughness change: same reference-width response as Q; the live sections keep excess history
+	// roughness change: bed property applies along the whole reach via the anchored slopeRef
+	// delta; live sections keep eroded excess history without dumping stale slope drift.
 	setRoughness(map, reach, n) {
+		const nOld = reach.roughness;
 		reach.roughness = n;
-		RIVER.refresh(map, reach, true);
+		if (n !== nOld) {
+			const samples = reach.samples;
+			const head = samples.length > 1 ? samples[0].wl - samples[samples.length - 1].wl : 0;
+			if (head > 0 || reach.closed) {
+				const sReach = RIVER.reachSlope(samples);
+				for (let i = 0; i < samples.length; i++) {
+					const s = samples[i];
+					if (s.q > 0) RIVER.syncWidthForFlow(s, s.q, nOld, n, sReach);
+				}
+			}
+		}
+		RIVER.refresh(map, reach, false);
+		if (typeof LAW !== 'undefined') LAW.updateReach(reach);
 		return reach;
 	},
 
-	// live tilt change: slope and reference width move, wet width follows the reference delta
+	// live tilt change: shifts wet width by the slope-only Manning delta between each station's
+	// pre-tilt and post-tilt slopes (both floored by reach-mean slope), avoiding stale-slope dumps.
 	setTilt(map, reach, tilt) {
+		const samples = reach.samples;
+		const n = samples.length;
+		const sReachOld = RIVER.reachSlope(samples);
+		let prevSlopes = RIVER.tiltScratch;
+		if (!prevSlopes || prevSlopes.length < n) prevSlopes = RIVER.tiltScratch = new Float64Array(n);
+		for (let i = 0; i < n; i++) prevSlopes[i] = samples[i].slope;
 		map.tilt = tilt;
-		RIVER.refresh(map, reach, true);
+		CURVE.measureSpacing(samples);
+		CURVE.updateNormals(samples);
+		RIVER.updateWaterline(map, samples);
+		RIVER.updateSlopes(samples);
+		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
+		const sReachNew = RIVER.reachSlope(samples);
+		if (head > 0) {
+			for (let i = 0; i < n; i++) {
+				const s = samples[i];
+				if (!(s.q > 0) || prevSlopes[i] < LAW.MIN_SLOPE || s.slope < LAW.MIN_SLOPE) continue;
+				const sOld = prevSlopes[i] > sReachOld ? prevSlopes[i] : sReachOld;
+				const sNew = s.slope > sReachNew ? s.slope : sReachNew;
+				const baseRef = RIVER.sampleSlopeRef(s, s.qRef > 0 ? s.qRef : s.q, reach.roughness, sReachOld);
+				const nextRefSlope = baseRef * (sNew / sOld);
+				const oldRef = LAW.referenceWidth(s.q, s.d, baseRef, reach.roughness);
+				const newRef = LAW.referenceWidth(s.q, s.d, nextRefSlope, reach.roughness);
+				const delta = newRef - oldRef;
+				s.wRef = s.wRef + delta > 0 ? s.wRef + delta : 0;
+				s.w = LAW.widthAfterReferenceChange(s.w, oldRef, newRef, nextRefSlope);
+				s.slopeRef = nextRefSlope;
+				s.qRef = s.q;
+				s.wExcess = s.w - s.wRef;
+			}
+		}
+		RIVER.refresh(map, reach, false);
+		if (typeof LAW !== 'undefined') LAW.updateReach(reach);
 		return reach;
 	},
 
@@ -1272,8 +1416,17 @@ const RIVER = {
 			v.wl = a.wl + (b.wl - a.wl) * t;
 			v.wRef = a.wRef + (b.wRef - a.wRef) * t;
 			v.slope = a.slope + (b.slope - a.slope) * t;
+			v.slopeRef = a.slopeRef > 0 && b.slopeRef > 0
+				? a.slopeRef + (b.slopeRef - a.slopeRef) * t
+				: (a.slopeRef > 0 ? a.slopeRef : b.slopeRef);
 			v.wExcess = v.w - v.wRef;
-			v.q = a.q;
+			const aq = a.qBase >= 0 ? a.qBase : a.q;
+			const bq = b.qBase >= 0 ? b.qBase : b.q;
+			v.qBase = aq + (bq - aq) * t;
+			v.q = a.q + (b.q - a.q) * t;
+			v.qRef = a.qRef >= 0 && b.qRef >= 0
+				? a.qRef + (b.qRef - a.qRef) * t
+				: (a.qRef >= 0 ? a.qRef : (b.qRef >= 0 ? b.qRef : v.q));
 		}
 		samples.splice(index, 0, v);
 		return v;
@@ -1286,8 +1439,11 @@ const RIVER = {
 		v.wl = p.wl;
 		v.wRef = p.wRef;
 		v.slope = p.slope;
+		v.slopeRef = p.slopeRef > 0 ? p.slopeRef : 0;
 		v.wExcess = p.wExcess;
 		v.q = p.q;
+		v.qBase = p.qBase >= 0 ? p.qBase : p.q;
+		v.qRef = p.qRef >= 0 ? p.qRef : -1;
 		v.joint = p.joint;
 		return v;
 	},
@@ -1319,7 +1475,7 @@ const RIVER = {
 		// channel keeps only what the loop does not take. The mouths are anchored joints on
 		// the target's own vertices, so the pair still reads as a touch, not a crossing.
 		samples.splice(a + 1, b - a - 1);
-		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true };
+		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true, qSeeded: !!reach.qSeeded };
 		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
 		RIVER.refresh(map, ring);
 		LAW.updateReach(ring);
@@ -1496,8 +1652,8 @@ const RIVER = {
 		partB[0].y = a2y;
 		// both pieces inherit what the split reach was routed at: they replace it, so the
 		// frame after the cut still shows water instead of two dead stubs
-		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true };
-		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true };
+		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true, qSeeded: !!split.qSeeded };
+		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true, qSeeded: !!split.qSeeded };
 		if (split.recaptured) {
 			keep.recaptured = true;
 			extra.recaptured = true;
@@ -1886,19 +2042,26 @@ const RIVER = {
 				RIVER.topoStats.reconnect++;
 				continue;
 			}
+			const ti = dFirst < dockR || dLast < dockR
+				? (dFirst <= dLast ? firstTi : lastTi)
+				: bestTi;
+			const target = reaches[ti];
+			const parentSlope = target && target.samples && target.samples.length
+				? RIVER.reachSlope(target.samples)
+				: LAW.MIN_SLOPE;
 			const samples = new Array(rs.length);
 			for (let i = 0; i < rs.length; i++) {
 				const p = rs[i];
 				const s = RIVER.section(p.x, p.y);
 				s.w = p.w > 0 ? p.w : 1;
 				s.wRef = s.w;
+				s.q = 0;
+				s.qBase = 0;
+				s.qRef = 0;
+				s.slopeRef = parentSlope;
 				s.load = 0;
 				samples[i] = s;
 			}
-			const ti = dFirst < dockR || dLast < dockR
-				? (dFirst <= dLast ? firstTi : lastTi)
-				: bestTi;
-			const target = reaches[ti];
 			const reach = {
 				samples,
 				path: null,
@@ -2151,7 +2314,10 @@ const RIVER = {
 	// what a reach actually carries at one of its stations: its routed discharge minus every
 	// junction split already taken out of that span
 	routedQAt(reach, i) {
-		let q = reach.routeQ === undefined ? reach.discharge : reach.routeQ;
+		const s = reach.samples[i];
+		let q = reach.qSeeded && s && s.qBase >= 0
+			? s.qBase
+			: (reach.routeQ === undefined ? reach.discharge : reach.routeQ);
 		const dips = reach.routeDips;
 		if (dips) {
 			for (let k = 0; k < dips.length; k++) {
@@ -2200,8 +2366,8 @@ const RIVER = {
 				const sUp = sFirst >= 0 && (sLast < 0 || sFirst <= sLast) ? sFirst : sLast;
 				const sDown = sFirst >= 0 && sLast >= 0 && sFirst !== sLast
 					? (sFirst < sLast ? sLast : sFirst) : sUp;
-				const base = target.routeQ === undefined ? target.discharge : target.routeQ;
-				if (!(base > 0)) continue;
+				const qMouth = RIVER.routedQAt(target, sUp);
+				if (!(qMouth > 0)) continue;
 				const cLoop = RIVER.channelConductance(list, 0, list.length - 1, reach.roughness, 0);
 				if (!(cLoop > 0)) continue;
 				// the target's own channel between the mouths is the path the loop parallels;
@@ -2218,8 +2384,7 @@ const RIVER = {
 				const qSpan = cHere * root;
 				const share = qLoop + qSpan > 0 ? qLoop / (qLoop + qSpan)
 					: (cHere > 0 ? cLoop / (cLoop + cHere) : 1);
-				const qMouth = RIVER.routedQAt(target, sUp);
-				if (!(share > 0) || !(qMouth > 0)) continue;
+				if (!(share > 0)) continue;
 				let mouth = reach.routeMouth;
 				if (!mouth) mouth = reach.routeMouth = { ti: 0, s1: 0, s2: 0, share: 0 };
 				mouth.ti = ti;

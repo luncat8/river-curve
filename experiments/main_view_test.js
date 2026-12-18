@@ -325,4 +325,33 @@ const conn = vm.runInContext(`(() => {
 })()`, scope);
 assert.equal(conn, true, 'polylineToCells yields 4-connected cell indices');
 
+// 10. Live Q (discharge) stays off the Kirchhoff overlay without strokes; Wave scene launches a live propagation step
+findBtn('Q (discharge)').dispatch('click');
+assert.equal(vm.runInContext('APP.overlay', scope), null, 'Q view uses live drawRiver without strokes or pinned nodes');
+findBtn('Sim').dispatch('click');
+findBtn('Wave').dispatch('click');
+assert.equal(vm.runInContext('APP.sceneId', scope), 'wave', 'Wave scene selected');
+assert.equal(vm.runInContext('RENDER.riverView', scope), 'q', 'Wave scene auto-selects live Q view');
+assert.equal(vm.runInContext('RENDER.layers.banks', scope), true, 'Wave scene enables banks');
+assert.equal(vm.runInContext('APP.overlay', scope), null, 'Wave scene renders live river, not steady-state overlay');
+const waveCheck = vm.runInContext(`(() => {
+	const r = APP.scene.river.reaches[0];
+	const sm = r.samples;
+	const n = sm.length;
+	const q0a = sm[0].q, q1a = sm[1].q, qEndA = sm[n - 1].q;
+	const w0a = sm[0].w, wEndA = sm[n - 1].w;
+	const sliderVal = Number(UI.rows.get('discharge-input').value);
+	for (let i = 0; i < 40; i++) advance();
+	const q0b = sm[0].q, q1b = sm[1].q, qEndB = sm[n - 1].q;
+	return { n, q0a, q1a, qEndA, w0a, wEndA, sliderVal, q0b, q1b, qEndB, rangeMax: RENDER.lastRange.cmax };
+})()`, scope);
+assert.ok(waveCheck.n > 40, 'Wave scene has a long sampled reach');
+assert.equal(waveCheck.sliderVal, 0.06, 'Wave scene syncs Source Q slider to stepQ');
+assert.equal(waveCheck.q0a, 0.06, 'Wave inlet starts at stepQ');
+assert.equal(waveCheck.qEndA, 0.01, 'Wave outlet starts at baseQ');
+assert.ok(waveCheck.w0a > waveCheck.wEndA * 3, 'Wave inlet is wider than downstream base flow');
+assert.ok(waveCheck.q1b > waveCheck.q1a + 0.01, 'Wave advances into station 1 over 40 steps');
+assert.ok(waveCheck.qEndB < 0.011, 'Wave has not reached outlet after 40 steps');
+assert.ok(waveCheck.rangeMax >= 0.08, 'Q colorbar anchors to at least 0.08');
+
 console.log('main_view_fixtures=pass');

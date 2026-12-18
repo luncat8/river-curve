@@ -249,21 +249,29 @@ play.dispatch('click');
 assert.equal(app.paused, false, 'play toggles the clock back');
 assert.equal(play.textContent, 'Pause', 'play button label flips back');
 
-// live source Q and roughness: wet width follows the Manning reference delta, eroded excess is preserved
+// live source Q and roughness: Q enters at node 0 and propagates downstream; roughness applies along the bed.
+// Both follow the anchored Manning reference delta and preserve eroded excess.
 const reach = app.scene.river.reaches[0];
 for (const sample of reach.samples) {
 	sample.wExcess = 1.5;
 	sample.w = sample.wRef + 1.5;
 }
 const widthBefore = reach.samples.map(sample => sample.w);
+const qBefore = reach.samples.map(sample => sample.q);
 dischargeInput.value = '0.04';
 dischargeInput.dispatch('input');
-assert.equal(reach.discharge, 0.04, 'Q slider updates the reach discharge');
-reach.samples.forEach((sample, i) => {
-	assert.ok(sample.wRef > 0, 'Q change has a reference width');
-	assert.ok(Math.abs(sample.wExcess - 1.5) < 1e-9, 'Q change preserves eroded excess');
-	assert.ok(sample.w > widthBefore[i], 'higher Q widens by the reference delta');
-});
+assert.equal(reach.discharge, 0.04, 'Q slider updates the open reach discharge');
+assert.equal(reach.samples[0].q, 0.04, 'Q slider updates the inlet station immediately');
+assert.ok(reach.samples[0].w > widthBefore[0], 'higher Q widens inlet by the reference delta');
+assert.ok(Math.abs(reach.samples[0].wExcess - 1.5) < 1e-9, 'Q change preserves inlet eroded excess');
+const tail = reach.samples.length - 1;
+assert.equal(reach.samples[tail].q, qBefore[tail], 'Q slider does not jump the outlet before water arrives');
+assert.equal(reach.samples[tail].w, widthBefore[tail], 'outlet width waits for the discharge wave');
+// Step flow forward: the wave enters station 1 immediately downstream while preserving excess
+for (let k = 0; k < 4; k++) vm.runInContext('WATER.advectFlow(APP.scene.river.reaches[0], 0.25)', scope);
+assert.ok(reach.samples[1].q > qBefore[1], 'discharge wave advances downstream from node 0');
+assert.ok(reach.samples[1].w > widthBefore[1], 'station 1 widens as the wave passes');
+assert.ok(Math.abs(reach.samples[1].wExcess - 1.5) < 1e-9, 'propagating wave preserves eroded excess');
 const widthAfterQ = reach.samples.map(sample => sample.w);
 roughnessInput.value = '0.08';
 roughnessInput.dispatch('input');

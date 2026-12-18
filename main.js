@@ -14,7 +14,10 @@ const APP = {
 	SOURCE_DROP: 0.2,
 	recycle: false,
 	stepOptions: { recycle: false },
-	presets: { curved: { amplitude: 16, wavelength: 120 } },
+	presets: {
+		curved: { amplitude: 16, wavelength: 120 },
+		wave: { amplitude: 0, wavelength: 120, drop: 0.08, noise: 0, seedAmplitude: 0, baseQ: 0.01, stepQ: 0.06, view: 'q', banks: true },
+	},
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
 	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
@@ -60,7 +63,6 @@ function needsOverlay() {
 		APP.pinnedNodes ||
 		APP.tool === 'inlet' ||
 		APP.tool === 'outlet' ||
-		RENDER.riverView === 'q' ||
 		RENDER.riverView === 'dq';
 }
 
@@ -159,10 +161,14 @@ function renderDataTab(force) {
 		let wSum = 0;
 		let vSum = 0;
 		let q0 = 0;
+		let qEnd = 0;
 		for (let r = 0; r < reaches.length; r++) {
 			if (reaches[r].closed) closed++;
 			const sm = reaches[r].samples || [];
-			if (r === 0 && sm.length) q0 = reaches[r].discharge || sm[0].q || 0;
+			if (r === 0 && sm.length) {
+				q0 = Number.isFinite(sm[0].q) ? sm[0].q : (reaches[r].discharge || 0);
+				qEnd = Number.isFinite(sm[sm.length - 1].q) ? sm[sm.length - 1].q : q0;
+			}
 			for (let i = 0; i < sm.length; i++) {
 				samplesN++;
 				wSum += sm[i].w || 0;
@@ -173,7 +179,8 @@ function renderDataTab(force) {
 		html += `<div><b>Source</b>${river.pasted ? 'Pasted snapshot' : `Live · step ${APP.steps}`}</div>`;
 		html += `<div><b>Reaches</b>${reaches.length} (${closed} closed, ${remnants.length} rem)</div>`;
 		html += `<div><b>Samples</b>${samplesN}</div>`;
-		html += `<div><b>Q0 / w / v</b>${fmt(q0)} / ${samplesN ? fmt(wSum / samplesN) : '—'} / ${samplesN ? fmt(vSum / samplesN) : '—'}</div>`;
+		html += `<div><b>Q in → out</b>${fmt(q0)} → ${fmt(qEnd)}</div>`;
+		html += `<div><b>Mean w / v</b>${samplesN ? fmt(wSum / samplesN) : '—'} / ${samplesN ? fmt(vSum / samplesN) : '—'}</div>`;
 		html += '</div>';
 	}
 
@@ -241,7 +248,7 @@ function renderDataTab(force) {
 	} else if (APP.strokes.length) {
 		html += '<p class="warn">No connected path joins inlet and outlet yet. Adjust markers or click Auto nodes in Draw.</p>';
 	} else {
-		html += '<p class="note">Select the Draw tool (or choose Q / ΔQ) to build a channel flow table with IN/OUT junction splits.</p>';
+		html += '<p class="note">Select the Draw tool (or choose ΔQ) to build a channel flow table with IN/OUT junction splits.</p>';
 	}
 	box.innerHTML = html;
 }
@@ -309,6 +316,15 @@ function setMapSize(id) {
 function setScene(id) {
 	if (id !== 'default' && !APP.presets[id]) return;
 	APP.sceneId = id;
+	const preset = APP.presets[id] || null;
+	if (preset && preset.view && typeof RENDER !== 'undefined') {
+		RENDER.setRiverView(preset.view);
+		if (typeof UI !== 'undefined') UI.setColorView(preset.view);
+	}
+	if (preset && preset.banks && typeof RENDER !== 'undefined') {
+		RENDER.setLayer('banks', true);
+		if (typeof UI !== 'undefined') UI.setCheckboxValue('layer-banks', true);
+	}
 	buildWorld();
 	rebuildOverlay(true);
 	draw();
@@ -323,20 +339,38 @@ function buildWorld() {
 	APP.outlet = null;
 	APP.pinnedNodes = false;
 	const sz = mapSize();
+	const preset = APP.presets[APP.sceneId] || null;
+	const noise = preset && preset.noise !== undefined ? preset.noise : APP.noise;
+	const drop = preset && preset.drop !== undefined ? preset.drop : APP.SOURCE_DROP;
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
-	MAP.generate(APP.map, APP.seed, APP.noise);
-	const preset = APP.presets[APP.sceneId] || null;
+	MAP.generate(APP.map, APP.seed, noise);
 	if (preset) {
 		const amp = preset.amplitude * (sz.nx / MAP.NX);
 		const wave = preset.wavelength * (sz.ny / MAP.NY);
-		APP.path = BED.curvePath(APP.map, amp, wave, APP.SOURCE_DROP);
+		APP.path = BED.curvePath(APP.map, amp, wave, drop);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
 	} else {
-		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * APP.SOURCE_DROP), RIVER.BAND);
+		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * drop), RIVER.BAND);
 	}
 	APP.scene.map = APP.map;
-	APP.scene.river = RIVER.create(APP.map, APP.path);
+	const prevSeedAmp = RIVER.SEED_AMPLITUDE;
+	if (preset && preset.seedAmplitude !== undefined) RIVER.SEED_AMPLITUDE = preset.seedAmplitude;
+	try {
+		APP.scene.river = RIVER.create(APP.map, APP.path);
+	} finally {
+		RIVER.SEED_AMPLITUDE = prevSeedAmp;
+	}
+	const r0 = APP.scene.river.reaches[0];
+	if (r0 && preset && preset.baseQ !== undefined) {
+		r0.discharge = preset.baseQ;
+		RIVER.seedSections(APP.map, r0);
+		LAW.updateReach(r0);
+	}
+	if (r0 && preset && preset.stepQ !== undefined) {
+		RIVER.setReachQ(APP.map, r0, preset.stepQ);
+	}
+	if (r0 && typeof UI !== 'undefined') UI.setSliderValue('discharge', r0.discharge);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
@@ -432,7 +466,9 @@ function applyPastedText(text) {
 	if (header.q !== null && header.q > 0) {
 		UI.setSliderValue('discharge', header.q);
 		if (!parsed.length && APP.scene.river) {
-			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, header.q);
+			for (const reach of APP.scene.river.reaches) {
+				if (!reach.closed) RIVER.setReachQ(APP.map, reach, header.q);
+			}
 		}
 	}
 	if (header.n !== null && header.n > 0) {
@@ -732,6 +768,7 @@ function wire() {
 		options: [
 			{ id: 'default', label: 'Default' },
 			{ id: 'curved', label: 'Curved' },
+			{ id: 'wave', label: 'Wave' },
 		],
 		onInput: setScene,
 	});
@@ -753,10 +790,12 @@ function wire() {
 
 	UI.section('Flow');
 	UI.slider({
-		id: 'discharge', label: 'Source Q', min: 0.005, max: 0.08, step: 0.005, value: RIVER.DISCHARGE,
+		id: 'discharge', label: 'Source Q', min: 0.005, max: 0.08, step: 0.005, value: currentQ(),
 		format: v => v.toFixed(3),
 		onInput: v => {
-			for (const reach of APP.scene.river.reaches) RIVER.setReachQ(APP.map, reach, v);
+			for (const reach of APP.scene.river.reaches) {
+				if (!reach.closed) RIVER.setReachQ(APP.map, reach, v);
+			}
 			refreshView();
 		},
 	});
@@ -1173,6 +1212,11 @@ function boot() {
 	UI.mount();
 	RENDER.resize();
 	wire();
+	const preset = APP.presets[APP.sceneId] || null;
+	if (preset && preset.view) {
+		RENDER.setRiverView(preset.view);
+		UI.setColorView(preset.view);
+	}
 	draw();
 	startLoop();
 }

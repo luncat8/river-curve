@@ -10,6 +10,8 @@ const RIVER_VIEWS = [
 ];
 const HEIGHT_VIEW_RANGE = 0.15;
 const GRADIENT_VIEW_RANGE = 0.004;
+const Q_VIEW_MAX = 0.08;
+const WIDTH_VIEW_MAX = 10;
 const GRADIENT_ARROW_STRIDE = 6;
 const PROBE_RADIUS = 3;
 const TOOLTIP_PAD = 8;
@@ -397,7 +399,7 @@ const RENDER = {
 				const loadOk = Number.isFinite(s.load);
 				const sat = cap > 0 && loadOk && s.load > 0 ? Math.min(1, s.load / cap) : (Number.isFinite(s.saturation) ? s.saturation : 0);
 				this.tooltipRow('river', '#' + sIdx + '  ' + distTxt + ' cells');
-				this.tooltipRow('q', (s.q || 0).toFixed(3));
+				this.tooltipRow('q', (s.q || 0).toFixed(4));
 				this.tooltipRow('w', (s.w || 0).toFixed(2));
 				this.tooltipRow('v', (s.speed || 0).toFixed(3));
 				this.tooltipRow('load', loadOk ? s.load.toFixed(3) : '—');
@@ -767,6 +769,12 @@ const RENDER = {
 					const a = Math.max(Math.abs(cmin), Math.abs(cmax));
 					cmin = -a;
 					cmax = a;
+				} else if (view === 'q') {
+					cmin = 0;
+					if (cmax < Q_VIEW_MAX) cmax = Q_VIEW_MAX;
+				} else if (view === 'width') {
+					cmin = 0;
+					if (cmax < WIDTH_VIEW_MAX) cmax = WIDTH_VIEW_MAX;
 				} else if (view !== 'saturation' && cmin > 0) {
 					cmin = 0;
 				} else if (view === 'saturation') {

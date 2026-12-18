@@ -8,10 +8,15 @@ const WATER = {
 	DN_MAX: 0.05,
 	// per-step centerline move cap (cells) on the smoothed displacement field
 	MIGRATION_CAP: 0.5,
+	// Kleitz-Seddon wide-channel Manning kinematic-wave celerity multiplier (c = 5/3 * v)
+	WAVE_CELERITY: 5 / 3,
+	// safety cap (cells / time unit) on wave celerity so a tiny-width pinch cannot force huge CFL substeps
+	FLOW_SPEED_CAP: 10,
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, visible: 0, rejected: 0 },
 	reachResult: { material: 0, eroded: 0, deposited: 0, moved: 0, rejected: 0 },
 	depositResult: { spent: 0, cells: 0 },
+	celScratch: null,
 	// mass ledger: terrain0 + load0 is the closure baseline; recycled mass returns to a source, pending waits
 	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
 
@@ -123,6 +128,68 @@ const WATER = {
 			}
 		}
 		return exported;
+	},
+
+	// Upwind kinematic-wave transport of undipped discharge s.qBase from node 0 downstream.
+	// Uses max(c_{i-1}, c_i) at each interface (monotone, TVD, handles both flood waves entering
+	// dry stations and recession waves draining out) and exits immediately in steady state.
+	advectFlow(reach, dt) {
+		const samples = reach.samples;
+		const n = samples.length;
+		if (n < 2 || !(dt > 0)) return false;
+		let maxDiff = 0;
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			if (!(s.qBase >= 0)) s.qBase = s.q >= 0 ? s.q : 0;
+			if (i > 0) {
+				const d = Math.abs(samples[i - 1].qBase - s.qBase);
+				if (d > maxDiff) maxDiff = d;
+			}
+		}
+		reach.qSeeded = true;
+		if (!(maxDiff > 1e-15)) return false;
+		const head = samples[0].wl - samples[n - 1].wl;
+		if (!reach.closed && !(head > 0)) return false;
+		let cel = WATER.celScratch;
+		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
+		const mult = WATER.WAVE_CELERITY;
+		const cap = WATER.FLOW_SPEED_CAP;
+		let maxRate = 0;
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			let c = LAW.speed(s.qBase, s.w, s.d) * mult;
+			if (c > cap) c = cap;
+			cel[i] = c;
+			if (i > 0) {
+				const ci = cel[i - 1] > c ? cel[i - 1] : c;
+				if (ci > 0) {
+					const span = WATER.sectionLength(samples, i);
+					const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+					const rate = ci / eff;
+					if (rate > maxRate) maxRate = rate;
+				}
+			}
+		}
+		if (!(maxRate > 0)) return false;
+		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
+		const step = dt / steps;
+		for (let k = 0; k < steps; k++) {
+			for (let i = n - 1; i >= 1; i--) {
+				const prev = samples[i - 1];
+				const cur = samples[i];
+				const dq = prev.qBase - cur.qBase;
+				if (!dq) continue;
+				const ci = cel[i - 1] > cel[i] ? cel[i - 1] : cel[i];
+				if (!(ci > 0)) continue;
+				const span = WATER.sectionLength(samples, i);
+				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+				const frac = ci * step / eff;
+				cur.qBase += dq * (frac < 1 ? frac : 1);
+			}
+		}
+		if (typeof RIVER !== 'undefined') RIVER.applyReachFlow(reach, true);
+		LAW.updateReach(reach);
+		return true;
 	},
 
 	// One section: budget meets local material plus one flow-column resistance, then the accepted sweep is carved.
@@ -533,6 +600,7 @@ const WATER = {
 		// a routed reach answers its width to the discharge the junction gives it, so a
 		// leftover running on its share reads as water and not as a dimmed ghost
 		RIVER.refresh(map, reach, reach.routeQ !== undefined);
+		if (!WATER.advectFlow(reach, dt)) LAW.updateReach(reach);
 		const samples = reach.samples;
 		for (let i = 0; i < samples.length; i++) {
 			samples[i].dnL = 0;
