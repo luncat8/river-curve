@@ -12,7 +12,7 @@ Use an internal spline per reach for migration and sediment math, while drawing 
 
 ## Flow and erosion
 
-- Use shared Q, speed, sediment and source/sink contracts. Width and shore geometry come from contours; do not double-count width or erosion between the spline and contour representation. In particular, a Manning-reference width response is a wet-width change only and must not also appear as erosion in the sediment/terrain ledger.
+- Use shared Q, speed, sediment and source/sink contracts, including `Q / Q_ref` scaling on both sediment capacity and deposition settling rate (never `w·d`, so flat/wide pools do not create free capacity) and downstream kinematic-wave `Q` propagation with anchored `slopeRef` width deltas. Width and shore geometry come from contours; do not double-count width or erosion between the spline and contour representation. In particular, a Manning-reference width response is a wet-width change only and must not also appear as erosion in the sediment/terrain ledger.
 - Apply shared curvature lag and outward bank displacements to migration/terrain changes. The spline retains meander tuning while contours respond to terrain/noise and junction topology. Curvature from the path uses a 2ds stencil with a causal `alpha = ds/(2.5w+ds)` lag (blending rather than `1-exp` is equivalent and stable) and same-sign bend-run total turn; the gain tapers to zero past its reference and does not recover.
 - Junctions use a wet face/control volume derived from contours; no standalone distribution node. Retain oxbow water and terrain history when a loop loses flow. If contour extraction loses a loaded sample, transfer it by arc coverage rather than normalizing surviving samples.
 

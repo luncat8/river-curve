@@ -2,7 +2,7 @@
 
 ## Scope
 
-`archive/river-central-line-data-view.html` is the archived standalone viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). Its features have since been ported into the main simulation (`index.html`, `balance.js`, `network.js`, `report.js`, `render.js`, `ui.js`, `main.js`). The archived file remains runnable offline (`file://`) and build-free by loading `../map.js`, `../law.js`, `../curve.js`, `../river.js`, and `../water.js` ahead of its single inline `<script>` tag, preserving the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
+`archive/river-central-line-data-view.html` is the archived standalone viewer and overlay network sketcher for simulation reports produced by `REPORT.river` (optionally prefixed with `REPORT.settings`). Its features are ported into the main simulation (`index.html`, `balance.js`, `network.js`, `report.js`, `render.js`, `ui.js`, `main.js`), where `q` renders live per-station discharge unless drawn strokes, pinned nodes, inlet/outlet placement tools, or `ΔQ` are active, and pasted terrain heights guard `heights.set` on matching map dimensions. The archived file remains runnable offline (`file://`) and build-free by loading `../map.js`, `../law.js`, `../curve.js`, `../river.js`, and `../water.js` ahead of its single inline `<script>` tag, preserving the top-level `parseReaches(text)` contract used by `experiments/report_test.js`.
 
 Design elements adopted from the companion prototypes:
 
@@ -77,11 +77,11 @@ Evaluation runs the exact main-simulation pipeline (`CURVE.measureSpacing`, `CUR
 
 - **Continuity and direction**: for report reaches at `scale = 1`, `series kappa=` and `series kappaLag=` are reused when present and `CURVE` fills missing curves/gains on the full continuous reach so splitting a reach at a drawn-stroke junction does not zero `κ` or reset `κ_lag` at the junction (unless solved flow reverses on that edge, in which case `CURVE` evaluates downstream along the reversed edge). Drawn edges evaluate downstream along their solved flow direction `dir[0] → dir[1]` and map scores back to `pts` order.
 - **Velocity source (`v src`)**: `Auto` (default) uses `series v=` when viewing a report with no drawn strokes and solved `v` once strokes are drawn (or on a blank canvas); `Report` and `Solved` force the respective source when available.
-- **Sediment source**: uses `series load=` (evaluated live against `cap`) or `series saturation=` when present on the reach, otherwise seeds `source sat * cap * span` matching `WATER.seedSediment`.
+- **Sediment source**: uses `series load=` (evaluated live against `cap`) or `series saturation=` when present on the reach, otherwise seeds `source sat * cap` matching `WATER.seedSediment`. In the ported main-simulation evaluator (`balance.js` and `network.js`), capacity and `depositRate` scale with local `Q / Q_ref` via `LAW.capacity(span, q)` and `LAW.flowScale(q)` (using per-station `s.q` or solved overlay `sol.Q[ei]`, defaulting to `1` when `q` is omitted); `bal_speed` keeps `v_eq² = depositRate / erodeRate`. `BALANCE.alloc` stores its internal array length under `out.bufCap` (not `out.cap`) so it never overwrites the `out.cap` `Float64Array`. The archived standalone HTML remains a frozen reference snapshot.
 
 Modes (under `Color by`):
 
-- `bal_net` (**Net balance, `0…2`**): `E = (straightDrive + bendDrive) * capScale`, `D = LAW.depositionBudget(load, v, dt, depositRate * depFactor, minSpeed)`; `E + D > 0 ? 2 * D / (E + D) : 1`.
+- `bal_net` (**Net balance, `0…2`**): `E = (straightDrive + bendDrive) * capScale`, `D = LAW.depositionBudget(load, v, dt, depositRate * depFactor * qScale, minSpeed)` (`qScale = LAW.flowScale(q)` in `balance.js`, `1` in the archived standalone HTML); `E + D > 0 ? 2 * D / (E + D) : 1`.
 - `bal_curv` (**Curvature erode `κ_eff`, `0…1`**): `1 - clamp(LAW.bendCurvature(κ_eff) / curvScale, 0, 1)` (`0` optimal/max bend erosion, `1` zero bend erosion; `0` at open reach endpoints).
 - `bal_curv_raw` (**Curvature erode raw `κ`, `0…1`**): same normalization applied to `κ` before lag, turn-run gain, and local share.
 - `bal_speed` (**Water speed, `0…2`**): compares the pure speed coefficients `k_e * v` and `k_d / max(v, minSpeed)` where `v_eq² = depositRate / erodeRate`; `2 * v_eq² / (v * v_eff + v_eq²)` (`1` at `v = v_eq` where `k_e * v = k_d / v_eff`, `2` at `v = 0`, `0` as `v → ∞`).

@@ -11,10 +11,10 @@ the river eats the heightmap sideways, along the normal of the outer curve: bigg
 curvature (water wrapping toward the shore) → faster erosion.
 
 - Erosion ~ bank curvature × actual water speed. Keep elastic bend resistance as a separate rule; do not add a width cap or curvature saturation to slow erosion. Erosion eats the shore heightmap, so the river moves faster in directions where the heightmap has no gradient: less height needs to be eroded to shift the river’s curve in that direction.
-- Deposition potential ~ 1 / water speed, but actual deposition cannot exceed the incoming suspended sediment. Sediment-free (clear) water has no depositional budget until it erodes something; acquired sediment may later deposit and locally narrow the channel. Deposition raises the heightmap slightly above river level. Generally, after meandering we can see flat heightmap in place of eroded terrain heightmap.
+- Deposition potential ~ 1 / water speed, but actual deposition cannot exceed the incoming suspended sediment. Sediment carrying capacity and settling rate scale with discharge `Q` (relative to reference `Q`), so weak thin streams saturate quickly instead of cutting like big rivers, while still settling cleanly without choking. Sediment-free (clear) water has no depositional budget until it erodes something; acquired sediment may later deposit and locally narrow the channel. Deposition raises the heightmap slightly above river level. Generally, after meandering we can see flat heightmap in place of eroded terrain heightmap.
 - water speed responds to the head difference along the flow; with depth and head slope fixed,  `v = Q / (w * d)`, so speed falls as width grows.
 - at constant Q, sediment-free water in a curved channel widens through erosion without limit. With sustained curvature and head, the erosion drive tends toward zero as speed falls (or curvature become too big); later deposition can locally narrow the channel.
-- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in the Manning reference width; the eroded widening history remains as a relative excess.
+- Q sets the hydraulic width scale. When current decreases, wet width contracts by the change in the Manning reference width; the eroded widening history remains as a relative excess. Live `Q` changes enter at the source and flow downstream as a wave rather than jumping across the whole river at once, with width deltas evaluated against an anchored slope so flat eroded pools do not blow up width.
 
 river bed in any case is virtually somewhat under heightmap surface, even if surface is 0. we do not model 3d river bed, this is why we have virtual water deep level - it is constant. so flat 0 heightmap virtually have to erode some height to move river bed. this is come to sediments.
 
@@ -66,7 +66,7 @@ Keep a spline per reach for migration/sediment math, but draw and validate shore
 
 settings selector Tight-angle rule  Sin law| Elastic banks | Damp+cut:
 - sin law with max near 60 degree sounds ok but i prefer more natural calculation, maybe tight angles cause low speed, but i did not find good solution how to solve this without complicated differential speed across river width. same also for deposition speed.
-- curves elastic (version E1), bending resistance grows as a bend's total turn angle approaches a soft limit ~100°, damping the runaway; resist to influence that cause bend shores -> slower erosion and sedimentation.
+- curves elastic (version E1), bending resistance grows as a bend's total turn angle approaches a soft limit ~200°, damping the runaway; resist to influence that cause bend shores -> slower erosion and sedimentation.
 
 
 
@@ -82,7 +82,7 @@ visually it is not difficult to connect intersected curves,
 but without distribution nodes it looks like flow will break because we cant calculate river width properly in intersections. but if you can suggest something simple and good solve such cases without addition entities but with only 2 river shores curves - this will be good.  
 
 
-Central-line mode may use a flow bookkeeping node at any intersection; a circle is optional debug only, not a physical river entity. The normal view remains one clean curve per reach. Virtual shore intersections are ignored. In physical-bank modes, use a wet face/control volume derived from the shores instead of a standalone distribution node. Old river leftovers and lakes may remain.
+Central-line mode may use a flow bookkeeping node at any intersection; a circle is optional debug only, not a physical river entity. The normal view remains one clean curve per reach. Virtual shore intersections are ignored. In physical-bank modes, use a wet face/control volume derived from the shores instead of a standalone distribution node. Old river leftovers and lakes may remain and reconnect to the active river.
 
 
 
@@ -107,7 +107,7 @@ amount of water -> river width : use Q + hydraulic geometry
 
 ## heightmap
 
-- heightmap 128×256, typed array (Float32Array), values 0...1
+- heightmap 64×128 (default) or 128×256, typed array (Float32Array), values 0...1
 default is 0.5 (using dynamic river bed (version E1)) OR 0 when using global map inclination
 +small 2d noise like 0.1 amplitude,  not block-looking
 +linear inclination 0...0.1 toward screen bottom (version E1) OR 0 when using global map inclination
@@ -139,16 +139,18 @@ separate
 ### map view modes
 - height
 - Total height gradient (including global lilt)
+- plain (no heightmap color, to read river colors clearly)
 ### river view modes
 - speed
 - sediments
 - curvature
+- balance factors (0 red = erode, 1 green = neutral, 2 blue = deposit), `Q`, width, saturation, slope (in an always-open left sidebar with legend caption)
 
 
 separate settings for erosion of shores and of river bed
 
 
-canvas px-per-cell - fit to reasonable, keep aspect ratio, right side on horizontal layout
+canvas px-per-cell - fit to reasonable, keep aspect ratio; left column for view modes, right panel for IO (`Copy`/`Paste`/`Screenshot`) and `Sim | Loops | Draw | Data` tabs (including overlay sketching with `Dig into sim`, `Default | Curved | Wave` scenes, and small-loop cleanup)
 
 ## plan
 
