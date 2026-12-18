@@ -24,3 +24,12 @@
 - decisions: source injection and sink export remain boundary fluxes; closed geometry adds no terrain cells or storage.
 - pitfalls: the seed only closes a single reach; multi-reach face loops and crossings still need graph topology.
 - next: constant-arc remeshing and transactional contact/crossing resolution over the complete closed boundary.
+
+## plan-two-shores — paired resampling and crossing rollback (2026-12-18)
+
+- changed: `shores.js` (feature) — resampled both banks on a shared medial arc grid, retained endpoint sections, rejected proper self-crossings before replacing committed geometry, and left endpoint contact valid.
+- changed: `experiments/shore_geometry_test.js`, `experiments/dom_smoke.js`, `AGENTS.md` (fixtures and ownership).
+- validation: L0 plus targeted geometry and DOM fixtures passed; full L2 `experiments/*_test.js` and `dom_smoke.js` passed (22 test scripts + DOM smoke); `git diff --check` clean.
+- decisions: use the existing `RIVER.SAMPLE_SPACING` and central-line-seeded medial coordinate only as initial correspondence; no permanent centerline is stored in `SHORE`.
+- pitfalls: strict crossing guard is not node-on-edge welding or collinear parallel-edge fusion; geometry evolution is not enabled until those topology transactions exist.
+- next: add deterministic node-on-edge contact, endpoint snapping, edge splitting/fusion, then test rollback through actual bank displacement.
