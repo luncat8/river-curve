@@ -57,6 +57,7 @@ getObj().data().action()
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
 	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
+	shores.js  — owns two-shore bank pair geometry: seed offset from a reach, shared stations, closed source/sink caps. edit for seed offset rules, sink extension, pair fields.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
 	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), bank ribbons, overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip.

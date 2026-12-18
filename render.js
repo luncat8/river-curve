@@ -150,20 +150,22 @@ const RENDER = {
 		const overlay = scene.overlay || null;
 		const hasOverlay = !!(overlay && overlay.active);
 		const river = scene.river || null;
+		const shores = scene.shores || null;
 		const needFactors = typeof BALANCE !== 'undefined' && (
 			BALANCE.isBalance(this.riverView) ||
 			(this.pointer.active && !this.hideTooltipOnce) ||
 			hasOverlay
 		);
-		if (river && needFactors) {
+		if (river && !shores && needFactors) {
 			BALANCE.evaluateRiver(river, scene.dt || 0.25, this.reachFactors);
 		}
-		if (river && hasOverlay && typeof NETWORK !== 'undefined') {
+		if (river && !shores && hasOverlay && typeof NETWORK !== 'undefined') {
 			NETWORK.evaluateOverlayFactors(river, this.reachFactors, overlay, scene.dt || 0.25, scene.depth || map.depth || 0.05, overlay.vSrc || 'auto', scene.strokes);
 		}
 
 		this.lastRange.valid = false;
-		if (river) {
+		if (shores) this.drawShores(ctx, shores, fit);
+		else if (river) {
 			if (hasOverlay) this.drawOverlay(ctx, river, overlay, scene, fit);
 			else this.drawRiver(ctx, river, fit);
 		}
@@ -180,7 +182,7 @@ const RENDER = {
 		if (typeof BALANCE !== 'undefined' && river && this.width >= 300) {
 			this.drawLegend(ctx, scene);
 		}
-		if (this.pointer.active && !this.hideTooltipOnce) {
+		if (this.pointer.active && !this.hideTooltipOnce && !shores) {
 			const hover = this.findHover(scene, fit);
 			if (hover) this.drawHoverHighlight(ctx, hover, scene, fit);
 			this.drawTooltip(ctx, scene, fit, hover);
@@ -732,6 +734,34 @@ const RENDER = {
 				ctx.restore();
 			}
 		}
+	},
+
+	// two-shores mode: the wet region is the closed polygon between the paired banks
+	drawShores(ctx, pair, fit) {
+		const n = pair.n;
+		if (n < 2) return;
+		const k = fit.scale;
+		const ox = fit.x;
+		const oy = fit.y;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.beginPath();
+		ctx.moveTo(ox + pair.lx[0] * k, oy + pair.ly[0] * k);
+		for (let i = 1; i < n; i++) ctx.lineTo(ox + pair.lx[i] * k, oy + pair.ly[i] * k);
+		for (let i = n - 1; i >= 0; i--) ctx.lineTo(ox + pair.rx[i] * k, oy + pair.ry[i] * k);
+		ctx.closePath();
+		ctx.fillStyle = 'rgba(56, 132, 196, 0.32)';
+		ctx.fill();
+		ctx.strokeStyle = 'rgba(168, 210, 240, 0.9)';
+		ctx.lineWidth = 1.5;
+		ctx.beginPath();
+		ctx.moveTo(ox + pair.lx[0] * k, oy + pair.ly[0] * k);
+		for (let i = 1; i < n; i++) ctx.lineTo(ox + pair.lx[i] * k, oy + pair.ly[i] * k);
+		ctx.stroke();
+		ctx.beginPath();
+		ctx.moveTo(ox + pair.rx[0] * k, oy + pair.ry[0] * k);
+		for (let i = 1; i < n; i++) ctx.lineTo(ox + pair.rx[i] * k, oy + pair.ry[i] * k);
+		ctx.stroke();
 	},
 
 	drawRiver(ctx, river, fit) {

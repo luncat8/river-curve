@@ -175,12 +175,27 @@ const modeButtons = vm.runInContext('UI.rows.get("mode")', scope);
 assert.equal(modeButtons.length, 5, 'selector lists all five water solvers');
 assert.equal(modeButtons[0].dataset.opt, 'central-line', 'central-line is the first entry');
 assert.equal(modeButtons[0].className, 'active', 'central-line starts selected');
-assert.equal(modeButtons.filter(button => button.disabled).length, 4, 'unimplemented solvers are disabled');
+assert.equal(modeButtons.filter(button => button.disabled).length, 3, 'unimplemented solvers are disabled');
 assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'boot starts on central-line');
-modeButtons[1].dispatch('click');
+modeButtons[2].dispatch('click');
 assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'a disabled solver cannot be selected');
-vm.runInContext('setMode("two-shores")', scope);
+vm.runInContext('setMode("gas-p1")', scope);
 assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'setMode ignores solvers that are not live yet');
+
+// two-shores shows the seeded bank pair, holds the central-line solver, survives a terrain rebuild
+modeButtons[1].dispatch('click');
+assert.equal(vm.runInContext('APP.modeId', scope), 'two-shores', 'two-shores button selects the mode');
+assert.equal(vm.runInContext('APP.scene.shores === SHORES.pair', scope), true, 'scene carries the seeded pair');
+const pairRef = vm.runInContext('SHORES.pair', scope);
+const stepsShores = app.steps;
+findButton('Step').dispatch('click');
+assert.equal(app.steps, stepsShores, 'the central-line solver does not step in two-shores');
+vm.runInContext('buildWorld()', scope);
+assert.equal(vm.runInContext('APP.modeId', scope), 'two-shores', 'terrain rebuild keeps the solver mode');
+assert.ok(vm.runInContext('SHORES.pair', scope) !== pairRef, 'terrain rebuild reseeds the bank pair');
+modeButtons[0].dispatch('click');
+assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'central-line button selects back');
+assert.equal(vm.runInContext('APP.scene.shores', scope), null, 'central-line scene carries no shores');
 
 const noiseInput = rowInput('noise');
 const tiltInput = rowInput('tilt');
@@ -247,7 +262,6 @@ assert.ok(app.scene.river.reaches[0].samples.some(sample => sample.load > 0), 's
 const mapBefore = Float32Array.from(app.map.heights);
 findButton('Reset').dispatch('click');
 assert.equal(app.steps, 0, 'reset clears the step counter');
-assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'reset keeps the solver mode');
 const resetNoise = vm.runInContext('APP.noise', scope);
 const mapAfter = app.map.heights;
 assert.ok(mapBefore.some((value, i) => value !== mapAfter[i]), 'reset rebuilds the world');

@@ -21,7 +21,7 @@ const APP = {
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
 	modeId: 'central-line',
-	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
+	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null, shores: null },
 	speed: 1,
 	paused: false,
 	steps: 0,
@@ -58,8 +58,8 @@ const MODES = [
 	{ id: 'water-body', label: 'Water body' },
 	{ id: 'spline-contours', label: 'Spline+contours' },
 ];
-// every mode is listed from day one; one flips live when its solver track lands
-const MODE_LIVE = { 'central-line': 1 };
+// every mode is listed from day one; one flips live when its track ships
+const MODE_LIVE = { 'central-line': 1, 'two-shores': 1 };
 
 function activeRiver() {
 	return APP.pasted ? APP.pasted.river : APP.scene.river;
@@ -147,6 +147,7 @@ function draw() {
 	APP.scene.overlay = APP.overlay;
 	APP.scene.strokes = APP.strokes;
 	APP.scene.current = APP.current;
+	APP.scene.shores = !APP.pasted && APP.modeId === 'two-shores' ? SHORES.pair : null;
 	RENDER.draw(APP.scene);
 	if (APP.pasted) {
 		APP.scene.map = APP.map;
@@ -304,6 +305,7 @@ function setTool(tool) {
 }
 
 function advance() {
+	if (APP.modeId !== 'central-line') return;
 	if (APP.pasted) clearPasted();
 	if (!APP.scene.river) return;
 	APP.stepOptions.recycle = APP.recycle;
@@ -345,6 +347,10 @@ function setScene(id) {
 function setMode(id) {
 	if (!MODE_LIVE[id] || id === APP.modeId) return;
 	APP.modeId = id;
+	// entering two-shores snapshots the live centerline as banks; buildWorld reseeds on terrain reset
+	const river = activeRiver();
+	if (id === 'two-shores' && river && river.reaches.length) SHORES.seed(river.reaches[0], activeMap());
+	draw();
 }
 
 function buildWorld() {
@@ -387,6 +393,7 @@ function buildWorld() {
 		RIVER.setReachQ(APP.map, r0, preset.stepQ);
 	}
 	if (r0 && typeof UI !== 'undefined') UI.setSliderValue('discharge', r0.discharge);
+	SHORES.seed(r0, APP.map);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
@@ -433,6 +440,7 @@ function digDrawnIntoSim(button) {
 	APP.path = cells;
 	APP.scene.map = APP.map;
 	APP.scene.river = { reaches: [reach] };
+	SHORES.seed(reach, APP.map);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
