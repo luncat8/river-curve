@@ -740,10 +740,24 @@ const RENDER = {
 		ctx.save();
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
-		ctx.lineWidth = 2;
+		ctx.lineWidth = 1.5;
 		for (let r = 0; r < reaches.length; r++) {
 			const bank = reaches[r];
-			if (bank.n < 2) continue;
+			if (bank.n < 4) continue;
+			ctx.beginPath();
+			for (let i = 0; i < bank.n; i++) {
+				const x = fit.x + bank.leftX[i] * fit.scale;
+				const y = fit.y + bank.leftY[i] * fit.scale;
+				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+			}
+			for (let i = bank.n - 1; i >= 0; i--) {
+				ctx.lineTo(fit.x + bank.rightX[i] * fit.scale, fit.y + bank.rightY[i] * fit.scale);
+			}
+			ctx.closePath();
+			ctx.fillStyle = 'rgba(65, 174, 157, 0.16)';
+			ctx.fill();
+			ctx.strokeStyle = 'rgba(207, 224, 232, 0.7)';
+			ctx.stroke();
 			ctx.strokeStyle = '#60d5c2';
 			ctx.beginPath();
 			for (let i = 0; i < bank.n; i++) {
@@ -754,15 +768,16 @@ const RENDER = {
 			ctx.stroke();
 			ctx.strokeStyle = '#f0bc6b';
 			ctx.beginPath();
-			for (let i = 0; i < bank.n; i++) {
+			for (let i = bank.n - 1; i >= 0; i--) {
 				const x = fit.x + bank.rightX[i] * fit.scale;
 				const y = fit.y + bank.rightY[i] * fit.scale;
-				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+				if (i === bank.n - 1) ctx.moveTo(x, y); else ctx.lineTo(x, y);
 			}
 			ctx.stroke();
 		}
 		ctx.restore();
 	},
+
 
 	drawRiver(ctx, river, fit) {
 		const reaches = river && river.reaches;

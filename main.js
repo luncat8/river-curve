@@ -302,7 +302,7 @@ function advance() {
 }
 
 function setSolverMode(id) {
-	if (!MODE.select(id, APP.scene.river)) return;
+	if (!MODE.select(id, APP.scene.river, APP.map)) return;
 	APP.lastTime = 0;
 	APP.accumulator = 0;
 	UI.setSegmentValue('solver-mode', MODE.active);
@@ -391,7 +391,7 @@ function buildWorld() {
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
-	MODE.refresh(APP.scene.river);
+	MODE.refresh(APP.scene.river, APP.map);
 }
 
 function digDrawnIntoSim(button) {
