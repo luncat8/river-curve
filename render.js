@@ -395,15 +395,15 @@ const RENDER = {
 				}
 			}
 			if (s && typeof LAW !== 'undefined') {
-				const cap = LAW.SEDIMENT_CAPACITY * span;
+				const cap = LAW.capacity(span, s.q);
 				const loadOk = Number.isFinite(s.load);
-				const sat = cap > 0 && loadOk && s.load > 0 ? Math.min(1, s.load / cap) : (Number.isFinite(s.saturation) ? s.saturation : 0);
+				const sat = loadOk ? LAW.saturation(s.load, span, s.q) : (Number.isFinite(s.saturation) ? s.saturation : 0);
 				this.tooltipRow('river', '#' + sIdx + '  ' + distTxt + ' cells');
 				this.tooltipRow('q', (s.q || 0).toFixed(4));
 				this.tooltipRow('w', (s.w || 0).toFixed(2));
 				this.tooltipRow('v', (s.speed || 0).toFixed(3));
-				this.tooltipRow('load', loadOk ? s.load.toFixed(3) : '—');
-				this.tooltipRow('cap', cap.toFixed(3));
+				this.tooltipRow('load', loadOk ? s.load.toFixed(4) : '—');
+				this.tooltipRow('cap', cap.toFixed(4));
 				this.tooltipRow('sat', sat.toFixed(2));
 				this.tooltipRow('slope', (s.slope || 0).toExponential(1) + '  ' + (Math.atan(s.slope || 0) * 180 / Math.PI).toFixed(3) + '°');
 				this.tooltipRow('wl', (s.wl || 0).toFixed(4));

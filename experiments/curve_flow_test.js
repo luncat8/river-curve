@@ -53,6 +53,9 @@ for (let i = 0; i < samples.length; i++) {
 	samples[i].fp = { cells: Int32Array.of(cell), cov: Float32Array.of(1), n: 1 };
 }
 const before = MAP.total(map);
+for (let i = 0; i < samples.length; i++) {
+	samples[i].load = 0.5 * LAW.capacity(WATER.sectionLength(samples, i), samples[i].q);
+}
 let validationCount = 0;
 const result = WATER.erodeReach(map, reach, 0.1, 1, (dn, sample) => {
 	validationCount++;

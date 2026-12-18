@@ -97,7 +97,7 @@ const REPORT = {
 			kappa.push(s.kappa.toFixed(3));
 			slope.push(s.slope.toExponential(1));
 			const span = typeof WATER !== 'undefined' ? WATER.sectionLength(samples, i) : 0;
-			saturation.push((typeof LAW !== 'undefined' ? LAW.saturation(s.load, span) : 0).toFixed(2));
+			saturation.push((typeof LAW !== 'undefined' ? LAW.saturation(s.load, span, s.q) : 0).toFixed(2));
 			lag.push((s.kappaLag || 0).toFixed(3));
 			migration.push(((s.dnL - s.dnR) * 0.5 || 0).toExponential(1));
 			if (typeof WATER !== 'undefined' && s.dnL >= WATER.DN_MAX * 0.99 && s.dnR >= WATER.DN_MAX * 0.99) bothMaxAdvance++;

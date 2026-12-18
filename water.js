@@ -41,7 +41,7 @@ const WATER = {
 			for (let i = 0; i < samples.length; i++) {
 				const sample = samples[i];
 				const span = WATER.sectionLength(samples, i);
-				sample.load = f * LAW.SEDIMENT_CAPACITY * span;
+				sample.load = f * LAW.capacity(span, sample.q);
 			}
 		}
 		return river;
@@ -257,14 +257,14 @@ const WATER = {
 			const interior = i > 0 && i < samples.length - 1;
 			sample.kappaEff = interior ? kappa : 0;
 			const span = WATER.sectionLength(samples, i);
-			const saturation = LAW.saturation(sample.load, span);
+			const saturation = LAW.saturation(sample.load, span, sample.q);
 			const clean = LAW.balanceFactor(saturation);
 			const bend = interior ? LAW.bendCurvature(kappa) : 0;
 			let bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
 			let straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
 			let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
 			let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
-			const capacity = LAW.SEDIMENT_CAPACITY * span;
+			const capacity = LAW.capacity(span, sample.q);
 			const remaining = capacity - sample.load;
 			const offered = driveL + driveR;
 			let scale = 1;
@@ -391,12 +391,15 @@ const WATER = {
 			const pick = WATER.innerFootprints(sample, WATER.branch);
 			const weights = WATER.branchWeights;
 			const span = WATER.sectionLength(samples, i);
-			const saturation = LAW.saturation(sample.load, span);
+			const saturation = LAW.saturation(sample.load, span, sample.q);
 			const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
 			const bendResponse = LAW.bendResponse(Math.abs(kappa) * sample.w);
 			const bendActivity = bendResponse * bendResponse;
 			const factor = Math.max(LAW.depositionFactor(saturation), bendActivity * bendResponse);
-			const potential = LAW.depositionBudget(sample.load, sample.speed, step, depositRate * factor, LAW.MIN_SPEED);
+			// scale settling rate with discharge to match Q-scaled capacity; otherwise tiny streams
+			// dump their whole load in one step and collapse w to 0, choking advection
+			const effRate = depositRate * factor * LAW.flowScale(sample.q);
+			const potential = LAW.depositionBudget(sample.load, sample.speed, step, effRate, LAW.MIN_SPEED);
 			const total = potential;
 			if (!(total > 0)) continue;
 			let shrinkL = 0;
@@ -580,7 +583,7 @@ const WATER = {
 	// 1 = clear water actively cutting, falling to a quarter for saturated or resting water
 	elasticActivity(samples, i) {
 		const sample = samples[i];
-		const clean = LAW.balanceFactor(LAW.saturation(sample.load, WATER.sectionLength(samples, i)));
+		const clean = LAW.balanceFactor(LAW.saturation(sample.load, WATER.sectionLength(samples, i), sample.q));
 		const speed = sample.speed;
 		const flow = speed > 0 ? speed / (speed + LAW.MIN_SPEED) : 0;
 		return (0.25 + 0.75 * clean) * flow;
@@ -623,8 +626,8 @@ const WATER = {
 		// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
 		// open mode feeds the slider's clear-water concentration instead
 		const source = samples[0];
-		const sourceCapacity = LAW.SEDIMENT_CAPACITY * WATER.sectionLength(samples, 0);
-		const sourceWant = opts.recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY * source.speed * dt;
+		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, 0), source.q);
+		const sourceWant = opts.recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.capacity(source.speed * dt, source.q);
 		const sourceRoom = sourceCapacity - source.load;
 		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
 		if (input > 0) {

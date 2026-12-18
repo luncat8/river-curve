@@ -67,15 +67,18 @@ const erosion = WATER.erodeReach(map, reach, 0.05, 1);
 assert.ok(erosion.eroded > 0, 'clear, straight water erodes terrain');
 assert.ok(map.heights[10 + map.nx] < beforeLeft, 'clear water erodes left bank');
 assert.ok(map.heights[12 + map.nx] < beforeRight, 'clear water erodes right bank');
-for (const sample of samples) sample.load = 0.5 * LAW.SEDIMENT_CAPACITY * sample.ds;
+for (let i = 0; i < samples.length; i++) {
+	samples[i].load = 0.5 * LAW.capacity(WATER.sectionLength(samples, i), samples[i].q);
+}
 const neutral = WATER.erodeReach(map, reach, 0.05, 1);
 assert.equal(neutral.eroded, 0, 'half-capacity straight water has no net erosion');
 
-for (const sample of samples) {
-	sample.load = 0.1;
+for (let i = 0; i < samples.length; i++) {
+	const sample = samples[i];
+	sample.load = LAW.capacity(WATER.sectionLength(samples, i), sample.q);
 	sample.kappa = 0;
-	sample.fpInL = makeFootprint(30 + samples.indexOf(sample) * map.nx);
-	sample.fpInR = makeFootprint(32 + samples.indexOf(sample) * map.nx);
+	sample.fpInL = makeFootprint(30 + i * map.nx);
+	sample.fpInR = makeFootprint(32 + i * map.nx);
 	map.heights[sample.fpInL.cells[0]] = 0;
 	map.heights[sample.fpInR.cells[0]] = 0;
 }
@@ -110,4 +113,70 @@ bent.kappaEff = 0.02;
 WATER.depositReach(bendMap, { samples: [bent] }, 0.05, 1, 1);
 assert.ok(bent.dnL < bent.dnR, 'inner-bank deposition nudges the centerline away from the bar');
 assert.ok(bent.dwL < 0 && bent.dwR < 0, 'both fills book their actual width volumes');
+
+// Discharge-scaled capacity, saturation and matched settling rate (CapQ + DepQ).
+{
+	const qRef = LAW.REF_DISCHARGE;
+	close(LAW.flowScale(undefined), 1, 'omitted discharge defaults to REF_DISCHARGE scale');
+	close(LAW.flowScale(qRef), 1, 'reference discharge scales by 1');
+	close(LAW.flowScale(qRef * 0.25), 0.25, 'quarter discharge scales by 0.25');
+	close(LAW.flowScale(qRef * 4), 4, 'quadruple discharge scales by 4');
+	close(LAW.flowScale(0), 0, 'zero discharge scales to 0');
+	close(LAW.flowScale(-1), 0, 'negative discharge scales to 0');
+	close(LAW.flowScale(NaN), 0, 'NaN discharge scales to 0');
+	close(LAW.capacity(2, qRef), LAW.SEDIMENT_CAPACITY * 2, 'capacity at REF_DISCHARGE matches base rate');
+	close(LAW.capacity(2, qRef * 0.1), LAW.SEDIMENT_CAPACITY * 0.2, 'capacity scales linearly with discharge');
+	close(LAW.capacity(2, 0), 0, 'dry section has zero capacity');
+	close(LAW.saturation(0, 2, 0), 0, 'clear dry section reads saturation 0');
+	close(LAW.saturation(1e-4, 2, 0), 1, 'loaded zero-capacity section reads full saturation 1');
+	// Junction flow split preserves saturation when load splits with q.
+	const parentLoad = 0.7 * LAW.capacity(2, qRef);
+	const share = 0.05;
+	close(LAW.saturation(parentLoad * share, 2, qRef * share), 0.7, 'split branch inherits parent saturation');
+	close(LAW.saturation(parentLoad * (1 - share), 2, qRef * (1 - share)), 0.7, 'main stem keeps parent saturation');
+
+	// seedSediment scales initial load by each section's local discharge.
+	const sA = RIVER.section(10, 0); sA.q = qRef; sA.ds = 2;
+	const sB = RIVER.section(10, 2); sB.q = qRef * 0.2; sB.ds = 2;
+	const sC = RIVER.section(10, 4); sC.q = 0; sC.ds = 2;
+	WATER.seedSediment({ reaches: [{ samples: [sA, sB, sC] }] }, 0.5);
+	close(sA.load, 0.5 * LAW.capacity(1, qRef), 'seeded endpoint scales with qRef');
+	close(sB.load, 0.5 * LAW.capacity(2, qRef * 0.2), 'seeded thin interior scales with q');
+	close(sC.load, 0, 'seeded dry endpoint holds zero load');
+
+	// Ultra-thin stream saturates quickly, erodes far less than Q_ref, and never collapses w to 0 from settling.
+	const BED = require('../bed.js');
+	const runCurved = (q, steps) => {
+		const m = MAP.create(0.05, 64, 128);
+		m.tilt = 0.2;
+		MAP.generate(m, 7, 0.1);
+		const path = BED.curvePath(m, 8, 60, 0.2);
+		BED.dig(m, path, RIVER.BAND);
+		const rv = RIVER.create(m, path);
+		rv.reaches[0].discharge = q;
+		RIVER.seedSections(m, rv.reaches[0]);
+		LAW.updateReach(rv.reaches[0]);
+		WATER.seedSediment(rv, 0);
+		WATER.ledgerStart(m, rv);
+		for (let i = 0; i < steps; i++) WATER.stepRiver(m, rv, 0.25, WATER.DN_MAX, { recycle: false });
+		const sm = rv.reaches[0].samples;
+		const rec = WATER.ledgerReconcile(m, rv);
+		const minW = Math.min(...sm.map(s => s.w));
+		const maxRatio = q > 0 ? Math.max(...sm.map((s, i) => {
+			const c = LAW.capacity(WATER.sectionLength(sm, i), s.q);
+			return c > 0 ? s.load / c : 0;
+		})) : 0;
+		return { rec, minW, maxRatio };
+	};
+	const tiny = runCurved(1e-6, 400);
+	assert.ok(tiny.rec.eroded < 0.005, `ultra-thin stream erosion stays tiny: ${tiny.rec.eroded}`);
+	assert.ok(tiny.minW > 0, `matched Q-scaled settling avoids w=0 choke plugs: minW=${tiny.minW}`);
+	assert.ok(tiny.maxRatio < 10, `no extreme supersaturated plug pile-up: maxRatio=${tiny.maxRatio}`);
+	assert.ok(Math.abs(tiny.rec.drift) < 1e-12, `tiny stream ledger closes: ${tiny.rec.drift}`);
+
+	const weak = runCurved(0.0005, 400);
+	const ref = runCurved(0.02, 400);
+	assert.ok(weak.rec.eroded < ref.rec.eroded * 0.1, `Q=0.0005 erodes <10% of Q=0.02 (${weak.rec.eroded} vs ${ref.rec.eroded})`);
+	assert.ok(Math.abs(weak.rec.drift) < 1e-12 && Math.abs(ref.rec.drift) < 1e-12, 'ledger closes across Q');
+}
 console.log('sediment_capacity_fixtures=pass');

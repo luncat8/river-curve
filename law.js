@@ -42,15 +42,29 @@ const LAW = {
 	ERODE_RATE: 0.01,
 	// Bend-only scaling keeps curvature-driven migration visible without amplifying symmetric straight widening.
 	BEND_DRIVE_SCALE: 250,
-	// local transport capacity as sediment mass per arc-length cell
+	// local transport capacity as sediment mass per arc-length cell at REF_DISCHARGE
 	SEDIMENT_CAPACITY: 0.1,
+	// reference discharge (matches RIVER.DISCHARGE) where SEDIMENT_CAPACITY and DEPOSIT_RATE are quoted
+	REF_DISCHARGE: 0.02,
 	// 0 = clear, 0.5 = neutral straight-flow concentration, 1 = capacity-full source;
 	// clear water is the default; the slider can add suspended sediment
 	SOURCE_SEDIMENT: 0,
 
-	saturation(load, ds) {
-		const capacity = LAW.SEDIMENT_CAPACITY * ds;
-		if (!(capacity > 0) || !(load > 0)) return 0;
+	// Omitted discharge defaults to 1 so legacy 2-arg callers and q-less viewer lines evaluate at REF_DISCHARGE.
+	flowScale(q) {
+		if (q === undefined || q === null) return 1;
+		return q > 0 && LAW.REF_DISCHARGE > 0 ? q / LAW.REF_DISCHARGE : 0;
+	},
+
+	capacity(ds, q) {
+		const c = LAW.SEDIMENT_CAPACITY * ds * LAW.flowScale(q);
+		return c > 0 ? c : 0;
+	},
+
+	saturation(load, ds, q) {
+		if (!(load > 0)) return 0;
+		const capacity = LAW.capacity(ds, q);
+		if (!(capacity > 0)) return 1;
 		const value = load / capacity;
 		return value > 1 ? 1 : value;
 	},

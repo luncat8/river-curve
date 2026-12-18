@@ -144,6 +144,29 @@ assert.ok(Math.abs(probeBal.sat0 - 0) < 1e-6, 'clear water has saturation score 
 assert.ok(probeBal.sat1 > 1.5, 'loaded water has saturation score >1');
 assert.ok(Math.abs(probeBal.c0 - 1) < 1e-6, 'straight line has zero-erosion curvature score 1');
 
+const probeQ = vm.runInContext(`(() => {
+	const capThin = LAW.capacity(2, 0.002);
+	const capRef = LAW.capacity(2, 0.02);
+	const sm = [
+		{ x: 10, y: 0, w: 0.2, d: 0.05, q: 0.002, speed: 0.2, load: capThin * 0.5, ds: 2 },
+		{ x: 10, y: 2, w: 0.2, d: 0.05, q: 0.002, speed: 0.2, load: capThin, ds: 2 },
+		{ x: 10, y: 4, w: 2.0, d: 0.05, q: 0.02, speed: 0.2, load: capRef, ds: 2 },
+		{ x: 10, y: 6, w: 0, d: 0.05, q: 0, speed: 0, load: 0.01, ds: 2 },
+	];
+	const f = BALANCE.evaluateSamples(sm, 0.25);
+	return {
+		sat0: f.satRaw[0], sat1: f.satRaw[1], cap1: f.cap[1], dep1: f.dep[1], erode1: f.erode[1],
+		sat2: f.satRaw[2], dep2: f.dep[2],
+		sat3: f.satRaw[3], cap3: f.cap[3], dep3: f.dep[3],
+	};
+})()`, scope);
+assert.ok(Math.abs(probeQ.sat0 - 1) < 1e-6, 'thin endpoint span=1 saturates at 0.5*capThin');
+assert.ok(Math.abs(probeQ.sat1 - 1) < 1e-6 && probeQ.erode1 === 0, 'thin stream at Q=0.002 saturates at 0.1*cap');
+assert.ok(Math.abs(probeQ.cap1 - 1) < 1e-6, 'saturated thin stream shows capacity-blocked');
+assert.ok(Math.abs(probeQ.sat2 - 1) < 1e-6, 'ref stream at Q=0.02 matches scaled saturation');
+assert.ok(Math.abs(probeQ.dep1 / probeQ.dep2 - 0.1) < 1e-6, 'deposition potential scales with Q/Q_ref');
+assert.ok(Math.abs(probeQ.sat3 - 1) < 1e-6 && Math.abs(probeQ.cap3 - 1) < 1e-6 && probeQ.dep3 === 0, 'dry loaded section stays saturated and idle');
+
 // 2. Color sidebar keyboard navigation + legend caption rendered
 const cmodes = vm.runInContext('UI.cmodeButtons', scope);
 assert.equal(cmodes.length, 19, 'all 19 color buttons visible in #cmodeList');

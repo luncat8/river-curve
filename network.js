@@ -829,6 +829,13 @@ const NETWORK = {
 				speedAt: modeV === 'solved' ? () => sol.v[ei]
 					: modeV === 'none' ? () => 0
 					: i => sampleField('speed', e.kPts[idx(i)]) || 0,
+				qAt: modeV === 'solved' ? () => sol.Q[ei]
+					: modeV === 'none' ? () => 0
+					: sm && e.kPts ? i => {
+						const qv = sampleField('q', e.kPts[idx(i)]);
+						return qv === null ? undefined : qv;
+					}
+					: null,
 				loadAt: hasLoad ? i => sampleField('load', e.kPts[idx(i)]) : null,
 				satAt: hasSat ? i => sampleField('saturation', e.kPts[idx(i)]) : null,
 				noSampleLoad: !hasLoad,

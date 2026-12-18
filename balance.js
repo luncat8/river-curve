@@ -60,7 +60,7 @@ const BALANCE_DESC = {
 	width: 'Wet channel surface width at each station (anchored 0–10+ cell scale so inlet changes do not flash downstream colors), or brush width for drawn strokes.',
 	curvature: 'Signed geometric centerline curvature κ = 1/R from three adjacent points. Opposite colors mark left vs right bends.',
 	ka: 'Unsigned geometric bending |κ|. Higher values mark tighter local bends regardless of turn direction.',
-	saturation: 'Sediment saturation, load / (cap · span), from 0 (clear) to 1 (full capacity).',
+	saturation: 'Sediment saturation, load / (cap · span · Q / Q_ref), from 0 (clear) to 1 (full capacity).',
 	slope: 'Local centerline water-surface slope along the channel.',
 	q: 'Discharge Q: live per-station discharge (anchored 0–0.08+ scale so Source Q waves do not flash downstream colors), or network-solved split when overlay channels are active.',
 	dq: 'Discharge difference Q_repo − Q_draw on the overlay network. Enables both laws to reveal bend-loss shifts.',
@@ -72,7 +72,7 @@ const BALANCE_DESC = {
 	bal_bend_dep: 'Extra inner-bank deposition in tight bends (1 + r³, where r rises with |κ_eff| · w). 1 (green) = none; toward 2 (blue) = bend deposition even below 0.5 saturation.',
 	bal_gain: 'Damping from cumulative same-sign turning (1 − gain, scale 200°). 0 (red) = full drive on short turns; toward 1 (green) = strongly damped on long loops.',
 	bal_local: 'Gate muting lagged erosion where the local bend straightens (1 − |κ| / (|κ| + 0.1·|κ_lag|)). 0 (red) = locally curved; 1 (green) = straight, lag tail muted.',
-	bal_cap: 'Reduction when erosion would exceed section capacity (cap · span). 0 (red) = unconstrained; 1 (green) = blocked because the section is full.',
+	bal_cap: 'Reduction when erosion would exceed section capacity (cap · span · Q / Q_ref). 0 (red) = unconstrained; 1 (green) = blocked because the section is full.',
 	bal_elastic: 'Migration relaxation activity (1 − elasticActivity) from clean-water margin and v / (v + v_min). 0 (red) = active; 1 (green) = resting.',
 };
 
@@ -155,11 +155,11 @@ const BALANCE = {
 
 	alloc(n, reuse) {
 		const out = reuse || {};
-		if (out.n !== n || out.cap < n) {
-			const cap = Math.max(n, reuse && reuse.cap ? reuse.cap : 0);
-			if (!out.cap || out.cap < n) {
-				for (let i = 0; i < BALANCE_KEYS.length; i++) out[BALANCE_KEYS[i]] = new Float64Array(cap);
-				out.cap = cap;
+		if (out.n !== n || out.bufCap < n) {
+			const bufCap = Math.max(n, reuse && reuse.bufCap ? reuse.bufCap : 0);
+			if (!out.bufCap || out.bufCap < n) {
+				for (let i = 0; i < BALANCE_KEYS.length; i++) out[BALANCE_KEYS[i]] = new Float64Array(bufCap);
+				out.bufCap = bufCap;
 			}
 			out.n = n;
 		}
@@ -169,7 +169,7 @@ const BALANCE = {
 	ensureScratch(n) {
 		const arr = this.scratch;
 		while (arr.length < n) {
-			arr.push({ x: 0, y: 0, w: 0, d: 0, speed: 0, load: 0, kappa: 0, kappaLag: 0, s: 0, ds: 0 });
+			arr.push({ x: 0, y: 0, w: 0, d: 0, q: undefined, speed: 0, load: 0, kappa: 0, kappaLag: 0, s: 0, ds: 0 });
 		}
 		arr.length = n;
 		return arr;
@@ -197,6 +197,7 @@ const BALANCE = {
 			dst.y = src.y;
 			dst.w = src.w > 0 ? src.w : 0;
 			dst.d = src.d > 0 ? src.d : 0;
+			dst.q = pre && pre.qAt ? pre.qAt(i) : src.q;
 			dst.speed = pre && pre.speedAt ? Math.max(0, pre.speedAt(i)) : (src.speed > 0 ? src.speed : 0);
 			dst.load = 0;
 			dst.kappa = 0;
@@ -236,7 +237,6 @@ const BALANCE = {
 		const erodeRate = LAW.ERODE_RATE;
 		const depRate = LAW.DEPOSIT_RATE;
 		const minSpeed = LAW.MIN_SPEED;
-		const capRate = LAW.SEDIMENT_CAPACITY;
 		const srcSat = this.clamp01(LAW.SOURCE_SEDIMENT);
 		let sawLoad = false;
 
@@ -244,6 +244,8 @@ const BALANCE = {
 			const s = work[i];
 			const src = samples[i];
 			const span = pre && pre.span ? Math.max(0, pre.span(i)) : WATER.sectionLength(work, i);
+			const qScale = LAW.flowScale(s.q);
+			const cap = LAW.capacity(span, s.q);
 			let load = 0;
 			let satFallback = null;
 			const lv = pre && pre.loadAt ? pre.loadAt(i) : (pre && pre.noSampleLoad ? null : src.load);
@@ -253,13 +255,13 @@ const BALANCE = {
 				sawLoad = true;
 			} else if (sv !== null && sv !== undefined && Number.isFinite(sv)) {
 				satFallback = this.clamp01(sv);
-				load = satFallback * capRate * span;
+				load = satFallback * cap;
 				sawLoad = true;
 			} else {
-				load = srcSat * capRate * span;
+				load = srcSat * cap;
 			}
 			s.load = load;
-			const sat = satFallback !== null && !(capRate > 0) ? satFallback : LAW.saturation(load, span);
+			const sat = satFallback !== null && !(cap > 0) ? satFallback : LAW.saturation(load, span, s.q);
 			const clean = LAW.balanceFactor(sat);
 			const satDep = LAW.depositionFactor(sat);
 			const gVal = pre && pre.gains ? pre.gains(i) : gains[i];
@@ -274,7 +276,7 @@ const BALANCE = {
 			const bendDrive = LAW.erosionDrive(bend, s.speed, step) * (1 - sat) * LAW.BEND_DRIVE_SCALE;
 			const straightDrive = erodeRate * s.speed * step * clean;
 			const offered = straightDrive + bendDrive;
-			const remaining = capRate * span - load;
+			const remaining = cap - load;
 			const capScale = !(remaining > 0) ? 0 : offered > remaining ? remaining / offered : 1;
 			const erodeStraight = straightDrive * capScale;
 			const erodeBend = bendDrive * capScale;
@@ -283,9 +285,10 @@ const BALANCE = {
 			const r = LAW.bendResponse(Math.abs(kappaEff) * s.w);
 			const r3 = r * r * r;
 			const depFactor = satDep > r3 ? satDep : r3;
+			const depEff = depRate * qScale;
 			const vEff = s.speed > minSpeed ? s.speed : minSpeed;
-			const depWant = vEff > 0 && depRate > 0 && depFactor > 0 && step > 0 ? depRate * depFactor * step / vEff : 0;
-			const dep = LAW.depositionBudget(load, s.speed, step, depRate * depFactor, minSpeed);
+			const depWant = vEff > 0 && depEff > 0 && depFactor > 0 && step > 0 ? depEff * depFactor * step / vEff : 0;
+			const dep = LAW.depositionBudget(load, s.speed, step, depEff * depFactor, minSpeed);
 
 			let speedScore = 1;
 			if (erodeRate > 0 && depRate > 0) {
