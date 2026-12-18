@@ -743,7 +743,7 @@ const RENDER = {
 		ctx.lineWidth = 1.5;
 		for (let r = 0; r < reaches.length; r++) {
 			const bank = reaches[r];
-			if (bank.n < 4) continue;
+			if (bank.n < 2) continue;
 			ctx.beginPath();
 			for (let i = 0; i < bank.n; i++) {
 				const x = fit.x + bank.leftX[i] * fit.scale;

@@ -16,11 +16,11 @@
 - pitfalls: seed projection is a starting correspondence only; contact welding, crossings, stable identities, and conserved flow/sediment remain open.
 - next: implement constant-arc sampling and transactional crossing-free bank updates, then route shared Q/load onto those sections.
 
-## plan-two-shores — closed source/sink boundary (2026-12-18)
+## plan-two-shores — source/map-exit closure (2026-12-18)
 
-- changed: `plan-two-shores.md` (design) — specified a closed water boundary with endpoint connectors outside terrain; `shores.js`, `mode.js`, `main.js`, `render.js` (feature) — tangent-extended both banks beyond the expanded map bounds and drew the joined polygon.
-- changed: `experiments/dom_smoke.js` — asserted closure beyond both map edges at both supported map sizes.
+- changed: `plan-two-shores.md` (design) — defined closure at actual source and map-exit cross-sections; `shores.js`, `mode.js`, `main.js`, `render.js` (feature) — closed the polygon at those sample pairs with no terrain-margin extension.
+- changed: `experiments/dom_smoke.js` — asserted bank offsets and both endpoint connector widths at both supported map sizes.
 - validation: L0/L1 and full L2 suite passed (21 test scripts + DOM smoke); `git diff --check` clean.
-- decisions: off-map connectors close geometry only; they add no terrain cells, water volume, or source/sink ledger terms.
+- decisions: source injection and sink export remain boundary fluxes; closed geometry adds no terrain cells or storage.
 - pitfalls: the seed only closes a single reach; multi-reach face loops and crossings still need graph topology.
 - next: constant-arc remeshing and transactional contact/crossing resolution over the complete closed boundary.

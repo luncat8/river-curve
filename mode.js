@@ -8,18 +8,18 @@ const MODE = {
 		{ id: 'two-shores', label: 'Two shores' },
 	],
 
-	select(id, river, map) {
+	select(id, river) {
 		for (const option of this.options) {
 			if (option.id !== id) continue;
 			this.active = id;
-			if (id === 'two-shores') SHORE.seed(river, map);
+			if (id === 'two-shores') SHORE.seed(river);
 			return true;
 		}
 		return false;
 	},
 
-	refresh(river, map) {
-		if (this.active === 'two-shores') SHORE.seed(river, map);
+	refresh(river) {
+		if (this.active === 'two-shores') SHORE.seed(river);
 	},
 
 	geometry() {
