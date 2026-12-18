@@ -21,7 +21,7 @@ const APP = {
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
 	modeId: 'central-line',
-	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null, shores: null },
+	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null, shores: null, shoreRiver: null },
 	speed: 1,
 	paused: false,
 	steps: 0,
@@ -148,6 +148,7 @@ function draw() {
 	APP.scene.strokes = APP.strokes;
 	APP.scene.current = APP.current;
 	APP.scene.shores = !APP.pasted && APP.modeId === 'two-shores' ? SHORES.pair : null;
+	APP.scene.shoreRiver = APP.scene.shores ? SHORES.river : null;
 	RENDER.draw(APP.scene);
 	if (APP.pasted) {
 		APP.scene.map = APP.map;
@@ -305,10 +306,15 @@ function setTool(tool) {
 }
 
 function advance() {
-	if (APP.modeId !== 'central-line') return;
 	if (APP.pasted) clearPasted();
 	if (!APP.scene.river) return;
 	APP.stepOptions.recycle = APP.recycle;
+	if (APP.modeId === 'two-shores') {
+		SHORES.step(APP.map, APP.dt, APP.stepOptions);
+		APP.steps++;
+		return;
+	}
+	if (APP.modeId !== 'central-line') return;
 	WATER.stepRiver(APP.map, APP.scene.river, APP.dt, WATER.DN_MAX, APP.stepOptions);
 	APP.steps++;
 }
@@ -344,12 +350,22 @@ function setScene(id) {
 	renderDataTab(false);
 }
 
+// the built scene is the substrate both modes read: seed the pair and its tracked body from it
+function seedTwoShores() {
+	const reach = APP.scene.river && APP.scene.river.reaches[0];
+	if (!reach) return;
+	SHORES.seed(reach, APP.map);
+	if (!SHORES.river) return;
+	WATER.seedSediment(SHORES.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
+	WATER.ledgerStart(APP.map, SHORES.river);
+}
+
 function setMode(id) {
 	if (!MODE_LIVE[id] || id === APP.modeId) return;
 	APP.modeId = id;
-	// entering two-shores snapshots the live centerline as banks; buildWorld reseeds on terrain reset
-	const river = activeRiver();
-	if (id === 'two-shores' && river && river.reaches.length) SHORES.seed(river.reaches[0], activeMap());
+	// each mode baselines the ledger on the body it tracks; the two bodies never step together
+	if (id === 'two-shores') seedTwoShores();
+	else if (APP.scene.river) WATER.ledgerStart(APP.map, APP.scene.river);
 	draw();
 }
 
@@ -393,9 +409,9 @@ function buildWorld() {
 		RIVER.setReachQ(APP.map, r0, preset.stepQ);
 	}
 	if (r0 && typeof UI !== 'undefined') UI.setSliderValue('discharge', r0.discharge);
-	SHORES.seed(r0, APP.map);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
+	if (APP.modeId === 'two-shores') seedTwoShores();
 	APP.steps = 0;
 	APP.accumulator = 0;
 }
@@ -440,9 +456,9 @@ function digDrawnIntoSim(button) {
 	APP.path = cells;
 	APP.scene.map = APP.map;
 	APP.scene.river = { reaches: [reach] };
-	SHORES.seed(reach, APP.map);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
+	if (APP.modeId === 'two-shores') seedTwoShores();
 	APP.steps = 0;
 	APP.accumulator = 0;
 	APP.strokes = [];
@@ -828,6 +844,7 @@ function wire() {
 			for (const reach of APP.scene.river.reaches) {
 				if (!reach.closed) RIVER.setReachQ(APP.map, reach, v);
 			}
+			SHORES.setDischarge(v);
 			refreshView();
 		},
 	});

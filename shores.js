@@ -1,9 +1,12 @@
-// owns: two-shore bank pair geometry — seed offset from a reach, shared stations, closed caps
-// edit for: seed offset rules, sink extension, pair fields
+// owns: two-shore bank pair geometry and its flow body — seed offset, shared stations, closed caps
+// edit for: seed offset rules, sink extension, pair fields, flow step
 
 const SHORES = {
 	// one pair per world; stations pair left/right by construction until live correspondence lands
 	pair: null,
+	// reach-shaped flow body on the paired sections: hydraulics reuse the shared section contracts
+	flow: null,
+	river: null,
 
 	// banks are the wet region: offset each station by ±w/2 along the section normal,
 	// then close the polygon at the source cap and at a sink cap past the bottom edge
@@ -11,6 +14,8 @@ const SHORES = {
 		const sm = reach && reach.samples;
 		if (!sm || sm.length < 2 || !map) {
 			SHORES.pair = null;
+			SHORES.flow = null;
+			SHORES.river = null;
 			return null;
 		}
 		const n = sm.length;
@@ -44,6 +49,7 @@ const SHORES = {
 		w[n] = Math.hypot(lx[n] - rx[n], ly[n] - ry[n]);
 		s[n] = arc + Math.hypot(lx[n] - lx[n - 1], ly[n] - ly[n - 1]);
 		SHORES.pair = { n: m, lx, ly, rx, ry, w, s };
+		SHORES.seedFlow(sm, lx, ly, rx, ry, w, reach, map);
 		return SHORES.pair;
 	},
 
@@ -59,6 +65,68 @@ const SHORES = {
 		const ex = x[n - 1] + tx * t;
 		x[n] = ex < 0 ? 0 : ex > map.nx - 1 ? map.nx - 1 : ex;
 		y[n] = map.ny;
+	},
+
+	// one section per station at the pair midpoint: shared seeding fills q/wRef, then bank
+	// geometry overwrites the wet extent so width stays the pair's, not Manning's
+	seedFlow(sm, lx, ly, rx, ry, w, reach, map) {
+		const m = sm.length + 1;
+		const samples = new Array(m);
+		for (let i = 0; i < m; i++) {
+			samples[i] = RIVER.section((lx[i] + rx[i]) * 0.5, (ly[i] + ry[i]) * 0.5);
+		}
+		const flow = { samples, roughness: RIVER.ROUGHNESS, discharge: reach.discharge, lastExport: 0, skipFootprints: true };
+		RIVER.seedSections(map, flow);
+		for (let i = 0; i < m; i++) samples[i].w = w[i];
+		LAW.updateReach(flow);
+		SHORES.flow = flow;
+		SHORES.river = { reaches: [flow] };
+	},
+
+	setDischarge(q) {
+		if (SHORES.flow) SHORES.flow.discharge = q > 0 ? q : 0;
+	},
+
+	// flow-only advance on the paired sections: shared waterline/slope/wave/advection with
+	// bank-owned width; erosion and bank motion come with the shore-rate increment
+	step(map, dt, opts) {
+		const out = WATER.stepResult;
+		out.eroded = 0;
+		out.deposited = 0;
+		out.exported = 0;
+		out.recycled = 0;
+		out.rejected = 0;
+		out.moved = 0;
+		const flow = SHORES.flow;
+		if (!flow || !(dt > 0)) return out;
+		const o = opts || WATER.defaults;
+		const samples = flow.samples;
+		const pair = SHORES.pair;
+		RIVER.refresh(map, flow, false);
+		for (let i = 0; i < samples.length; i++) samples[i].w = pair.w[i];
+		if (!WATER.advectFlow(flow, dt)) LAW.updateReach(flow);
+		for (let i = 0; i < samples.length; i++) samples[i].w = pair.w[i];
+		LAW.updateReach(flow);
+		const exported = WATER.advectReach(flow, dt);
+		out.exported = exported;
+		flow.lastExport = exported;
+		const source = samples[0];
+		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, 0), source.q);
+		const sourceWant = o.recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.capacity(source.speed * dt, source.q);
+		const sourceRoom = sourceCapacity - source.load;
+		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
+		if (input > 0) {
+			source.load += input;
+			WATER.ledger.input += input;
+		}
+		const L = WATER.ledger;
+		if (o.recycle) {
+			WATER.feedSources(flow, exported, out);
+			L.recycled += out.recycled;
+		} else {
+			L.exported += exported;
+		}
+		return out;
 	},
 };
 

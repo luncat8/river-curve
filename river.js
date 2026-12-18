@@ -602,7 +602,8 @@ const RIVER = {
 			if (seeding && (!stillWide || blend <= 0 || blend >= 1)) reach.widthSeeded = true;
 		}
 		for (let i = 0; i < n; i++) samples[i].wExcess = samples[i].w - samples[i].wRef;
-		RIVER.buildFootprints(map, reach);
+		// a body that never carves through centerline strips (two-shore banks) skips the rebuild
+		if (!reach.skipFootprints) RIVER.buildFootprints(map, reach);
 		return reach;
 	},
 

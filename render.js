@@ -162,9 +162,12 @@ const RENDER = {
 		if (river && !shores && hasOverlay && typeof NETWORK !== 'undefined') {
 			NETWORK.evaluateOverlayFactors(river, this.reachFactors, overlay, scene.dt || 0.25, scene.depth || map.depth || 0.05, overlay.vSrc || 'auto', scene.strokes);
 		}
+		if (shores && scene.shoreRiver && typeof BALANCE !== 'undefined' && BALANCE.isBalance(this.riverView)) {
+			BALANCE.evaluateRiver(scene.shoreRiver, scene.dt || 0.25, this.reachFactors);
+		}
 
 		this.lastRange.valid = false;
-		if (shores) this.drawShores(ctx, shores, fit);
+		if (shores) this.drawShores(ctx, scene, fit);
 		else if (river) {
 			if (hasOverlay) this.drawOverlay(ctx, river, overlay, scene, fit);
 			else this.drawRiver(ctx, river, fit);
@@ -737,9 +740,87 @@ const RENDER = {
 	},
 
 	// two-shores mode: the wet region is the closed polygon between the paired banks
-	drawShores(ctx, pair, fit) {
+	// preallocated so the per-frame range scan never allocates
+	scanRange: { cmin: 0, cmax: 0, valid: false },
+	// min/max of the active view over one body's stations, with the anchored q/width floors
+	scanMetricRange(reaches, view) {
+		const out = this.scanRange;
+		const bm = typeof BALANCE !== 'undefined' ? BALANCE.MODES[view] : null;
+		if (bm) {
+			out.cmin = bm.cmin;
+			out.cmax = bm.cmax;
+			out.valid = true;
+			return out;
+		}
+		let cmin = Infinity;
+		let cmax = -Infinity;
+		let valid = false;
+		for (let r = 0; r < reaches.length; r++) {
+			const sm = reaches[r].samples || [];
+			const f = this.reachFactors[r];
+			for (let i = 0; i < sm.length; i++) {
+				const v = this.metricValue(view, sm[i], f, i);
+				if (!Number.isFinite(v)) continue;
+				if (v < cmin) cmin = v;
+				if (v > cmax) cmax = v;
+				valid = true;
+			}
+		}
+		if (valid) {
+			if (view === 'curvature') {
+				const a = Math.max(Math.abs(cmin), Math.abs(cmax));
+				cmin = -a;
+				cmax = a;
+			} else if (view === 'q') {
+				cmin = 0;
+				if (cmax < Q_VIEW_MAX) cmax = Q_VIEW_MAX;
+			} else if (view === 'width') {
+				cmin = 0;
+				if (cmax < WIDTH_VIEW_MAX) cmax = WIDTH_VIEW_MAX;
+			} else if (view !== 'saturation' && cmin > 0) {
+				cmin = 0;
+			} else if (view === 'saturation') {
+				cmin = 0;
+				cmax = 1;
+			}
+		}
+		out.cmin = cmin;
+		out.cmax = cmax;
+		out.valid = valid;
+		return out;
+	},
+
+	// two-shores mode: the wet region is the closed polygon between the paired banks,
+	// each bank segment colored from the flow body's own station metrics
+	drawShores(ctx, scene, fit) {
+		const pair = scene.shores;
+		if (!pair || pair.n < 2) return;
 		const n = pair.n;
-		if (n < 2) return;
+		const flow = scene.shoreRiver && scene.shoreRiver.reaches.length ? scene.shoreRiver : null;
+		const view = this.riverView;
+		const ramp = this.rampFor(view);
+		let cmin = 0;
+		let cmax = 0;
+		let valid = false;
+		if (flow) {
+			const range = this.scanMetricRange(flow.reaches, view);
+			cmin = range.cmin;
+			cmax = range.cmax;
+			valid = range.valid;
+		}
+		this.lastRange.cmin = cmin;
+		this.lastRange.cmax = cmax;
+		this.lastRange.valid = valid;
+		const span = cmax - cmin;
+		const norm = v => !Number.isFinite(v) ? 0.5 : (span > 0 ? (v - cmin) / span : 0.5);
+		const f = this.reachFactors[0];
+		const sm = flow ? flow.reaches[0].samples : null;
+		const segColor = i => {
+			if (!valid || !sm) return '#64748b';
+			const v = this.metricValue(view, sm[i], f, i);
+			this.rampColor(ramp, norm(v), this.rgb);
+			return this.rgbString();
+		};
 		const k = fit.scale;
 		const ox = fit.x;
 		const oy = fit.y;
@@ -752,16 +833,18 @@ const RENDER = {
 		ctx.closePath();
 		ctx.fillStyle = 'rgba(56, 132, 196, 0.32)';
 		ctx.fill();
-		ctx.strokeStyle = 'rgba(168, 210, 240, 0.9)';
 		ctx.lineWidth = 1.5;
-		ctx.beginPath();
-		ctx.moveTo(ox + pair.lx[0] * k, oy + pair.ly[0] * k);
-		for (let i = 1; i < n; i++) ctx.lineTo(ox + pair.lx[i] * k, oy + pair.ly[i] * k);
-		ctx.stroke();
-		ctx.beginPath();
-		ctx.moveTo(ox + pair.rx[0] * k, oy + pair.ry[0] * k);
-		for (let i = 1; i < n; i++) ctx.lineTo(ox + pair.rx[i] * k, oy + pair.ry[i] * k);
-		ctx.stroke();
+		for (let i = 1; i < n; i++) {
+			ctx.strokeStyle = segColor(i - 1);
+			ctx.beginPath();
+			ctx.moveTo(ox + pair.lx[i - 1] * k, oy + pair.ly[i - 1] * k);
+			ctx.lineTo(ox + pair.lx[i] * k, oy + pair.ly[i] * k);
+			ctx.stroke();
+			ctx.beginPath();
+			ctx.moveTo(ox + pair.rx[i - 1] * k, oy + pair.ry[i - 1] * k);
+			ctx.lineTo(ox + pair.rx[i] * k, oy + pair.ry[i] * k);
+			ctx.stroke();
+		}
 	},
 
 	drawRiver(ctx, river, fit) {
@@ -771,48 +854,11 @@ const RENDER = {
 			return;
 		}
 		const view = this.riverView;
-		const bm = typeof BALANCE !== 'undefined' ? BALANCE.MODES[view] : null;
 		const ramp = this.rampFor(view);
-		let cmin = 0;
-		let cmax = 0;
-		let valid = false;
-		if (bm) {
-			cmin = bm.cmin;
-			cmax = bm.cmax;
-			valid = true;
-		} else {
-			cmin = Infinity;
-			cmax = -Infinity;
-			for (let r = 0; r < reaches.length; r++) {
-				const sm = reaches[r].samples || [];
-				const f = this.reachFactors[r];
-				for (let i = 0; i < sm.length; i++) {
-					const v = this.metricValue(view, sm[i], f, i);
-					if (!Number.isFinite(v)) continue;
-					if (v < cmin) cmin = v;
-					if (v > cmax) cmax = v;
-					valid = true;
-				}
-			}
-			if (valid) {
-				if (view === 'curvature') {
-					const a = Math.max(Math.abs(cmin), Math.abs(cmax));
-					cmin = -a;
-					cmax = a;
-				} else if (view === 'q') {
-					cmin = 0;
-					if (cmax < Q_VIEW_MAX) cmax = Q_VIEW_MAX;
-				} else if (view === 'width') {
-					cmin = 0;
-					if (cmax < WIDTH_VIEW_MAX) cmax = WIDTH_VIEW_MAX;
-				} else if (view !== 'saturation' && cmin > 0) {
-					cmin = 0;
-				} else if (view === 'saturation') {
-					cmin = 0;
-					cmax = 1;
-				}
-			}
-		}
+		const range = this.scanMetricRange(reaches, view);
+		const cmin = range.cmin;
+		const cmax = range.cmax;
+		const valid = range.valid;
 		this.lastRange.cmin = cmin;
 		this.lastRange.cmax = cmax;
 		this.lastRange.valid = valid;

@@ -182,17 +182,20 @@ assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'a disabled s
 vm.runInContext('setMode("gas-p1")', scope);
 assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'setMode ignores solvers that are not live yet');
 
-// two-shores shows the seeded bank pair, holds the central-line solver, survives a terrain rebuild
+// two-shores shows the seeded bank pair, steps its own flow body, survives a terrain rebuild
 modeButtons[1].dispatch('click');
 assert.equal(vm.runInContext('APP.modeId', scope), 'two-shores', 'two-shores button selects the mode');
 assert.equal(vm.runInContext('APP.scene.shores === SHORES.pair', scope), true, 'scene carries the seeded pair');
 const pairRef = vm.runInContext('SHORES.pair', scope);
 const stepsShores = app.steps;
+const frozenLoad = vm.runInContext('APP.scene.river.reaches[0].samples[0].load', scope);
 findButton('Step').dispatch('click');
-assert.equal(app.steps, stepsShores, 'the central-line solver does not step in two-shores');
+assert.equal(app.steps, stepsShores + 1, 'step advances the two-shore flow');
+assert.equal(vm.runInContext('APP.scene.river.reaches[0].samples[0].load', scope), frozenLoad, 'central-line reach stays frozen in two-shores');
 vm.runInContext('buildWorld()', scope);
 assert.equal(vm.runInContext('APP.modeId', scope), 'two-shores', 'terrain rebuild keeps the solver mode');
 assert.ok(vm.runInContext('SHORES.pair', scope) !== pairRef, 'terrain rebuild reseeds the bank pair');
+assert.equal(vm.runInContext('SHORES.flow.samples.length === SHORES.pair.n', scope), true, 'flow tracks the fresh pair');
 modeButtons[0].dispatch('click');
 assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'central-line button selects back');
 assert.equal(vm.runInContext('APP.scene.shores', scope), null, 'central-line scene carries no shores');
