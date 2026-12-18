@@ -20,6 +20,7 @@ const APP = {
 	},
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
+	modeId: 'central-line',
 	scene: { map: null, river: null, dt: 0.25, depth: 0.05, overlay: null, strokes: null, current: null },
 	speed: 1,
 	paused: false,
@@ -49,6 +50,16 @@ const APP = {
 	overlay: null,
 	pasteBadge: null,
 };
+
+const MODES = [
+	{ id: 'central-line', label: 'Central-line' },
+	{ id: 'two-shores', label: 'Two shores' },
+	{ id: 'gas-p1', label: 'Gas P1' },
+	{ id: 'water-body', label: 'Water body' },
+	{ id: 'spline-contours', label: 'Spline+contours' },
+];
+// every mode is listed from day one; one flips live when its solver track lands
+const MODE_LIVE = { 'central-line': 1 };
 
 function activeRiver() {
 	return APP.pasted ? APP.pasted.river : APP.scene.river;
@@ -329,6 +340,11 @@ function setScene(id) {
 	rebuildOverlay(true);
 	draw();
 	renderDataTab(false);
+}
+
+function setMode(id) {
+	if (!MODE_LIVE[id] || id === APP.modeId) return;
+	APP.modeId = id;
 }
 
 function buildWorld() {
@@ -749,6 +765,14 @@ function wire() {
 
 	// Tab 1: Simulation settings
 	UI.tab('sim', 'Sim');
+	UI.segment({
+		id: 'mode',
+		label: 'Water solver',
+		value: APP.modeId,
+		grid: true,
+		options: MODES.map(m => ({ id: m.id, label: m.label, disabled: !MODE_LIVE[m.id] })),
+		onInput: setMode,
+	});
 	UI.section('Playback');
 	UI.buttons({
 		id: 'playback',

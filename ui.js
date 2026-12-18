@@ -363,7 +363,9 @@ const UI = {
 			if (!button.dataset) button.dataset = {};
 			button.dataset.opt = option.id;
 			button.className = option.id === spec.value ? 'active' : '';
+			if (option.disabled) button.disabled = true;
 			button.addEventListener('click', () => {
+				if (button.disabled) return;
 				for (const other of buttons) other.className = other === button ? 'active' : '';
 				if (spec.onInput) spec.onInput(option.id);
 			});

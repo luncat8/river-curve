@@ -39,6 +39,8 @@
 	.segment.seg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 	.segment button { flex: 1; padding: 5px 4px; border: 1px solid #2a394a; border-radius: 4px; background: #141d27; color: #c7d4e1; font: inherit; font-size: 11.5px; cursor: pointer; }
 	.segment button:hover { background: #1b2836; }
+	.segment button:disabled { opacity: .45; cursor: not-allowed; }
+	.segment button:disabled:hover { background: #141d27; }
 	.segment button.active { border-color: #64c8ff; background: #173143; color: #eaf7ff; }
 	.segment button.primary { border-color: #3da3d8; background: #183a4f; color: #eaf7ff; font-weight: 600; }
 	.segment button.primary:hover { background: #1f4c67; }

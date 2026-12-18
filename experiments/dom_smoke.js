@@ -170,6 +170,18 @@ assert.ok(vm.runInContext('APP.scene.river.reaches[0].samples.length', scope) > 
 findButton('Default').dispatch('click');
 assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'scene button switches back to the default scene');
 
+// water-solver selector: five modes listed, only live solvers selectable
+const modeButtons = vm.runInContext('UI.rows.get("mode")', scope);
+assert.equal(modeButtons.length, 5, 'selector lists all five water solvers');
+assert.equal(modeButtons[0].dataset.opt, 'central-line', 'central-line is the first entry');
+assert.equal(modeButtons[0].className, 'active', 'central-line starts selected');
+assert.equal(modeButtons.filter(button => button.disabled).length, 4, 'unimplemented solvers are disabled');
+assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'boot starts on central-line');
+modeButtons[1].dispatch('click');
+assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'a disabled solver cannot be selected');
+vm.runInContext('setMode("two-shores")', scope);
+assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'setMode ignores solvers that are not live yet');
+
 const noiseInput = rowInput('noise');
 const tiltInput = rowInput('tilt');
 const speedInput = rowInput('speed');
@@ -235,6 +247,7 @@ assert.ok(app.scene.river.reaches[0].samples.some(sample => sample.load > 0), 's
 const mapBefore = Float32Array.from(app.map.heights);
 findButton('Reset').dispatch('click');
 assert.equal(app.steps, 0, 'reset clears the step counter');
+assert.equal(vm.runInContext('APP.modeId', scope), 'central-line', 'reset keeps the solver mode');
 const resetNoise = vm.runInContext('APP.noise', scope);
 const mapAfter = app.map.heights;
 assert.ok(mapBefore.some((value, i) => value !== mapAfter[i]), 'reset rebuilds the world');
