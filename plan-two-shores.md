@@ -2,11 +2,16 @@
 
 ## Scope
 
-Two explicit left/right bank curves are the physical-bank model. No stored centerline, standalone distribution node or visible circle in normal operation. Junction flow uses a wet face/control volume derived from existing shores. This track can be implemented in parallel with the other modes after the shared flow/GUI contracts are ready.
+Two explicit left/right bank curves are the physical-bank model and the wet-region authority of this mode: water exists only where the paired banks enclose it. There is no heightmap wet mask, no extracted contour, no stored centerline, and no standalone distribution node or visible circle in normal operation. The heightmap is passive ground the shores eat into and deposit onto; stream data (`Q`, `v`, saturation) feeds shore erosion/deposition rates but never decides where water is. Junction flow uses a wet face/control volume derived from existing shores. This track can be implemented in parallel with the other modes after the shared flow/GUI contracts are ready.
+
+Geometry is a closed loop in two senses. Every reach is one closed wet polygon: left and right shores joined at a source cap and a sink cap, with the sink mouth at or past the map edge, so the source creates water and water leaves the map there — out of map = sink. Closed circuits inside the map (oxbow-like rings) are first-class topology states: they weld and dock like any other contact, and a zero-drop loop retains its water instead of being popped.
+
+Reuse the shared contracts unchanged: `LAW` (`REF_DISCHARGE`, `flowScale`, `capacity`, `saturation`, and the `Q / Q_ref`-scaled settling rate — never `w·d` capacity), the CFL-subcycled kinematic-wave `Q` propagation with anchored `slopeRef` width deltas, the `MAP` ground/tilt/reserve mass invariant on both `64×128` (default) and `128×256`, and the 3-column UI/`BALANCE`/`RENDER` pipeline. The water-solver mode selector lives in the right panel's `Sim` tab inside the single `index.html`: all five modes listed from the start (central-line, two shores, gas pressure P1, water body + extracted shores, spline flow path + contour-derived shores), unimplemented ones disabled, central-line untouched and the default; no separate preset HTML pages.
 
 ## Geometry
 
 - Represent banks as continuous curves sampled at arc length, with stable IDs and explicit topology. Only adjacent samples/edges are exempt from intersection tests.
+- Each reach's bank pair forms a closed wet polygon: the two shores join at a source cap and a sink cap, the sink mouth chord sits at or past the map edge (the shared open sink; water crossing it is out of the map), and the caps are geometry only — they never create junction nodes or distribution entities. A closed circuit that forms in the map is resolved by the same weld/spacing/crossing passes, not rejected: its mouths dock, its paired sections stay, and zero-drop water is retained as a closed state.
 - Resolve node-to-edge contact, strict crossings and parallel-edge fusion. A crossing becomes a shared junction, not an overpass. Zero separation is contact, not a positive width floor; preserve dry bank/history state rather than popping films. Exact contact is a valid topology state; do not reject it just because pairing or `v` would divide by zero.
 - Use Fable’s planar graph, cubic midpoint subdivision, crossing sweep and cached face loops as references. Do not copy gas renormalization, sliver leakage or film deletion. Gemini’s acute degree-4 split is optional; do not impose 120° river junction angles. Rebuild faces only when topology changes; reclaim wall labels on each rebuild so stale IDs cannot lose state on the next one. Run the topology passes in the order that made Fable stable: integrate → weld nodes that rest on a foreign edge (split the edge at the projection, or snap to an endpoint inside a small tolerance) → keep spacing inside `[min,max]` (subdivide long edges with a cubic midpoint, merge short ones, but do not remesh between two fixed endpoints) → resolve remaining segment crossings → rebuild faces only while dirty. Guard the length-adaptation loop: no edge created in the same pass is re-split, and a merge that creates parallel edges fuses them (keeping the surviving side labels and the higher-degree node's position).
 - Contact detection should be a node-on-edge weld plus a segment-crossing sweep (spatial grid of buckets around each segment; skip segments sharing a node; skip wall-to-wall contact; split at the intersection parameter and merge the two new nodes). Do not replace this with removal of geometry that appears too close. Snap endpoint hits within tolerance directly rather than splitting and displacing `±WELD` across adjacent edges; separate geometric endpoint pinning from primary flow-routing parent to avoid cycles on bridges; and release stale joint/bond flags whenever topology removes their backing attachment. Keep `64×128` (default) and `128×256` maps supported inside the single `index.html` mode selector (no separate preset HTML pages).
@@ -16,6 +21,7 @@ Two explicit left/right bank curves are the physical-bank model. No stored cente
 
 ## Flow and erosion
 
+- The paired shores define the wet region: bank-to-bank width `w` is the only wet extent, and hydraulic state (`Q`, `v`, `S`, `load`) lives on the paired sections along it. Heightmap wetness plays no part.
 - A wet face derived from the shores is the junction control volume; use source/sink boundaries and shared Q/load balances. Route by positive head difference and conductance; do not discard water at blocked contact or zero-drop loops. Keep the face’s through-flow rate separate from junction/loop storage and from a reach’s in-transit sediment; do not add a face rate again as a pool total.
 - Fable’s face rebuild transfers per-cell state conservatively: derive each new face’s label history from the old labels along its boundary walls, weight by shared wall length, and give the largest heir the stable id; allocate brand-new faces with initial state (not gas/ambient fallback). Reclaim wall labels after every rebuild so the next transfer reads current ids, not ghosts. Test two bodies, a crossing lens, an island with a hole, and repeated merge/split.
 - A face’s two ends are found by a double sweep anchored at the boundary vertex farthest from the centroid (starting from an arbitrary ring vertex makes a bend look like an end); the mouth chord is the neighbour chord across the mouth, not a diameter.
@@ -25,10 +31,13 @@ Two explicit left/right bank curves are the physical-bank model. No stored cente
 
 ## Implementation
 
-1. Implement bank sampling, correspondence, contact and crossing resolution.
-2. Extract wet faces and junction flux interfaces without a standalone distribution entity.
-3. Connect shared flow, erosion and sediment contracts; preserve IDs and history through topology changes.
-4. Add deterministic contact, crossing, merge/split, narrow-width and nested/closed fixtures.
+1. Add the five-entry water-solver mode selector to the right panel's `Sim` tab (central-line active; the rest disabled until their track lands), with mode state kept separate from terrain reset so switching never rebuilds the heightmap.
+2. Implement bank sampling, correspondence, contact and crossing resolution.
+3. Extract wet faces and junction flux interfaces without a standalone distribution entity.
+4. Connect shared flow, erosion and sediment contracts; preserve IDs and history through topology changes.
+5. Add deterministic contact, crossing, merge/split, narrow-width, closed-polygon and nested/closed fixtures.
+
+Shared-code guards while wiring the mode: keep `BALANCE` container metadata keys disjoint from `BALANCE_KEYS`, and keep the paste `heights.set` dimension guard.
 
 ## Acceptance
 
@@ -37,3 +46,9 @@ Two explicit left/right bank curves are the physical-bank model. No stored cente
 - Banks and residual water survive dry/blocked states. With sediment-free water and sustained curvature/head, constant-Q erosion has no width cap and its drive tends toward zero; sediment picked up in the reach can deposit and cause local narrowing. Remapping must retain sediment on pruned sections rather than silently dropping it. Make the arc grid follow length at constant spacing; when a few pairs are missing, interpolate across the gap rather than permanently coarsening the grid, and never reconstruct a missing band by widening `ds`.
 - Keep the sediment on the paired spine: snapshot the old sections, apply that step's erosion/deposition and advect on the old grid, then remap by arc length onto the committed spine and renormalize the conserved sum. A refused geometry step changes no sediment and no ledger term. The source ghost cell is refilled each advection substep and never eroded as a normal section.
 - A physical-bank junction is a wet face, not a fabricated centerline node: do not use the `e40` centerline contact path that returns without doing anything for a non-centerline mode. Equivalent centerline fixtures agree on shared flow and mass behavior; geometry differences are explicit and testable. A forced neck and an evolved neck are separate acceptance fixtures (aligned limbs only); a true neck is not a perpendicular unrelated-bend pinch. Historical evidence: natural 10k-step runs produced no acceptable splice candidate and synthetic splices dropped bank coverage, so an evolved-neck fixture must assert surviving bank coverage and water/load, not just that a splice returned true.
+- A straight two-shore reach passes the shared acceptance with physical banks: source `Q` equals sink `Q` measured at the map exit, `v = Q/(w·d)`, no uphill flow or NaN at contact, and the bank pair closes at both caps. An in-map closed circuit retains its water and geometry; a zero-drop loop is retained, not popped.
+- The mode selector lists all five modes with unimplemented ones disabled; central-line stays the untouched default and keeps passing its existing fixtures after the selector lands. Switching modes or map sizes (`64×128` / `128×256`) never rebuilds or erases the terrain.
+
+## Reference
+
+`prototype/curve/soap-bubble-simulation/c52js-webGPU/banks.js` and `erosion.js` at commit `ee185fb1f0b376e00fc450a3147593c0aa5c4bc2` show bank-segment sediment storage, front-strip eating, deposit-gated shrink and gradient drift for a two-shore water body in a different experiment; borrow the ideas, not the constants.
