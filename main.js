@@ -302,13 +302,13 @@ function advance() {
 }
 
 function setSolverMode(id) {
-	if (!MODE.select(id, APP.scene.river)) return;
+	if (!MODE.select(id, APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT)) return;
 	APP.lastTime = 0;
 	APP.accumulator = 0;
 	UI.setSegmentValue('solver-mode', MODE.active);
 	const note = UI.rows.get('mode-note');
 	if (note) note.textContent = MODE.note();
-	if (MODE.active === 'central-line') startLoop();
+	if (MODE.stepping()) startLoop();
 	else if (APP.frameId && typeof cancelAnimationFrame === 'function') {
 		cancelAnimationFrame(APP.frameId);
 		APP.frameId = 0;
@@ -391,7 +391,7 @@ function buildWorld() {
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
-	MODE.refresh(APP.scene.river);
+	MODE.refresh(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 }
 
 function digDrawnIntoSim(button) {

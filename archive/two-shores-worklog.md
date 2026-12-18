@@ -42,3 +42,13 @@
 - decisions: geometry projection remains scratch-only until edge splitting and graph weld transactions exist; do not claim topology contacts are fully resolved yet.
 - pitfalls: endpoint projection alone does not update a bank graph or transfer reach history.
 - next: wire projection into a transactional node-on-edge weld that splits the foreign edge and preserves paired arc coverage.
+
+## plan-two-shores — transactional weld and shared Q/sediment contracts (2026-12-18)
+
+- changed: `shores.js` (feature) — per-station node ids, transactional node-on-edge weld (interior split with paired-station insert, exact endpoint snap, corner/multi-incidence pinning, crossing/coverage rollback), seeded sections and `SHORE.step`.
+- changed: `water.js` (feature) — extracted `sourceInput` and ledger-parameterized `feedSources`; `mode.js`, `main.js` (feature) — Two shores runs the shared step loop, forwards the source-sediment fraction, `stepping()` owns loop start/cancel.
+- changed: `experiments/shore_geometry_test.js`, `experiments/shore_flow_test.js` (fixtures) — weld identity/snap/rollback/weldPass; steady source Q = sink Q, open/recycle/dry-source ledgers, ledger isolation, weld-then-step; `mode_selector_test`, `dom_smoke` updated to the running mode.
+- validation: L0 on all changed scripts; L1 targeted (geometry, flow, selector, DOM smoke); L2 full `experiments/*_test.js` + `dom_smoke.js` passed (23 scripts); commit 1 re-verified standalone against stashed contract files; `git diff --check` clean.
+- decisions: the edge-side node survives a merge so endpoint identity is preserved; both banks gain the split station so pairing and source/exit coverage hold; a welded-in section inherits hydraulics but takes no load; the shore ledger stays separate from `WATER.ledger` until terrain cut/fill joins the shared invariant.
+- pitfalls: `weldPass` is an O(n²) scan not yet wired into the step (banks are static until erosion); seed normals put the left bank along −n, so fixture displacements must aim at the real opposite bank.
+- next: wire the weld pass into the shore step behind bank displacement, then wet-face extraction for junction Q and the halve-and-retry shore erosion loop.

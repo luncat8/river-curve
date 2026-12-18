@@ -164,7 +164,6 @@ assert.equal(checkboxes.length, 13, 'layout has 8 layer, 3 loop, recycle and com
 const findButton = label => buttons.find(button => button.textContent === label);
 const rowInput = id => vm.runInContext(`UI.rows.get(${JSON.stringify(id + '-input')})`, scope);
 
-const modeSteps = app.steps;
 const strokesBeforeShores = calls.strokes;
 findButton('Two shores').dispatch('click');
 assert.equal(vm.runInContext('MODE.active', scope), 'two-shores', 'solver selector enters Two shores');
@@ -182,8 +181,14 @@ vm.runInContext('setMapSize("128x256")', scope);
 assert.ok(vm.runInContext('SHORE.current.reaches[0].n >= 2 && SHORE.current.reaches[0].leftX[0] !== undefined', scope), 'larger map rebuild refreshes bank geometry');
 assert.ok(vm.runInContext('Math.hypot(SHORE.current.reaches[0].leftX[0] - SHORE.current.reaches[0].rightX[0], SHORE.current.reaches[0].leftY[0] - SHORE.current.reaches[0].rightY[0]) > 0', scope), 'larger map retains source closure');
 vm.runInContext('setMapSize("64x128")', scope);
+const centralQ = app.scene.river.reaches[0].samples[0].q;
+const centralLoad = app.scene.river.reaches[0].samples[0].load;
+const shoreBase = app.steps;
 vm.runInContext('advance()', scope);
-assert.equal(app.steps, modeSteps, 'scaffold-only mode leaves central-line simulation state frozen');
+assert.equal(app.steps, shoreBase + 1, 'Two shores advances the shared step loop');
+assert.equal(app.scene.river.reaches[0].samples[0].q, centralQ, 'shore stepping leaves the central-line discharge untouched');
+assert.equal(app.scene.river.reaches[0].samples[0].load, centralLoad, 'shore stepping leaves the central-line sediment untouched');
+assert.ok(vm.runInContext('Number.isFinite(SHORE.current.reaches[0].samples[0].wl)', scope), 'shore sections refresh their waterline');
 findButton('Central-line').dispatch('click');
 assert.equal(vm.runInContext('MODE.active', scope), 'central-line', 'Central-line remains selectable');
 assert.match(vm.runInContext('UI.rows.get("mode-note").textContent', scope), /Central-line solver active/);

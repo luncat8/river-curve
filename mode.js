@@ -8,34 +8,44 @@ const MODE = {
 		{ id: 'two-shores', label: 'Two shores' },
 	],
 
-	select(id, river) {
+	select(id, river, fraction) {
 		for (const option of this.options) {
 			if (option.id !== id) continue;
 			this.active = id;
-			if (id === 'two-shores') SHORE.seed(river);
+			if (id === 'two-shores') SHORE.seed(river, fraction);
 			return true;
 		}
 		return false;
 	},
 
-	refresh(river) {
-		if (this.active === 'two-shores') SHORE.seed(river);
+	refresh(river, fraction) {
+		if (this.active === 'two-shores') SHORE.seed(river, fraction);
 	},
 
 	geometry() {
 		return this.active === 'two-shores' ? SHORE.current : null;
 	},
 
+	stepping() {
+		return this.active === 'central-line' || this.active === 'two-shores';
+	},
+
 	step(map, river, dt, dnMax, options) {
-		if (this.active !== 'central-line') return false;
-		WATER.stepRiver(map, river, dt, dnMax, options);
-		return true;
+		if (this.active === 'central-line') {
+			WATER.stepRiver(map, river, dt, dnMax, options);
+			return true;
+		}
+		if (this.active === 'two-shores') {
+			SHORE.step(map, dt, options);
+			return true;
+		}
+		return false;
 	},
 
 	note() {
 		if (this.active === 'central-line')
 			return 'Central-line solver active.';
-		return 'Two-shore bank curves are seeded from the current reach; flow and bank evolution are not active yet.';
+		return 'Two-shore bank curves are seeded and carry shared Q and sediment; bank evolution is not active yet.';
 	},
 };
 

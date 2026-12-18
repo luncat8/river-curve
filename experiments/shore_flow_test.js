@@ -1,0 +1,98 @@
+// owns: two-shore shared Q and sediment contract fixtures
+// edit for: seeding, steady flow, export/recycle ledgers, weld-then-step
+
+const assert = require('node:assert/strict');
+// classic-script order arrives as globals; the shore step runs the shared water stack
+global.MAP = require('../map.js');
+global.LAW = require('../law.js');
+global.CURVE = require('../curve.js');
+global.RIVER = require('../river.js');
+global.WATER = require('../water.js');
+const SHORE = require('../shores.js');
+
+const close = (actual, expected, label, tol = 1e-9) =>
+	assert.ok(Math.abs(actual - expected) < tol, `${label}: ${actual} != ${expected}`);
+
+// a flat bed under the live tilt gives every corridor a guaranteed downhill head
+const map = MAP.create(0.05, 32, 64);
+map.heights.fill(0);
+map.tilt = 0.2;
+// the shared source-concentration slider drives both seeding and per-step input
+LAW.SOURCE_SEDIMENT = 0.5;
+
+function centralRiver() {
+	const samples = [];
+	for (let i = 0; i < 7; i++) {
+		const s = RIVER.section(8, 4 + i * 2);
+		s.w = 4;
+		samples.push(s);
+	}
+	CURVE.updateNormals(samples);
+	return { reaches: [{ id: 1, samples, roughness: RIVER.ROUGHNESS, discharge: 0.02 }] };
+}
+
+function suspended() {
+	let total = 0;
+	const list = SHORE.current ? SHORE.current.reaches : [];
+	for (const reach of list) for (const s of reach.samples) total += s.load;
+	return total;
+}
+
+function assertConserved(label) {
+	const L = SHORE.ledger;
+	close(suspended() + L.exported + L.pending, L.load0 + L.input, label);
+}
+
+// seeding: paired sections carry the corridor width, discharge and shared source concentration
+SHORE.seed(centralRiver(), 0.5);
+const reach = SHORE.current.reaches[0];
+assert.equal(reach.samples.length, reach.n, 'sections align with paired stations');
+assert.equal(reach.closed, false, 'the corridor stays open to the sink');
+assert.ok(SHORE.ledger.load0 > 0, 'the source concentration seeds suspended load');
+for (const s of reach.samples) {
+	close(s.q, 0.02, 'seeded discharge');
+	close(s.w, 4, 'seeded wet width equals the bank distance');
+}
+
+// steady flow: the shared kinematic wave keeps source Q equal to sink Q along the corridor
+const waterLedgerBefore = [WATER.ledger.input, WATER.ledger.exported];
+for (let k = 0; k < 40; k++) SHORE.step(map, 1, { recycle: false });
+for (const s of reach.samples) {
+	close(s.q, 0.02, 'steady section discharge');
+	close(s.w, 4, 'wet width holds at steady Q');
+	close(s.speed, LAW.speed(s.q, s.w, s.d), 'shared speed law');
+}
+close(reach.samples[reach.samples.length - 1].q, reach.samples[0].q, 'steady sink Q equals source Q');
+assert.ok(SHORE.ledger.exported > 0, 'the sink exports suspended load');
+assert.ok(SHORE.ledger.input > 0, 'the open source feeds its concentration');
+assert.deepEqual([WATER.ledger.input, WATER.ledger.exported], waterLedgerBefore,
+	'shore flow never books into the central ledger');
+assertConserved('open basin closes');
+
+// recycle: the export returns to an active source and nothing is booked as sink loss
+SHORE.seed(centralRiver(), 0.5);
+const loopReach = SHORE.current.reaches[0];
+for (let k = 0; k < 40; k++) SHORE.step(map, 1, { recycle: true });
+assert.equal(SHORE.ledger.exported, 0, 'recycle mode never books a sink export');
+assert.ok(SHORE.ledger.recycled > 0, 'the sink export returns to the source');
+assertConserved('recycle basin closes');
+
+// removing the source stops input; recession exports wait in pending instead of vanishing
+loopReach.discharge = 0;
+for (let k = 0; k < 40; k++) SHORE.step(map, 1, { recycle: true });
+assert.ok(SHORE.ledger.pending > 0, 'export waits while the source is dry');
+assertConserved('dry-source basin closes');
+
+// a welded pinch keeps sections aligned and carries no load across the topology change
+SHORE.seed(centralRiver(), 0.5);
+const pinched = SHORE.current.reaches[0];
+pinched.leftX[3] = 6.1;
+pinched.leftY[3] = 9;
+const beforeWeld = suspended();
+assert.equal(SHORE.weldPass(0.5), 1, 'the pass welds the pinched node');
+assert.equal(pinched.samples.length, pinched.n, 'sections stay aligned with stations after the weld');
+close(suspended(), beforeWeld, 'the weld transfers no load');
+for (let k = 0; k < 10; k++) SHORE.step(map, 1, { recycle: false });
+assert.equal(pinched.samples.length, pinched.n, 'stepping keeps sections aligned after the weld');
+assertConserved('post-weld basin closes');
+console.log('shore_flow_fixtures=pass');

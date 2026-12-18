@@ -623,17 +623,7 @@ const WATER = {
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
 		reach.lastExport = exported;
-		// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
-		// open mode feeds the slider's clear-water concentration instead
-		const source = samples[0];
-		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, 0), source.q);
-		const sourceWant = opts.recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.capacity(source.speed * dt, source.q);
-		const sourceRoom = sourceCapacity - source.load;
-		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
-		if (input > 0) {
-			source.load += input;
-			WATER.ledger.input += input;
-		}
+		WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
 		// every reach is live water — a detached side path erodes and relaxes like the main channel
@@ -655,11 +645,28 @@ const WATER = {
 		return out;
 	},
 
+	// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
+	// open mode feeds the slider's clear-water concentration instead, capped by local capacity
+	sourceInput(reach, dt, recycle, ledger) {
+		const L = ledger || WATER.ledger;
+		const samples = reach.samples;
+		const source = samples[0];
+		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, 0), source.q);
+		const sourceWant = recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.capacity(source.speed * dt, source.q);
+		const sourceRoom = sourceCapacity - source.load;
+		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
+		if (input > 0) {
+			source.load += input;
+			L.input += input;
+		}
+		return input;
+	},
+
 	// recycle: this step's sink export returns to the reach source; pending waits while the source is dry
-	feedSources(reach, exported, out) {
+	feedSources(reach, exported, out, ledger) {
 		const samples = reach.samples;
 		const active = samples.length > 0 && samples[0].q > 0;
-		const L = WATER.ledger;
+		const L = ledger || WATER.ledger;
 		if (!active) {
 			L.pending += exported;
 			return;
