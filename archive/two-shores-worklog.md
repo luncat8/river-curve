@@ -33,3 +33,12 @@
 - decisions: use the existing `RIVER.SAMPLE_SPACING` and central-line-seeded medial coordinate only as initial correspondence; no permanent centerline is stored in `SHORE`.
 - pitfalls: strict crossing guard is not node-on-edge welding or collinear parallel-edge fusion; geometry evolution is not enabled until those topology transactions exist.
 - next: add deterministic node-on-edge contact, endpoint snapping, edge splitting/fusion, then test rollback through actual bank displacement.
+
+## plan-two-shores — contact projection primitive (2026-12-18)
+
+- changed: `shores.js` (feature) — added a reusable tolerance-bounded node-to-segment projection that snaps endpoint hits exactly to the endpoint and reports interior segment `t`; no ±WELD displacement.
+- changed: `experiments/shore_geometry_test.js`, `AGENTS.md` (endpoint/interior/out-of-tolerance fixtures and ownership).
+- validation: L0 and targeted geometry + DOM smoke passed; endpoint snap, interior `t`, strict crossing and rejected-candidate rollback asserted.
+- decisions: geometry projection remains scratch-only until edge splitting and graph weld transactions exist; do not claim topology contacts are fully resolved yet.
+- pitfalls: endpoint projection alone does not update a bank graph or transfer reach history.
+- next: wire projection into a transactional node-on-edge weld that splits the foreign edge and preserves paired arc coverage.

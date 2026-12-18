@@ -37,6 +37,29 @@ const SHORE = {
 		return false;
 	},
 
+	projectContact(px, py, ax, ay, bx, by, tolerance, out) {
+		const dx = bx - ax;
+		const dy = by - ay;
+		const len2 = dx * dx + dy * dy;
+		let t = len2 > 1e-12 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+		if (t < 0) t = 0;
+		if (t > 1) t = 1;
+		const ex = ax + dx * t;
+		const ey = ay + dy * t;
+		const rx = px - ex;
+		const ry = py - ey;
+		if (rx * rx + ry * ry > tolerance * tolerance) return false;
+		const da = (px - ax) * (px - ax) + (py - ay) * (py - ay);
+		const db = (px - bx) * (px - bx) + (py - by) * (py - by);
+		if (da <= tolerance * tolerance && da <= db) t = 0;
+		else if (db <= tolerance * tolerance) t = 1;
+		out.t = t;
+		out.x = ax + dx * t;
+		out.y = ay + dy * t;
+		out.endpoint = t === 0 || t === 1;
+		return true;
+	},
+
 	commit(candidate) {
 		if (!candidate || !candidate.reaches) return false;
 		for (let i = 0; i < candidate.reaches.length; i++) {
