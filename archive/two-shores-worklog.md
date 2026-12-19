@@ -102,3 +102,17 @@
   + exact q projection, receiver export, zero-drop block (reset bed: carved fixtures flip head).
 - validation: L0 ×4, L2 24 + dom_smoke, 300-step junction run (faces 4, junctionQ 0.02,
   rejected 0, conservation 4.7e-15). next: spacing [min,max] pass.
+
+11. 2026-12-18 spacing [min,max] pass: Fable order integrate → weld → spacing → sweep.
+- spaces (shores): bankSpan walk in step after weldPass; >1.5×SAMPLE_SPACING splits once
+  per pass at splitSpan's bounded four-point midpoint (bankMid mirrors its tangent rule);
+  <0.5× folds a station via foldable+dropStation arc transfer, cursor never moves back so
+  an edge created this pass is never re-split; shared-id stations are junction-protected,
+  same-id survivors fuse (labels+position of the survivor, pooled load, never the exit).
+- validate-then-commit each op (spaceClone → crosses + pinned ends → applySpace); load
+  snapshot restored on a rejected split. quiet on healthy grids: 300-step junction run
+  spacingOps 0, faces 4, junctionQ 0.02, conservation 9.8e-15.
+- fixtures (shore_geometry): split + no-resplit (11.75 tail tangent), fold arc loads,
+  exit pin, junction skip, fuse (8 pooled), refused fuse at the pinned end.
+- validation: L0 all files, L1 ×3, L2 24 + dom_smoke, diff-check/indent/todo clean.
+  next: crossing sweep pass.

@@ -407,9 +407,252 @@ const SHORE = {
 		return total;
 	},
 
+	// Fable's length adaptation on the paired grid: a bank span outside [0.5, 1.5] x
+	// SAMPLE_SPACING splits at a bounded four-point midpoint or folds a station away —
+	// never re-splitting an edge this pass created (split and fold would chase each
+	// other), never an endpoint or a shared junction node, and never a fold that would
+	// leave either bank's chord over the long bound
+	spacingPass() {
+		const list = this.current ? this.current.reaches : [];
+		let total = 0;
+		for (let r = 0; r < list.length; r++) total += this.spaceReach(list[r]);
+		return total;
+	},
+
+	spaceReach(reach) {
+		if (!reach.idL || !reach.idR || !reach.samples || reach.n < 3) return 0;
+		const lo = RIVER.SAMPLE_SPACING * 0.5;
+		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		const cap = reach.n * 4 + 64;
+		let ops = 0;
+		let i = 0;
+		while (i + 1 < reach.n && ops < cap) {
+			const l = this.bankSpan(reach.leftX, reach.leftY, i);
+			const r = this.bankSpan(reach.rightX, reach.rightY, i);
+			if (Math.max(l, r) > hi) {
+				// both edges the split creates are stepped over: they may split only next pass
+				if (this.spaceSplit(reach, i)) ops++;
+				i += 2;
+			} else if (Math.min(l, r) < lo) {
+				// the cursor never moves backwards: a merge left behind by an earlier fold
+				// waits for the next pass, and edges this pass created stay behind it
+				if (this.spaceFold(reach, i)) ops++;
+				else i++;
+			} else i++;
+		}
+		return ops;
+	},
+
+	bankSpan(xs, ys, i) {
+		return Math.hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]);
+	},
+
+	spacingMids: { x: 0, y: 0 },
+
+	// the same bounded four-point midpoint RIVER.splitSpan uses, applied to one bank:
+	// midpoint plus ((p_i - p_prev) + (p_next - p_i+1)) / 16, clamped to 0.2 x the span
+	// so a split never jumps off the bank
+	bankMid(xs, ys, i) {
+		const n = xs.length;
+		const ax = xs[i];
+		const ay = ys[i];
+		const sx = xs[i + 1] - ax;
+		const sy = ys[i + 1] - ay;
+		let ox = ((i > 0 ? ax - xs[i - 1] : sx) + (i + 2 < n ? xs[i + 1] - xs[i + 2] : -sx)) / 16;
+		let oy = ((i > 0 ? ay - ys[i - 1] : sy) + (i + 2 < n ? ys[i + 1] - ys[i + 2] : -sy)) / 16;
+		const limit = 0.2 * Math.hypot(sx, sy);
+		const off = Math.hypot(ox, oy);
+		if (off > limit) {
+			ox *= limit / off;
+			oy *= limit / off;
+		}
+		this.spacingMids.x = ax + sx * 0.5 + ox;
+		this.spacingMids.y = ay + sy * 0.5 + oy;
+		return this.spacingMids;
+	},
+
+	// clone banks, ids and the section array for a validate-then-commit topology op
+	spaceClone(reach) {
+		return {
+			leftX: Float64Array.from(reach.leftX),
+			leftY: Float64Array.from(reach.leftY),
+			rightX: Float64Array.from(reach.rightX),
+			rightY: Float64Array.from(reach.rightY),
+			idL: Int32Array.from(reach.idL),
+			idR: Int32Array.from(reach.idR),
+			samples: reach.samples.slice(),
+			n: reach.n,
+		};
+	},
+
+	spacingOk(original, cand) {
+		if (cand.leftX.length !== cand.rightX.length || cand.leftX.length !== cand.samples.length) return false;
+		if (cand.n !== cand.leftX.length || cand.n < 3) return false;
+		if (this.crosses(cand)) return false;
+		const last = cand.n - 1;
+		const end = original.n - 1;
+		return cand.leftX[0] === original.leftX[0] && cand.leftY[0] === original.leftY[0] &&
+			cand.rightX[0] === original.rightX[0] && cand.rightY[0] === original.rightY[0] &&
+			cand.leftX[last] === original.leftX[end] && cand.leftY[last] === original.leftY[end] &&
+			cand.rightX[last] === original.rightX[end] && cand.rightY[last] === original.rightY[end];
+	},
+
+	applySpace(reach, cand) {
+		this.applyGeometry(reach, cand);
+		reach.idL = cand.idL;
+		reach.idR = cand.idR;
+		reach.samples = cand.samples;
+	},
+
+	spaceSplit(reach, i) {
+		const cand = this.spaceClone(reach);
+		const a = cand.samples[i];
+		const b = cand.samples[i + 1];
+		const la = a.load;
+		const lb = b.load;
+		const l = this.bankMid(cand.leftX, cand.leftY, i);
+		const lx = l.x;
+		const ly = l.y;
+		const r = this.bankMid(cand.rightX, cand.rightY, i);
+		const rx = r.x;
+		const ry = r.y;
+		const n = cand.n;
+		const leftX = new Float64Array(n + 1);
+		const leftY = new Float64Array(n + 1);
+		const rightX = new Float64Array(n + 1);
+		const rightY = new Float64Array(n + 1);
+		leftX.set(cand.leftX.subarray(0, i + 1));
+		leftY.set(cand.leftY.subarray(0, i + 1));
+		leftX.set(cand.leftX.subarray(i + 1), i + 2);
+		leftY.set(cand.leftY.subarray(i + 1), i + 2);
+		rightX.set(cand.rightX.subarray(0, i + 1));
+		rightY.set(cand.rightY.subarray(0, i + 1));
+		rightX.set(cand.rightX.subarray(i + 1), i + 2);
+		rightY.set(cand.rightY.subarray(i + 1), i + 2);
+		leftX[i + 1] = lx;
+		leftY[i + 1] = ly;
+		rightX[i + 1] = rx;
+		rightY[i + 1] = ry;
+		cand.leftX = leftX;
+		cand.leftY = leftY;
+		cand.rightX = rightX;
+		cand.rightY = rightY;
+		cand.idL = this.growIds(cand.idL, i + 1);
+		cand.idR = this.growIds(cand.idR, i + 1);
+		cand.idL[i + 1] = this.nextId++;
+		cand.idR[i + 1] = this.nextId++;
+		RIVER.splitSpan(cand.samples, i);
+		cand.n = n + 1;
+		if (!this.spacingOk(reach, cand)) {
+			a.load = la;
+			b.load = lb;
+			return false;
+		}
+		this.applySpace(reach, cand);
+		return true;
+	},
+
+	spanAcross(xs, ys, a, b) {
+		return Math.hypot(xs[b] - xs[a], ys[b] - ys[a]);
+	},
+
+	// a station whose node id appears anywhere else in the shore set is a junction node:
+	// length adaptation may not consume it — the protection RIVER.foldable gives joints
+	sharedNode(reach, k) {
+		return this.idShared(reach.idL[k], reach, 0, k) || this.idShared(reach.idR[k], reach, 1, k);
+	},
+
+	idShared(id, skipReach, skipSide, skipStation) {
+		const list = this.current ? this.current.reaches : [];
+		for (let r = 0; r < list.length; r++) {
+			const other = list[r];
+			if (!other.idL) continue;
+			for (let side = 0; side < 2; side++) {
+				const ids = side === 0 ? other.idL : other.idR;
+				for (let i = 0; i < ids.length; i++) {
+					if (ids[i] !== id) continue;
+					if (other === skipReach && side === skipSide && i === skipStation) continue;
+					return true;
+				}
+			}
+		}
+		return false;
+	},
+
+	omitStation(cand, at, count) {
+		const n = cand.n;
+		const keep = n - count;
+		const leftX = new Float64Array(keep);
+		const leftY = new Float64Array(keep);
+		const rightX = new Float64Array(keep);
+		const rightY = new Float64Array(keep);
+		leftX.set(cand.leftX.subarray(0, at));
+		leftY.set(cand.leftY.subarray(0, at));
+		leftX.set(cand.leftX.subarray(at + count), at);
+		leftY.set(cand.leftY.subarray(at + count), at);
+		rightX.set(cand.rightX.subarray(0, at));
+		rightY.set(cand.rightY.subarray(0, at));
+		rightX.set(cand.rightX.subarray(at + count), at);
+		rightY.set(cand.rightY.subarray(at + count), at);
+		cand.leftX = leftX;
+		cand.leftY = leftY;
+		cand.rightX = rightX;
+		cand.rightY = rightY;
+		const idL = new Int32Array(keep);
+		const idR = new Int32Array(keep);
+		idL.set(cand.idL.subarray(0, at));
+		idL.set(cand.idL.subarray(at + count), at);
+		idR.set(cand.idR.subarray(0, at));
+		idR.set(cand.idR.subarray(at + count), at);
+		cand.idL = idL;
+		cand.idR = idR;
+		cand.n = keep;
+	},
+
+	// fold one station of a short span away: never an endpoint or a shared junction node,
+	// never a merge whose chord would leave either bank over the long bound (a fold and a
+	// split would then chase each other), and when the survivors already share a node id
+	// the pair fuses instead — the surviving side labels and position carry the shared node
+	spaceFold(reach, i) {
+		const n = reach.n;
+		if (n < 3 || i + 1 >= n) return false;
+		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		let drop = -1;
+		let bestSpan = Infinity;
+		let bestTurn = Infinity;
+		for (let k = i; k <= i + 1; k++) {
+			if (this.sharedNode(reach, k)) continue;
+			const turn = RIVER.foldable(reach.samples, k);
+			if (turn < 0) continue;
+			const ml = this.spanAcross(reach.leftX, reach.leftY, k - 1, k + 1);
+			const mr = this.spanAcross(reach.rightX, reach.rightY, k - 1, k + 1);
+			if (!(ml >= 0) || !(mr >= 0) || ml > hi || mr > hi) continue;
+			const merged = ml > mr ? ml : mr;
+			if (merged < bestSpan - 1e-9 || (merged <= bestSpan + 1e-9 && turn < bestTurn)) {
+				drop = k;
+				bestSpan = merged;
+				bestTurn = turn;
+			}
+		}
+		if (drop < 0) return false;
+		const fuse = reach.idL[drop - 1] === reach.idL[drop + 1] || reach.idR[drop - 1] === reach.idR[drop + 1];
+		if (fuse && drop + 1 >= n - 1) return false;
+		const cand = this.spaceClone(reach);
+		this.omitStation(cand, drop, fuse ? 2 : 1);
+		cand.samples.splice(drop, 1);
+		if (fuse) cand.samples.splice(drop, 1);
+		if (!this.spacingOk(reach, cand)) return false;
+		// the load leaves with the consumed stations, split by arc ratio across the survivors
+		RIVER.dropStation(reach.samples, drop);
+		if (fuse) RIVER.dropStation(reach.samples, drop);
+		this.applySpace(reach, cand);
+		return true;
+	},
+
 	// shared Q and sediment contracts on the paired sections; each reach's bank evolution is
-	// a transaction, junction faces route the shared Q between welded reaches, and the weld
-	// pass reconciles the contacts every move can create
+	// a transaction, junction faces route the shared Q between welded reaches, the weld pass
+	// reconciles the contacts every move can create, and the length pass keeps every bank
+	// span inside [min, max] without touching the source or map-exit cross-sections
 	step(map, dt, options) {
 		const opts = options || WATER.defaults;
 		const out = this.stepResult;
@@ -455,6 +698,7 @@ const SHORE = {
 			this.evolveBanks(map, reach, dt, opts, out);
 		}
 		this.weldPass(this.WELD);
+		this.spacingPass();
 		return out;
 	},
 

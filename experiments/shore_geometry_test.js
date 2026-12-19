@@ -226,4 +226,67 @@ assert.equal(snapA.samples.length, 6, 'no mover section is inserted');
 assert.equal(snapB.samples.length, 6, 'no foreign section is inserted');
 assert.equal(SHORE.crosses(snapA), false, 'snapped mover loop stays crossing-free');
 assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
+
+// length adaptation: a span outside [min, max] splits once per pass at a bounded midpoint,
+// a short span folds away with its load — pinned cross-sections and shared nodes never move
+{
+	// both long straight spans split once; the halves this pass created wait for the next
+	const split = installReach(
+		identifiedReach([0, 0, 0], [0, 8, 16], [4, 4, 4], [0, 8, 16]));
+	assert.equal(SHORE.spacingPass(), 2, 'each original long span splits exactly once');
+	assert.equal(split.n, 5, 'one station per split, none re-split within the pass');
+	// the chain-tail tangent fallback shifts the last midpoint off centre — same as splitSpan
+	assert.deepEqual([...split.leftY], [0, 4, 8, 11.75, 16], 'bounded midpoints land on the corridor');
+	assert.equal(split.leftY[0], 0, 'the source cross-section stays pinned');
+	assert.equal(split.leftY[split.n - 1], 16, 'the map-exit cross-section stays pinned');
+	assert.equal(SHORE.spacingPass(), 4, 'the next pass splits the still-long halves');
+	assert.equal(SHORE.spacingPass(), 0, 'spans inside [min, max] need no work');
+
+	// a short span folds away; the consumed load splits across the survivors by arc ratio
+	const fold = installReach(
+		identifiedReach([0, 0, 0, 0], [0, 0.4, 2, 4], [4, 4, 4, 4], [0, 0.4, 2, 4]));
+	fold.samples[1].load = 7;
+	assert.equal(SHORE.spacingPass(), 1, 'the short edge folds once');
+	assert.deepEqual([...fold.leftY], [0, 2, 4], 'the interior station is gone');
+	assert.equal(fold.leftY[0], 0, 'the source cross-section stays pinned');
+	assert.equal(fold.leftY[fold.n - 1], 4, 'the map-exit cross-section stays pinned');
+	assert.ok(Math.abs(fold.samples[0].load - 5.6) < 1e-9, 'the nearer survivor keeps the larger arc share');
+	assert.ok(Math.abs(fold.samples[1].load - 1.4) < 1e-9, 'the farther survivor keeps the rest');
+	assert.equal(SHORE.spacingPass(), 0, 'the folded corridor is stable');
+
+	// a short span at the exit folds only the interior station
+	const end = installReach(
+		identifiedReach([0, 0, 0, 0], [0, 2, 4, 4.4], [4, 4, 4, 4], [0, 2, 4, 4.4]));
+	assert.equal(SHORE.spacingPass(), 1, 'the interior fold fires at the exit end');
+	assert.deepEqual([...end.leftY], [0, 2, 4.4], 'the pinned exit never moves');
+
+	// a station whose node id appears elsewhere is a junction node: the length pass skips it
+	const junction = installReach(
+		identifiedReach([0, 0, 0, 0, 0], [0, 2, 2.4, 4, 6], [4, 4, 4, 4, 4], [0, 2, 2.4, 4, 6]));
+	junction.idL[1] = junction.idR[0];
+	junction.idR[2] = junction.idL[3];
+	assert.equal(SHORE.spacingPass(), 0, 'both fold candidates carry shared node ids');
+	assert.equal(junction.n, 5, 'no junction station is consumed');
+
+	// a fold whose survivors already share a node id fuses the pair instead: the survivor
+	// keeps the shared node's side labels and position, and the pooled load transfers once
+	const fuse = installReach(
+		identifiedReach([0, 0, 0, 0, 0], [0, 1, 1.4, 1, 3], [4, 4, 4, 4, 4], [0, 1, 1.4, 1, 3]));
+	const shared = fuse.idL[3];
+	fuse.idL[1] = shared;
+	fuse.samples[2].load = 6;
+	fuse.samples[3].load = 2;
+	assert.equal(SHORE.spacingPass(), 1, 'the spike folds and fuses in one op');
+	assert.deepEqual([...fuse.leftY], [0, 1, 3], 'the shared node survives with its position');
+	assert.equal(fuse.idL[1], shared, 'the surviving side labels carry the node');
+	assert.ok(Math.abs(fuse.samples[1].load - 8) < 1e-9, 'both consumed loads pool at the survivor');
+	assert.equal(SHORE.spacingPass(), 0, 'the fused corridor is stable');
+
+	// a fuse that would consume the pinned exit is refused outright
+	const stuck = installReach(
+		identifiedReach([0, 0, 0, 0], [0, 1, 1.4, 1], [4, 4, 4, 4], [0, 1, 1.4, 1]));
+	stuck.idL[1] = stuck.idL[3];
+	assert.equal(SHORE.spacingPass(), 0, 'no fold may eat the pinned end');
+	assert.equal(stuck.n, 4, 'topology untouched');
+}
 console.log('shore_geometry_fixtures=pass');
