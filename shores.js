@@ -565,8 +565,8 @@ const SHORE = {
 		return c;
 	},
 
-	// the candidate opens the corridor by the width pair and shifts it by the migration pair;
-	// an inverted cross-section, a crossing or lost coverage rejects the whole gain
+	// the candidate retreats each bank by its own side's cut/fill; an inverted
+	// cross-section, a crossing or lost coverage rejects the whole gain
 	candidateOk(reach) {
 		const n = reach.n;
 		if (!this.anyDelta(n)) return true;
@@ -575,14 +575,12 @@ const SHORE = {
 		const samples = reach.samples;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
-			const m = (sim.dnL[i] - sim.dnR[i]) * 0.5;
-			const h = (sim.dwL[i] + sim.dwR[i]) * 0.5;
 			const nx = s.nx;
 			const ny = s.ny;
-			const lx = reach.leftX[i] + nx * (m - h);
-			const ly = reach.leftY[i] + ny * (m - h);
-			const rx = reach.rightX[i] + nx * (m + h);
-			const ry = reach.rightY[i] + ny * (m + h);
+			const lx = reach.leftX[i] - nx * sim.dwR[i];
+			const ly = reach.leftY[i] - ny * sim.dwR[i];
+			const rx = reach.rightX[i] + nx * sim.dwL[i];
+			const ry = reach.rightY[i] + ny * sim.dwL[i];
 			// pair inversion: the cross-section must not pass through itself along its normal
 			if ((rx - lx) * nx + (ry - ly) * ny < 0) return false;
 			cand.leftX[i] = lx;
@@ -619,23 +617,22 @@ const SHORE = {
 		}
 	},
 
-	// bank positions are the shared contracts materialized: applyWidth's width pair opens
-	// the corridor, the migration pair shifts it along the section normal; endpoints stay
-	// pinned so the source and map-exit coverage cannot drift
+	// each bank applies its own side's net cut/fill along the section normal — the side's
+	// `dw` booking (`dwL` on the +n bank, `dwR` on the −n bank) — so outer-bank erosion
+	// retreats one bank and fill advances the other, migrating the loop instead of
+	// widening it as a mirror image; endpoints stay pinned for source/exit coverage
 	moveBanks(reach) {
 		const samples = reach.samples;
 		const n = reach.n;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
-			const m = (s.dnL - s.dnR) * 0.5;
-			const h = ((s.dwL || 0) + (s.dwR || 0)) * 0.5;
-			if (!m && !h) continue;
-			const d = m - h;
-			const e = m + h;
-			reach.leftX[i] += s.nx * d;
-			reach.leftY[i] += s.ny * d;
-			reach.rightX[i] += s.nx * e;
-			reach.rightY[i] += s.ny * e;
+			const outPlus = s.dwL || 0;
+			const outMinus = s.dwR || 0;
+			if (!outPlus && !outMinus) continue;
+			reach.leftX[i] -= s.nx * outMinus;
+			reach.leftY[i] -= s.ny * outMinus;
+			reach.rightX[i] += s.nx * outPlus;
+			reach.rightY[i] += s.ny * outPlus;
 			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
 		}

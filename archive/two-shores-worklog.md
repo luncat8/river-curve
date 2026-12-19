@@ -72,3 +72,17 @@
 - decisions: bank motion mirrors the central `(migrateReach, applyWidth)` contract around the implicit midpoint — no stored centerline; erosion is erosion-neutral at saturation 0.5, so evolution fixtures seed at 0.25; measured carve output is gain-linear to ~1e-4 (shared strip cells), the demand itself scales exactly; `shores.js` stays one owner file past 600 lines because splitting the transaction would share its state across files.
 - pitfalls: `proposeSection` takes the full `(kappa, speed, …)` preamble — dropping arguments silently yields `dn = 0`; the deposit intent must read post-erosion load, so the simulate pass augments and rolls load back per attempt; after a cross-reach weld `sep` and `w` are distinct contracts again — the `sep === w` invariant holds only for never-welded corridors.
 - next: wet-face extraction for junction Q, then the spacing `[min,max]` and crossing-sweep topology passes.
+
+## plan-two-shores — per-bank displacement for meandering evolution (2026-12-18)
+
+- Review: banks evolved symmetrically and did not meander as the draft said; the shared
+  pair math averaged both sides (`(dwL+dwR)/2` on both banks), discarding the asymmetry.
+- `moveBanks` now applies each bank's own side cut along the section normal: the `+n`
+  bank (`rightX`) retreats by `dwL`, the `−n` bank (`leftX`) by `dwR`; `candidateOk`
+  mirrors the exact displacement; endpoints stay pinned for source/exit coverage.
+- `plan-two-shores.md` bank statement: per-side cut/fill, outer-bank erosion migrates
+  the corridor instead of mirror widening; no width cap or curvature cutoff.
+- `shore_erosion_test.js` meander fixture: curved spine, 40 steps — sections migrate
+  laterally, banks move different distances, crossing-free, basin closes.
+- Measured: drives 3.7e-3 vs 2.5e-4 across the bend, dwL 10× dwR at the apex; full L2
+  (24 + dom_smoke) and diff-check pass.

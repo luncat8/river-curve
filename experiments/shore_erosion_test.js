@@ -143,4 +143,23 @@ const halfSepDelta = bankSep(half.wet, 3) - halfSep0;
 close(halfEroded, fullEroded * 0.5, 'the accepted factor scales the per-section carve', fullEroded * 0.01);
 close(halfSepDelta, fullSepDelta * 0.5, 'the accepted factor scales the bank motion', Math.abs(fullSepDelta) * 0.01);
 assertConserved('half-gain basin closes');
+
+// meander: a curved corridor evolves per bank, not as mirror offsets — the outer bank
+// retreats faster than the inner one and the sections migrate laterally toward it
+map.heights.fill(0);
+map.reserve.fill(map.depth);
+const bentPts = [];
+for (let y = 4; y <= 16; y += 2) bentPts.push([8 + 0.05 * (y - 10) * (y - 10), y]);
+SHORE.seed({ reaches: [mkReach(34, bentPts, 4, 0.02)] }, 0.25);
+const bend = SHORE.current.reaches[0];
+const mid0 = bend.samples[3].x;
+const bankL0 = bend.leftX[3];
+const bankR0 = bend.rightX[3];
+for (let k = 0; k < 40; k++) SHORE.step(map, 1, { recycle: false });
+const movedL = Math.abs(bend.leftX[3] - bankL0);
+const movedR = Math.abs(bend.rightX[3] - bankR0);
+assert.ok(Math.abs(bend.samples[3].x - mid0) > 1e-6, 'the bend migrates its sections laterally');
+assert.ok(Math.abs(movedL - movedR) > 1e-9, 'the banks evolve asymmetrically, not as mirror offsets');
+assert.equal(SHORE.crosses(bend), false, 'the meandering loop stays crossing-free');
+assertConserved('meandering basin closes');
 console.log('shore_erosion_fixtures=pass');
