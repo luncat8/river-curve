@@ -20,15 +20,21 @@ map.tilt = 0.2;
 // the shared source-concentration slider drives both seeding and per-step input
 LAW.SOURCE_SEDIMENT = 0.5;
 
-function centralRiver() {
+function mkReach(id, pts, w, discharge) {
 	const samples = [];
-	for (let i = 0; i < 7; i++) {
-		const s = RIVER.section(8, 4 + i * 2);
-		s.w = 4;
+	for (const [x, y] of pts) {
+		const s = RIVER.section(x, y);
+		s.w = w;
 		samples.push(s);
 	}
 	CURVE.updateNormals(samples);
-	return { reaches: [{ id: 1, samples, roughness: RIVER.ROUGHNESS, discharge: 0.02 }] };
+	return { id, samples, roughness: RIVER.ROUGHNESS, discharge };
+}
+
+function centralRiver() {
+	return {
+		reaches: [mkReach(1, [[8, 4], [8, 6], [8, 8], [8, 10], [8, 12], [8, 14], [8, 16]], 4, 0.02)]
+	};
 }
 
 function suspended() {
@@ -95,4 +101,32 @@ close(suspended(), beforeWeld, 'the weld transfers no load');
 for (let k = 0; k < 10; k++) SHORE.step(map, 1, { recycle: false });
 assert.equal(pinched.samples.length, pinched.n, 'stepping keeps sections aligned after the weld');
 assertConserved('post-weld basin closes');
+
+// every source curve expands: dry curves get the minimum corridor while zero-arc and
+// crossing curves drop without leaving stale geometry behind
+const wetCurve = mkReach(11, [[8, 4], [8, 8], [8, 12]], 4, 0.02);
+const dryCurve = mkReach(12, [[20, 4], [20, 10], [20, 16]], 0, 0);
+const zeroCurve = mkReach(13, [[24, 8], [24, 8], [24, 8]], 4, 0);
+const badCurve = mkReach(14, [[2, 2], [10, 10], [2, 10], [10, 2]], 3, 0);
+SHORE.seed({ reaches: [wetCurve, dryCurve, zeroCurve, badCurve] }, 0);
+assert.equal(SHORE.current.reaches.length, 2, 'wet and dry curves expand; zero-arc and crossing curves drop');
+const wetLoop = SHORE.current.reaches.find(r => r.id === 11);
+const dryLoop = SHORE.current.reaches.find(r => r.id === 12);
+assert.ok(wetLoop, 'the wet curve expands');
+assert.ok(dryLoop, 'the dry curve stays as a corridor');
+const wetSpan = Math.hypot(wetLoop.leftX[1] - wetLoop.rightX[1], wetLoop.leftY[1] - wetLoop.rightY[1]);
+close(wetSpan, 4, 'the wet curve keeps its source width');
+const drySpan = Math.hypot(dryLoop.leftX[1] - dryLoop.rightX[1], dryLoop.leftY[1] - dryLoop.rightY[1]);
+close(drySpan, SHORE.DRY_WIDTH, 'the dry curve expands to the minimum corridor');
+assert.equal(dryLoop.samples[1].w, 0, 'the dry corridor keeps zero wet width');
+for (let k = 0; k < 5; k++) SHORE.step(map, 1, { recycle: false });
+for (const r of SHORE.current.reaches) {
+	assert.equal(r.samples.length, r.n, 'every expanded curve keeps aligned sections');
+}
+assertConserved('multi-curve basin closes');
+// a fully rejected seed replaces state instead of keeping the old geometry
+const before = SHORE.current;
+SHORE.seed({ reaches: [badCurve, zeroCurve] }, 0);
+assert.notEqual(SHORE.current, before, 'a fully rejected seed replaces state, never stale');
+assert.equal(SHORE.current.reaches.length, 0, 'only rejected curves yield an empty shore set');
 console.log('shore_flow_fixtures=pass');

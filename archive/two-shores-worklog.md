@@ -52,3 +52,13 @@
 - decisions: the edge-side node survives a merge so endpoint identity is preserved; both banks gain the split station so pairing and source/exit coverage hold; a welded-in section inherits hydraulics but takes no load; the shore ledger stays separate from `WATER.ledger` until terrain cut/fill joins the shared invariant.
 - pitfalls: `weldPass` is an O(n²) scan not yet wired into the step (banks are static until erosion); seed normals put the left bank along −n, so fixture displacements must aim at the real opposite bank.
 - next: wire the weld pass into the shore step behind bank displacement, then wet-face extraction for junction Q and the halve-and-retry shore erosion loop.
+
+## plan-two-shores — multi-curve seed expansion and cross-reach welds (2026-12-18)
+
+- changed: `shores.js` (feature) — seed expands every source curve (dry curves get a `DRY_WIDTH` corridor with zero wet width) and drops zero-arc/self-crossing curves per reach so a bad curve never leaves stale state; weld scans all reaches so a node can split or snap onto another loop's bank and share one junction id; `resamplePair` reports arc length and carries per-station wet width.
+- changed: `experiments/shore_flow_test.js`, `experiments/shore_geometry_test.js` (fixtures) — wet/dry/zero-arc/crossing seed mix, never-stale empty seed, multi-curve step alignment; cross-reach split (shared junction, foreign section, corners intact) and cross-reach snap (foreign vertex id, no foreign mutation).
+- changed: `plan-two-shores.md` (plan) — seed expansion/drop rule, cross-reach welds as the only (emergent) multi-reach connection, matching acceptance clause.
+- validation: L0 on changed scripts; L1 targeted (geometry, flow); L2 full `experiments/*_test.js` + `dom_smoke.js` passed (23 scripts); `git diff --check` clean.
+- decisions: connection between reaches stays emergent — geometry-only welds, no explicit junction plumbing; dry corridors are visible and weldable geometry but keep zero wet width so hydraulics stay dry.
+- pitfalls: section wet width must resample from the source curve's `w`, never from bank distance (a dry corridor would then read wet); a cross-reach split must not shift the mover's station grid.
+- next: wire `weldPass` into the shore step behind bank displacement, then wet-face extraction for junction Q and the halve-and-retry shore erosion loop.

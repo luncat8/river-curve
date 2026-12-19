@@ -7,13 +7,15 @@ const SHORE = {
 	nextId: 0,
 	// contact distance in cells: below it a node rests on a foreign edge instead of passing it
 	WELD: 0.5,
+	// seed corridor for a dry source curve: above the weld tolerance so it cannot mass-contact itself
+	DRY_WIDTH: 1,
 	// shore-owned ledger: terrain cut/fill joins the shared mass invariant when erosion lands
 	ledger: { load0: 0, input: 0, exported: 0, recycled: 0, pending: 0 },
 	stepResult: { exported: 0, input: 0, recycled: 0 },
 	feedOut: { recycled: 0 },
 	weldResult: { applied: false, reason: '', snapped: false, split: false },
 	proj: { t: 0, x: 0, y: 0, endpoint: false },
-	best: { side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0 },
+	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0 },
 	lerpFields: ['q', 'qBase', 'qRef', 'w', 'wRef', 'wExcess', 'wl', 'slope', 'slopeRef', 'speed'],
 
 	loopX(bank, i) {
@@ -81,7 +83,7 @@ const SHORE = {
 		return true;
 	},
 
-	resamplePair(leftX, leftY, rightX, rightY, spacing) {
+	resamplePair(leftX, leftY, rightX, rightY, spacing, wets) {
 		if (!(spacing > 0)) spacing = 2;
 		const n = leftX.length;
 		const arc = new Float64Array(n);
@@ -93,13 +95,14 @@ const SHORE = {
 			arc[i] = arc[i - 1] + Math.hypot(bx - ax, by - ay);
 		}
 		const length = arc[n - 1];
-		if (!(length > 1e-12)) return { leftX, leftY, rightX, rightY, n };
+		if (!(length > 1e-12)) return { leftX, leftY, rightX, rightY, n, length, wets };
 		const count = Math.max(2, Math.round(length / spacing) + 1);
-		if (count === n) return { leftX, leftY, rightX, rightY, n };
+		if (count === n) return { leftX, leftY, rightX, rightY, n, length, wets };
 		const outLeftX = new Float64Array(count);
 		const outLeftY = new Float64Array(count);
 		const outRightX = new Float64Array(count);
 		const outRightY = new Float64Array(count);
+		const outWets = wets ? new Float64Array(count) : null;
 		let j = 0;
 		for (let k = 0; k < count; k++) {
 			const target = length * k / (count - 1);
@@ -110,8 +113,9 @@ const SHORE = {
 			outLeftY[k] = leftY[j] + (leftY[j + 1] - leftY[j]) * t;
 			outRightX[k] = rightX[j] + (rightX[j + 1] - rightX[j]) * t;
 			outRightY[k] = rightY[j] + (rightY[j + 1] - rightY[j]) * t;
+			if (outWets) outWets[k] = wets[j] + (wets[j + 1] - wets[j]) * t;
 		}
-		return { leftX: outLeftX, leftY: outLeftY, rightX: outRightX, rightY: outRightY, n: count };
+		return { leftX: outLeftX, leftY: outLeftY, rightX: outRightX, rightY: outRightY, n: count, length, wets: outWets };
 	},
 
 	cornerId(reach, id) {
@@ -129,7 +133,7 @@ const SHORE = {
 	},
 
 	// nearest in-tolerance edge for a node; incident edges of the node's own chain are exempt
-	scanEdges(reach, side, skipA, skipB, px, py, tol, best) {
+	scanEdges(reach, r, side, skipA, skipB, px, py, tol, best) {
 		const xs = side === 0 ? reach.leftX : reach.rightX;
 		const ys = side === 0 ? reach.leftY : reach.rightY;
 		const proj = this.proj;
@@ -139,6 +143,7 @@ const SHORE = {
 			const dist = Math.hypot(px - proj.x, py - proj.y);
 			if (dist >= best.dist) continue;
 			best.dist = dist;
+			best.r = r;
 			best.side = side;
 			best.j = j;
 			best.t = proj.t;
@@ -240,43 +245,62 @@ const SHORE = {
 		return out;
 	},
 
-	applyWeld(reach, cand, side, station, moved, best, split) {
+	applyGeometry(reach, cand) {
 		reach.leftX = cand.leftX;
 		reach.leftY = cand.leftY;
 		reach.rightX = cand.rightX;
 		reach.rightY = cand.rightY;
 		reach.n = cand.n;
-		let idL = Int32Array.from(reach.idL);
-		let idR = Int32Array.from(reach.idR);
-		const samples = reach.samples;
-		if (split) {
-			idL = this.growIds(idL, best.j + 1);
-			idR = this.growIds(idR, best.j + 1);
-		}
-		const ids = side === 0 ? idL : idR;
-		const edgeIds = best.side === 0 ? idL : idR;
-		if (split) {
-			// the edge-side junction id survives the merge; the consumed mover id retires
-			const junction = this.nextId++;
-			edgeIds[best.j + 1] = junction;
-			(best.side === 0 ? idR : idL)[best.j + 1] = this.nextId++;
-			ids[moved] = junction;
-			const fresh = this.sectionLerp(samples[best.j], samples[best.j + 1], best.t);
-			fresh.x = (cand.leftX[best.j + 1] + cand.rightX[best.j + 1]) * 0.5;
-			fresh.y = (cand.leftY[best.j + 1] + cand.rightY[best.j + 1]) * 0.5;
-			samples.splice(best.j + 1, 0, fresh);
-		} else {
-			// the endpoint keeps its identity and the mover adopts it; corners never move
-			ids[station] = edgeIds[best.t === 0 ? best.j : best.j + 1];
-		}
-		reach.idL = idL;
-		reach.idR = idR;
-		const section = samples[moved];
-		section.x = (cand.leftX[moved] + cand.rightX[moved]) * 0.5;
-		section.y = (cand.leftY[moved] + cand.rightY[moved]) * 0.5;
 	},
 
-	// transactional node-on-edge weld: validate a copied loop, then commit arrays, ids and sections
+	// the mover and the split station share one junction id; a snap instead adopts the
+	// endpoint's existing id, so cross-section corners and prior vertices keep their identity
+	applyWeld(reachA, reachB, candA, candB, side, station, moved, best, split) {
+		const same = reachA === reachB;
+		this.applyGeometry(reachA, candA);
+		let aL = Int32Array.from(reachA.idL);
+		let aR = Int32Array.from(reachA.idR);
+		if (same && split) {
+			aL = this.growIds(aL, best.j + 1);
+			aR = this.growIds(aR, best.j + 1);
+		}
+		let bL = null;
+		let bR = null;
+		if (!same && split) {
+			this.applyGeometry(reachB, candB);
+			bL = this.growIds(reachB.idL, best.j + 1);
+			bR = this.growIds(reachB.idR, best.j + 1);
+		}
+		const moverIds = side === 0 ? aL : aR;
+		if (split) {
+			const junction = this.nextId++;
+			const edgeL = same ? aL : bL;
+			const edgeR = same ? aR : bR;
+			(best.side === 0 ? edgeL : edgeR)[best.j + 1] = junction;
+			(best.side === 0 ? edgeR : edgeL)[best.j + 1] = this.nextId++;
+			const fresh = this.sectionLerp(reachB.samples[best.j], reachB.samples[best.j + 1], best.t);
+			fresh.x = (candB.leftX[best.j + 1] + candB.rightX[best.j + 1]) * 0.5;
+			fresh.y = (candB.leftY[best.j + 1] + candB.rightY[best.j + 1]) * 0.5;
+			reachB.samples.splice(best.j + 1, 0, fresh);
+			moverIds[moved] = junction;
+		} else {
+			const edgeIds = same ? (best.side === 0 ? aL : aR)
+				: (best.side === 0 ? reachB.idL : reachB.idR);
+			moverIds[station] = edgeIds[best.t === 0 ? best.j : best.j + 1];
+		}
+		reachA.idL = aL;
+		reachA.idR = aR;
+		if (!same && split) {
+			reachB.idL = bL;
+			reachB.idR = bR;
+		}
+		const section = reachA.samples[moved];
+		section.x = (candA.leftX[moved] + candA.rightX[moved]) * 0.5;
+		section.y = (candA.leftY[moved] + candA.rightY[moved]) * 0.5;
+	},
+
+	// transactional node-on-edge weld across the whole shore set: validate copied loops,
+	// then commit arrays, ids and sections of both the mover and the edge reach
 	weld(reachIndex, side, station, tolerance) {
 		const out = this.weldResult;
 		out.applied = false;
@@ -284,55 +308,61 @@ const SHORE = {
 		out.snapped = false;
 		out.split = false;
 		const list = this.current ? this.current.reaches : null;
-		const reach = list && reachIndex >= 0 && reachIndex < list.length ? list[reachIndex] : null;
-		if (!reach) {
+		const reachA = list && reachIndex >= 0 && reachIndex < list.length ? list[reachIndex] : null;
+		if (!reachA) {
 			out.reason = 'missing';
 			return out;
 		}
-		if (!reach.idL || !reach.idR || !reach.samples) {
+		if (!reachA.idL || !reachA.idR || !reachA.samples) {
 			out.reason = 'unidentified';
 			return out;
 		}
-		if ((side !== 0 && side !== 1) || station <= 0 || station >= reach.n - 1) {
+		if ((side !== 0 && side !== 1) || station <= 0 || station >= reachA.n - 1) {
 			out.reason = 'pinned';
 			return out;
 		}
-		const ids = side === 0 ? reach.idL : reach.idR;
+		const ids = side === 0 ? reachA.idL : reachA.idR;
 		const id = ids[station];
-		if (this.cornerId(reach, id) || this.occurrences(reach, id) > 1) {
+		if (this.cornerId(reachA, id) || this.occurrences(reachA, id) > 1) {
 			out.reason = 'pinned';
 			return out;
 		}
-		const xs = side === 0 ? reach.leftX : reach.rightX;
-		const ys = side === 0 ? reach.leftY : reach.rightY;
+		const xs = side === 0 ? reachA.leftX : reachA.rightX;
+		const ys = side === 0 ? reachA.leftY : reachA.rightY;
 		const px = xs[station];
 		const py = ys[station];
 		const tol = tolerance > 0 ? tolerance : this.WELD;
 		const best = this.best;
 		best.dist = Infinity;
-		this.scanEdges(reach, 1 - side, -1, -1, px, py, tol, best);
-		this.scanEdges(reach, side, station - 1, station, px, py, tol, best);
+		this.scanEdges(reachA, reachIndex, 1 - side, -1, -1, px, py, tol, best);
+		this.scanEdges(reachA, reachIndex, side, station - 1, station, px, py, tol, best);
+		for (let r = 0; r < list.length; r++) {
+			if (r === reachIndex) continue;
+			this.scanEdges(list[r], r, 0, -1, -1, px, py, tol, best);
+			this.scanEdges(list[r], r, 1, -1, -1, px, py, tol, best);
+		}
 		if (!(best.dist < Infinity)) {
 			out.reason = 'no-contact';
 			return out;
 		}
-		const cand = this.cloneGeometry(reach);
+		const same = best.r === reachIndex;
+		const reachB = same ? reachA : list[best.r];
 		const split = !best.endpoint;
-		let moved = station;
-		if (split) {
-			this.insertStation(cand, best.side, best.j, best.t, best.x, best.y);
-			moved = station >= best.j + 1 ? station + 1 : station;
-		}
-		const cx = side === 0 ? cand.leftX : cand.rightX;
-		const cy = side === 0 ? cand.leftY : cand.rightY;
+		const candA = this.cloneGeometry(reachA);
+		const candB = same ? candA : (split ? this.cloneGeometry(reachB) : null);
+		if (split) this.insertStation(candB, best.side, best.j, best.t, best.x, best.y);
+		const moved = same && split && station >= best.j + 1 ? station + 1 : station;
+		const cx = side === 0 ? candA.leftX : candA.rightX;
+		const cy = side === 0 ? candA.leftY : candA.rightY;
 		cx[moved] = best.x;
 		cy[moved] = best.y;
-		const reason = this.validateCand(reach, cand, split);
+		const reason = this.validateCand(reachA, candA, same && split) ||
+			(same ? '' : this.validateCand(reachB, candB || reachB, split));
 		if (reason) {
 			out.reason = 'rejected-' + reason;
 			return out;
 		}
-		this.applyWeld(reach, cand, side, station, moved, best, split);
+		this.applyWeld(reachA, reachB, candA, candB, side, station, moved, best, split);
 		out.applied = true;
 		out.reason = 'ok';
 		out.snapped = !split;
@@ -428,15 +458,22 @@ const SHORE = {
 			const leftY = new Float64Array(n);
 			const rightX = new Float64Array(n);
 			const rightY = new Float64Array(n);
+			const wets = new Float64Array(n);
 			for (let i = 0; i < n; i++) {
 				const s = samples[i];
-				const half = Math.max(0, s.w) * 0.5;
+				// wet width is hydraulic state; a dry curve keeps zero wet width but still
+				// seeds a visible corridor so it renders and welds as real geometry
+				wets[i] = s.w > 0 ? s.w : 0;
+				const half = (wets[i] || this.DRY_WIDTH) * 0.5;
 				leftX[i] = s.x - s.nx * half;
 				leftY[i] = s.y - s.ny * half;
 				rightX[i] = s.x + s.nx * half;
 				rightY[i] = s.y + s.ny * half;
 			}
-			const pair = this.resamplePair(leftX, leftY, rightX, rightY, spacing);
+			const pair = this.resamplePair(leftX, leftY, rightX, rightY, spacing, wets);
+			// one bad source curve must not poison the seed: a zero-arc or self-crossing
+			// loop is dropped and the remaining curves commit fresh, never stale
+			if (!(pair.length > 1e-12) || this.crosses(pair)) continue;
 			pair.id = from.id;
 			pair.discharge = from.discharge === undefined ? RIVER.DISCHARGE : from.discharge;
 			pair.roughness = from.roughness === undefined ? RIVER.ROUGHNESS : from.roughness;
@@ -451,8 +488,8 @@ const SHORE = {
 				const section = RIVER.section(
 					(pair.leftX[i] + pair.rightX[i]) * 0.5,
 					(pair.leftY[i] + pair.rightY[i]) * 0.5);
-				section.w = Math.hypot(pair.leftX[i] - pair.rightX[i], pair.leftY[i] - pair.rightY[i]);
-				section.wRef = section.w;
+				section.w = pair.wets[i];
+				section.wRef = pair.wets[i];
 				section.wExcess = 0;
 				section.q = pair.discharge;
 				section.qBase = pair.discharge;

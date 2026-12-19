@@ -169,4 +169,61 @@ pass.leftX[2] = 3.9;
 pass.leftY[2] = 3;
 assert.equal(SHORE.weldPass(0.5), 1, 'the pass welds the only contact');
 assert.equal(SHORE.weldPass(0.5), 0, 'a welded loop has no contact left');
+
+// cross-reach weld: a node resting on another loop's bank splits it and shares one junction id
+const reachA = identifiedReach(
+	[0, 0, 0, 0, 0, 0], [0, 2, 4, 6, 8, 10],
+	[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]);
+const reachB = identifiedReach(
+	[8, 8, 8, 8, 8, 8], [0, 2, 4, 6, 8, 10],
+	[12, 12, 12, 12, 12, 12], [0, 2, 4, 6, 8, 10]);
+assert.equal(SHORE.commit({ reaches: [reachA, reachB] }), true, 'two parallel loops commit together');
+reachA.rightX[2] = 7.9;
+reachA.rightY[2] = 3;
+const cornersA = [reachA.idL[0], reachA.idR[0], reachA.idL[reachA.n - 1], reachA.idR[reachA.n - 1]];
+const cornersB = [reachB.idL[0], reachB.idR[0], reachB.idL[reachB.n - 1], reachB.idR[reachB.n - 1]];
+const cross = SHORE.weld(0, 1, 2, 0.5);
+assert.equal(cross.applied, true, 'a node resting on a foreign loop welds');
+assert.equal(cross.split, true);
+assert.equal(reachA.n, 6, 'the mover loop keeps its station count');
+assert.equal(reachB.n, 7, 'the foreign loop gains the split station');
+assert.equal(reachA.rightX[2], 8, 'the mover lands on the foreign bank');
+assert.equal(reachA.rightY[2], 3);
+assert.equal(reachB.leftX[2], 8, 'the foreign bank splits at the projection');
+assert.equal(reachB.leftY[2], 3);
+assert.equal(reachA.idR[2], reachB.idL[2], 'both loops share one junction id');
+assert.equal(reachA.samples.length, 6, 'the mover loop only repositions its section');
+assert.equal(reachB.samples.length, 7, 'the foreign loop gains a section');
+assert.equal(reachB.samples[2].load, 0, 'the foreign split section starts without load');
+assert.deepEqual([reachA.idL[0], reachA.idR[0], reachA.idL[reachA.n - 1], reachA.idR[reachA.n - 1]],
+	cornersA, 'mover cross-section corner ids survive');
+assert.deepEqual([reachB.idL[0], reachB.idR[0], reachB.idL[reachB.n - 1], reachB.idR[reachB.n - 1]],
+	cornersB, 'foreign cross-section corner ids survive');
+assert.equal(SHORE.crosses(reachA), false, 'mover loop stays crossing-free');
+assert.equal(SHORE.crosses(reachB), false, 'foreign loop stays crossing-free');
+
+// a cross-reach snap adopts the foreign vertex id and leaves that loop untouched
+const snapA = identifiedReach(
+	[0, 0, 0, 0, 0, 0], [0, 2, 4, 6, 8, 10],
+	[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]);
+const snapB = identifiedReach(
+	[8, 8, 8, 8, 8, 8], [0, 2, 4, 6, 8, 10],
+	[12, 12, 12, 12, 12, 12], [0, 2, 4, 6, 8, 10]);
+assert.equal(SHORE.commit({ reaches: [snapA, snapB] }), true, 'the snap fixture commits together');
+snapA.rightX[2] = 7.9;
+snapA.rightY[2] = 4;
+const bVertex = snapB.idL[2];
+const crossSnap = SHORE.weld(0, 1, 2, 0.5);
+assert.equal(crossSnap.applied, true, 'a near-vertex contact across loops welds');
+assert.equal(crossSnap.snapped, true);
+assert.equal(crossSnap.split, false);
+assert.equal(snapA.n, 6, 'the mover loop keeps its stations');
+assert.equal(snapB.n, 6, 'a snap does not split the foreign loop');
+assert.equal(snapA.rightX[2], 8, 'the mover lands exactly on the foreign vertex');
+assert.equal(snapA.rightY[2], 4);
+assert.equal(snapA.idR[2], bVertex, 'the foreign vertex id survives the merge');
+assert.equal(snapA.samples.length, 6, 'no mover section is inserted');
+assert.equal(snapB.samples.length, 6, 'no foreign section is inserted');
+assert.equal(SHORE.crosses(snapA), false, 'snapped mover loop stays crossing-free');
+assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
 console.log('shore_geometry_fixtures=pass');
