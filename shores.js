@@ -12,7 +12,7 @@ const SHORE = {
 	// shore-owned ledger: terrain cut/fill joins the shared mass invariant through
 	// the eroded/deposited terms booked by the transactional bank step
 	ledger: { load0: 0, input: 0, exported: 0, recycled: 0, pending: 0, eroded: 0, deposited: 0 },
-	stepResult: { exported: 0, input: 0, recycled: 0, eroded: 0, deposited: 0, rejected: 0 },
+	stepResult: { exported: 0, input: 0, recycled: 0, eroded: 0, deposited: 0, rejected: 0, faces: 0, junctionQ: 0 },
 	feedOut: { recycled: 0 },
 	weldResult: { applied: false, reason: '', snapped: false, split: false },
 	proj: { t: 0, x: 0, y: 0, endpoint: false },
@@ -353,6 +353,15 @@ const SHORE = {
 		const same = best.r === reachIndex;
 		const reachB = same ? reachA : list[best.r];
 		const split = !best.endpoint;
+		// a snap whose mover already shares the target id is topology-complete: re-applying
+		// it would spin the pass guard while ids and geometry stay put
+		if (!split) {
+			const edgeIds = best.side === 0 ? reachB.idL : reachB.idR;
+			if (edgeIds && ids[station] === edgeIds[best.t === 0 ? best.j : best.j + 1]) {
+				out.reason = 'unchanged';
+				return out;
+			}
+		}
 		const candA = this.cloneGeometry(reachA);
 		const candB = same ? candA : (split ? this.cloneGeometry(reachB) : null);
 		if (split) this.insertStation(candB, best.side, best.j, best.t, best.x, best.y);
@@ -399,7 +408,8 @@ const SHORE = {
 	},
 
 	// shared Q and sediment contracts on the paired sections; each reach's bank evolution is
-	// a transaction and the weld pass reconciles the contacts every move can create
+	// a transaction, junction faces route the shared Q between welded reaches, and the weld
+	// pass reconciles the contacts every move can create
 	step(map, dt, options) {
 		const opts = options || WATER.defaults;
 		const out = this.stepResult;
@@ -409,12 +419,25 @@ const SHORE = {
 		out.eroded = 0;
 		out.deposited = 0;
 		out.rejected = 0;
+		out.faces = 0;
+		out.junctionQ = 0;
 		const list = this.current ? this.current.reaches : [];
+		// junction dips are re-derived every step, so the waterline refresh sees clean qBase
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (reach.routeDips) reach.routeDips.length = 0;
+			const samples = reach.samples;
+			if (!samples || samples.length < 2) continue;
+			RIVER.refresh(map, reach, reach.routeQ !== undefined);
+		}
+		SHOREFACES.extract(list, this.nextId, this.WELD);
+		const flux = SHOREFACES.route(list, this.WELD);
+		out.faces = flux.faces;
+		out.junctionQ = flux.q;
 		for (let r = 0; r < list.length; r++) {
 			const reach = list[r];
 			const samples = reach.samples;
 			if (!samples || samples.length < 2) continue;
-			RIVER.refresh(map, reach, reach.routeQ !== undefined);
 			if (!WATER.advectFlow(reach, dt)) LAW.updateReach(reach);
 			const exported = WATER.advectReach(reach, dt);
 			reach.lastExport = exported;

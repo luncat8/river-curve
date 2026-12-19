@@ -86,3 +86,19 @@
   laterally, banks move different distances, crossing-free, basin closes.
 - Measured: drives 3.7e-3 vs 2.5e-4 across the bend, dwL 10× dwR at the apex; full L2
   (24 + dom_smoke) and diff-check pass.
+
+## plan-two-shores — wet faces and junction Q flux (2026-12-18)
+
+- new `shore_faces.js`: id→port adjacency rebuilt from the boundary arrays each step; a
+  shared id is a junction face; its mouth chord steps away from the snap zone until it
+  measures real width (wet flag from the mouth section).
+- `SHORE.step` hoists the waterline refresh, re-derives junction dips, then routes: positive
+  head only, series conductance capped by the donor's min qBase — exact zero-sum dips with
+  no floor; in-transit load crosses once with the q/qFace share; effective Q projects
+  through applyReachFlow, no ledger face term (the face rate is a flux, never a pool).
+- fix: cross-reach snaps whose mover already shares the target id re-fired forever and spun
+  the 32-guard; `weld` returns 'unchanged' (weldPass: 32 → 4 real welds then 0).
+- fixtures (shore_flow_test): welded A×B corridors, boundary-detected mouths, zero-sum dips
+  + exact q projection, receiver export, zero-drop block (reset bed: carved fixtures flip head).
+- validation: L0 ×4, L2 24 + dom_smoke, 300-step junction run (faces 4, junctionQ 0.02,
+  rejected 0, conservation 4.7e-15). next: spacing [min,max] pass.

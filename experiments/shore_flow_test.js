@@ -1,5 +1,5 @@
 // owns: two-shore shared Q and sediment contract fixtures
-// edit for: seeding, steady flow, export/recycle ledgers, weld-then-step
+// edit for: seeding, steady flow, export/recycle ledgers, weld-then-step, junction faces
 
 const assert = require('node:assert/strict');
 // classic-script order arrives as globals; the shore step runs the shared water stack
@@ -8,6 +8,7 @@ global.LAW = require('../law.js');
 global.CURVE = require('../curve.js');
 global.RIVER = require('../river.js');
 global.WATER = require('../water.js');
+global.SHOREFACES = require('../shore_faces.js');
 const SHORE = require('../shores.js');
 
 const close = (actual, expected, label, tol = 1e-9) =>
@@ -133,4 +134,61 @@ const before = SHORE.current;
 SHORE.seed({ reaches: [badCurve, zeroCurve] }, 0);
 assert.notEqual(SHORE.current, before, 'a fully rejected seed replaces state, never stale');
 assert.equal(SHORE.current.reaches.length, 0, 'only rejected curves yield an empty shore set');
+
+// junction faces: a bank point resting mid-edge welds the corridors, and the wet face
+// derived from the shared node routes Q and load by positive head difference and conductance
+map.heights.fill(0);
+map.reserve.fill(map.depth);
+const jA = mkReach(21, [[8, 0], [8, 2], [8, 4], [8, 6], [8, 8]], 4, 0.02);
+const jB = mkReach(22, [[4, 5], [6, 5], [8, 5], [10, 5]], 4, 0.02);
+SHORE.seed({ reaches: [jA, jB] }, 0.25);
+assert.equal(SHORE.current.reaches.length, 2, 'both junction curves seed');
+assert.ok(SHORE.weldPass(SHORE.WELD) >= 2, 'the pass welds the cross-reach contacts');
+assert.equal(SHORE.weldPass(SHORE.WELD), 0, 'welded contacts never re-fire');
+const firstFlux = SHORE.step(map, 1, { recycle: false });
+assert.ok(firstFlux.faces >= 1, 'shared node ids extract junction faces');
+assert.ok(firstFlux.junctionQ > 0, 'a positive head difference drives junction Q');
+// every mouth is found from the boundary id, and its chord measures a real cross-section
+for (let f = 0; f < SHOREFACES.faceCount; f++) {
+	let ports = 0;
+	for (let p = 0; p < SHOREFACES.portCount; p++) {
+		if (SHOREFACES.portFace[p] !== f) continue;
+		ports++;
+		const reach = SHORE.current.reaches[SHOREFACES.portReach[p]];
+		const st = SHOREFACES.portStation[p];
+		assert.ok(reach.idL[st] === SHOREFACES.faceIds[f] || reach.idR[st] === SHOREFACES.faceIds[f],
+			'the mouth sits where the boundary carries the shared id');
+		const chord = Math.hypot(SHOREFACES.portX2[p] - SHOREFACES.portX1[p],
+			SHOREFACES.portY2[p] - SHOREFACES.portY1[p]);
+		assert.ok(chord > 0, 'the mouth chord measures a real cross-section');
+	}
+	assert.ok(ports >= 2, 'a junction face has at least two mouths');
+}
+// the face rate is a flux, never a pool: donor and receiver dips cancel exactly and the
+// effective Q of every station is qBase minus its covering dips, floored at zero
+let dipSum = 0;
+for (const r of SHORE.current.reaches) if (r.routeDips) for (const d of r.routeDips) dipSum += d.q;
+close(dipSum, 0, 'junction dips are zero-sum across the reaches');
+for (const r of SHORE.current.reaches) {
+	for (let i = 0; i < r.samples.length; i++) {
+		let dip = 0;
+		if (r.routeDips) for (const d of r.routeDips) if (i >= d.from && i <= d.to) dip += d.q;
+		const expected = r.samples[i].qBase - dip;
+		assert.ok(expected >= -1e-12, 'no station dips below zero');
+		close(r.samples[i].q, Math.max(0, expected), 'effective Q projects the junction dips');
+	}
+}
+for (let k = 1; k < 40; k++) SHORE.step(map, 1, { recycle: false });
+const receiver = SHORE.current.reaches[1];
+assert.ok(receiver.lastExport > 0, 'load that crossed the face exits at the receiver sink');
+// blocked contact: no positive head means no flux and no dips, so nothing is discarded
+map.heights.fill(0);
+map.reserve.fill(map.depth);
+map.tilt = 0;
+const blocked = SHORE.step(map, 1, { recycle: false });
+close(blocked.junctionQ, 0, 'a zero-drop contact routes no Q');
+let blockedDips = 0;
+for (const r of SHORE.current.reaches) blockedDips += r.routeDips ? r.routeDips.length : 0;
+assert.equal(blockedDips, 0, 'a blocked contact books no dips');
+assertConserved('junction basin closes');
 console.log('shore_flow_fixtures=pass');

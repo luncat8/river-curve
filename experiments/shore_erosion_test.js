@@ -8,6 +8,7 @@ global.LAW = require('../law.js');
 global.CURVE = require('../curve.js');
 global.RIVER = require('../river.js');
 global.WATER = require('../water.js');
+global.SHOREFACES = require('../shore_faces.js');
 const SHORE = require('../shores.js');
 
 const close = (actual, expected, label, tol = 1e-9) =>
