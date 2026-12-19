@@ -9,14 +9,19 @@ const SHORE = {
 	WELD: 0.5,
 	// seed corridor for a dry source curve: above the weld tolerance so it cannot mass-contact itself
 	DRY_WIDTH: 1,
-	// shore-owned ledger: terrain cut/fill joins the shared mass invariant when erosion lands
-	ledger: { load0: 0, input: 0, exported: 0, recycled: 0, pending: 0 },
-	stepResult: { exported: 0, input: 0, recycled: 0 },
+	// shore-owned ledger: terrain cut/fill joins the shared mass invariant through
+	// the eroded/deposited terms booked by the transactional bank step
+	ledger: { load0: 0, input: 0, exported: 0, recycled: 0, pending: 0, eroded: 0, deposited: 0 },
+	stepResult: { exported: 0, input: 0, recycled: 0, eroded: 0, deposited: 0, rejected: 0 },
 	feedOut: { recycled: 0 },
 	weldResult: { applied: false, reason: '', snapped: false, split: false },
 	proj: { t: 0, x: 0, y: 0, endpoint: false },
 	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0 },
 	lerpFields: ['q', 'qBase', 'qRef', 'w', 'wRef', 'wExcess', 'wl', 'slope', 'slopeRef', 'speed'],
+	// per-attempt amounts of the bank transaction; grown with the reach, never reallocated per step
+	sim: { mat: null, dep: null, dwL: null, dwR: null, dnL: null, dnR: null },
+	shadow: null,
+	candGeom: null,
 
 	loopX(bank, i) {
 		return i < bank.n ? bank.leftX[i] : bank.rightX[2 * bank.n - 1 - i];
@@ -393,13 +398,17 @@ const SHORE = {
 		return total;
 	},
 
-	// shared Q and sediment contracts on the paired sections; banks stay fixed until erosion lands
+	// shared Q and sediment contracts on the paired sections; each reach's bank evolution is
+	// a transaction and the weld pass reconciles the contacts every move can create
 	step(map, dt, options) {
 		const opts = options || WATER.defaults;
 		const out = this.stepResult;
 		out.exported = 0;
 		out.input = 0;
 		out.recycled = 0;
+		out.eroded = 0;
+		out.deposited = 0;
+		out.rejected = 0;
 		const list = this.current ? this.current.reaches : [];
 		for (let r = 0; r < list.length; r++) {
 			const reach = list[r];
@@ -420,8 +429,265 @@ const SHORE = {
 				this.ledger.exported += exported;
 			}
 			out.exported += exported;
+			this.evolveBanks(map, reach, dt, opts, out);
 		}
+		this.weldPass(this.WELD);
 		return out;
+	},
+
+	ensureSim(n) {
+		const sim = this.sim;
+		if (!sim.mat || sim.mat.length < n) {
+			sim.mat = new Float64Array(n);
+			sim.dep = new Float64Array(n);
+			sim.dwL = new Float64Array(n);
+			sim.dwR = new Float64Array(n);
+			sim.dnL = new Float64Array(n);
+			sim.dnR = new Float64Array(n);
+		}
+		return sim;
+	},
+
+	// terrain shadow: heights and reserve swap to copies so a refused candidate never
+	// leaves a carve or fill behind on the real map
+	ensureShadow(map) {
+		const size = map.heights.length;
+		let sh = this.shadow;
+		if (!sh || sh.heights.length !== size) {
+			sh = this.shadow = { heights: new Float32Array(size), reserve: new Float32Array(size) };
+		}
+		return sh;
+	},
+
+	anyDelta(n) {
+		const sim = this.sim;
+		for (let i = 0; i < n; i++) {
+			if (sim.mat[i] || sim.dep[i] || sim.dnL[i] || sim.dnR[i] || sim.dwL[i] || sim.dwR[i]) return true;
+		}
+		return false;
+	},
+
+	// one erosion+deposition pass over the paired sections against whatever terrain is
+	// installed on the map: per-section amounts land in the sim scratch, never on the
+	// reach, so every gain attempt starts from identical inputs
+	simulate(map, reach, dnMax, step, opts, depositRate, gains, gain) {
+		const samples = reach.samples;
+		const n = samples.length;
+		const sim = this.ensureSim(n);
+		sim.mat.fill(0);
+		sim.dep.fill(0);
+		sim.dwL.fill(0);
+		sim.dwR.fill(0);
+		sim.dnL.fill(0);
+		sim.dnR.fill(0);
+		for (let i = 0; i < n; i++) {
+			const sample = samples[i];
+			const drives = WATER.erosionDrives(sample, i, samples, gains, step, WATER.driveOut);
+			let mat = 0;
+			for (let side = 0; side < 2; side++) {
+				const drive = side === 0 ? drives.driveL : drives.driveR;
+				if (!(drive > 0)) continue;
+				const bendSide = (side === 0 ? drives.kappa < 0 : drives.kappa > 0) ? drives.bendDrive : 0;
+				const share = bendSide / drive;
+				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
+				const p = WATER.proposeSection(map, fp, sample.wl, sample.kappa, sample.speed, dnMax, step,
+					opts.validate, sample, drive, drives.referenceCost);
+				if (!(p.dn > 0)) continue;
+				const dn = p.dn * gain;
+				const carved = WATER.carveSection(map, fp, sample.wl, dn);
+				mat += carved.material;
+				// only the visible cut widens the corridor; a virtual carve under the waterline does not
+				const volume = drives.referenceCost > 0 ? carved.visible / drives.referenceCost : 0;
+				if (side === 0) {
+					sim.dwL[i] += volume;
+					sim.dnL[i] += dn * share;
+				} else {
+					sim.dwR[i] += volume;
+					sim.dnR[i] += dn * share;
+				}
+			}
+			sim.mat[i] = mat;
+			// the deposit intent reads the post-erosion load exactly like the shared step;
+			// the augmentation rolls back below so a refused transaction leaves load untouched
+			sample.load += mat;
+		}
+		for (let i = 0; i < n; i++) {
+			const sample = samples[i];
+			const pick = WATER.innerFootprints(sample, WATER.branch);
+			const weights = WATER.branchWeights;
+			const total = WATER.depositIntent(sample, i, samples, step, depositRate, WATER.intentOut).total;
+			if (total > 0) {
+				let shrinkL = 0;
+				let shrinkR = 0;
+				for (let b = 0; b < 2; b++) {
+					const fp = pick[b];
+					const budget = total * weights[b] * gain;
+					if (!fp || !(budget > 0)) continue;
+					const res = WATER.depositResult;
+					res.spent = 0;
+					res.cells = 0;
+					WATER.depositFootprint(map, sample, fp, budget, dnMax, res);
+					if (!(res.spent > 0)) continue;
+					sim.dep[i] += res.spent;
+					const shrink = sample.ds > 0 && sample.d > 0 ? res.spent / (sample.d * sample.ds) : 0;
+					if (fp === sample.fpInL) shrinkL += shrink;
+					else if (fp === sample.fpInR) shrinkR += shrink;
+				}
+				sim.dwL[i] -= shrinkL;
+				sim.dwR[i] -= shrinkR;
+				const asymmetry = Math.abs(weights[0] - weights[1]);
+				const center = (shrinkL - shrinkR) * asymmetry * 0.5;
+				sim.dnL[i] -= center;
+				sim.dnR[i] += center;
+			}
+			sample.load -= sim.mat[i];
+		}
+		return sim;
+	},
+
+	candidateFor(reach) {
+		const n = reach.n;
+		let c = this.candGeom;
+		if (!c || c.leftX.length !== n) {
+			c = this.candGeom = {
+				leftX: new Float64Array(n),
+				leftY: new Float64Array(n),
+				rightX: new Float64Array(n),
+				rightY: new Float64Array(n),
+				n,
+			};
+		}
+		c.n = n;
+		c.leftX.set(reach.leftX.subarray(0, n));
+		c.leftY.set(reach.leftY.subarray(0, n));
+		c.rightX.set(reach.rightX.subarray(0, n));
+		c.rightY.set(reach.rightY.subarray(0, n));
+		return c;
+	},
+
+	// the candidate opens the corridor by the width pair and shifts it by the migration pair;
+	// an inverted cross-section, a crossing or lost coverage rejects the whole gain
+	candidateOk(reach) {
+		const n = reach.n;
+		if (!this.anyDelta(n)) return true;
+		const cand = this.candidateFor(reach);
+		const sim = this.sim;
+		const samples = reach.samples;
+		for (let i = 1; i < n - 1; i++) {
+			const s = samples[i];
+			const m = (sim.dnL[i] - sim.dnR[i]) * 0.5;
+			const h = (sim.dwL[i] + sim.dwR[i]) * 0.5;
+			const nx = s.nx;
+			const ny = s.ny;
+			const lx = reach.leftX[i] + nx * (m - h);
+			const ly = reach.leftY[i] + ny * (m - h);
+			const rx = reach.rightX[i] + nx * (m + h);
+			const ry = reach.rightY[i] + ny * (m + h);
+			// pair inversion: the cross-section must not pass through itself along its normal
+			if ((rx - lx) * nx + (ry - ly) * ny < 0) return false;
+			cand.leftX[i] = lx;
+			cand.leftY[i] = ly;
+			cand.rightX[i] = rx;
+			cand.rightY[i] = ry;
+		}
+		return this.validateCand(reach, cand, false) === '';
+	},
+
+	commitSim(reach, out) {
+		const samples = reach.samples;
+		const n = reach.n;
+		const sim = this.sim;
+		const L = this.ledger;
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			const mat = sim.mat[i];
+			const dep = sim.dep[i];
+			if (mat > 0) {
+				s.load += mat;
+				L.eroded += mat;
+				out.eroded += mat;
+			}
+			if (dep > 0) {
+				s.load -= dep;
+				L.deposited += dep;
+				out.deposited += dep;
+			}
+			s.dnL = sim.dnL[i];
+			s.dnR = sim.dnR[i];
+			s.dwL = sim.dwL[i];
+			s.dwR = sim.dwR[i];
+		}
+	},
+
+	// bank positions are the shared contracts materialized: applyWidth's width pair opens
+	// the corridor, the migration pair shifts it along the section normal; endpoints stay
+	// pinned so the source and map-exit coverage cannot drift
+	moveBanks(reach) {
+		const samples = reach.samples;
+		const n = reach.n;
+		for (let i = 1; i < n - 1; i++) {
+			const s = samples[i];
+			const m = (s.dnL - s.dnR) * 0.5;
+			const h = ((s.dwL || 0) + (s.dwR || 0)) * 0.5;
+			if (!m && !h) continue;
+			const d = m - h;
+			const e = m + h;
+			reach.leftX[i] += s.nx * d;
+			reach.leftY[i] += s.ny * d;
+			reach.rightX[i] += s.nx * e;
+			reach.rightY[i] += s.ny * e;
+			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+		}
+	},
+
+	// transactional bank evolution: probe each halved gain against the terrain shadow,
+	// then commit carve, fill, width and bank motion together at the accepted factor
+	evolveBanks(map, reach, step, opts, out) {
+		const samples = reach.samples;
+		const n = samples.length;
+		CURVE.updateCurvature(samples);
+		CURVE.lagCurvature(samples);
+		const gains = CURVE.bendGains(samples, WATER.gainScratch) || WATER.gainScratch;
+		WATER.gainScratch = gains;
+		LAW.updateReach(reach);
+		const dnMax = opts.dnMax > 0 ? opts.dnMax : WATER.DN_MAX;
+		const depositRate = opts.depositRate > 0 ? opts.depositRate : LAW.DEPOSIT_RATE;
+		const shadow = this.ensureShadow(map);
+		const realHeights = map.heights;
+		const realReserve = map.reserve;
+		let gain = 0;
+		for (let attempt = 0; attempt < WATER.RETRIES; attempt++) {
+			shadow.heights.set(realHeights);
+			shadow.reserve.set(realReserve);
+			map.heights = shadow.heights;
+			map.reserve = shadow.reserve;
+			this.simulate(map, reach, dnMax, step, opts, depositRate, gains, 1 / (1 << attempt));
+			if (this.candidateOk(reach)) {
+				gain = 1 / (1 << attempt);
+				break;
+			}
+		}
+		map.heights = realHeights;
+		map.reserve = realReserve;
+		if (!gain) {
+			// a refused geometry step changes no sediment, ledger term or bank position
+			for (let i = 0; i < n; i++) {
+				const s = samples[i];
+				s.dnL = 0;
+				s.dnR = 0;
+				s.dwL = 0;
+				s.dwR = 0;
+			}
+			out.rejected++;
+			return;
+		}
+		// the deterministic commit pass on the real terrain reproduces the validated amounts
+		this.simulate(map, reach, dnMax, step, opts, depositRate, gains, gain);
+		this.commitSim(reach, out);
+		WATER.applyWidth(reach);
+		LAW.updateReach(reach);
+		this.moveBanks(reach);
 	},
 
 	resetLedger() {
@@ -437,6 +703,8 @@ const SHORE = {
 		L.exported = 0;
 		L.recycled = 0;
 		L.pending = 0;
+		L.eroded = 0;
+		L.deposited = 0;
 		return L;
 	},
 

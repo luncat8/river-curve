@@ -14,6 +14,9 @@ const WATER = {
 	FLOW_SPEED_CAP: 10,
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, visible: 0, rejected: 0 },
+	carveOut: { material: 0, visible: 0 },
+	driveOut: { kappa: 0, driveL: 0, driveR: 0, bendDrive: 0, referenceCost: 0 },
+	intentOut: { total: 0 },
 	reachResult: { material: 0, eroded: 0, deposited: 0, moved: 0, rejected: 0 },
 	depositResult: { spent: 0, cells: 0 },
 	celScratch: null,
@@ -192,8 +195,9 @@ const WATER = {
 		return true;
 	},
 
-	// One section: budget meets local material plus one flow-column resistance, then the accepted sweep is carved.
-	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
+	// One section's validated sweep: budget meets local material plus one flow-column
+	// resistance. No terrain changes here, so a transactional step can probe displacements first.
+	proposeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
 		const out = WATER.result;
 		out.dn = 0;
 		out.factor = 0;
@@ -217,19 +221,69 @@ const WATER = {
 			out.rejected = 1;
 			return out;
 		}
-		let material = 0;
-		let visible = 0;
+		out.dn = dn;
+		out.factor = dn / dnMax;
+		return out;
+	},
+
+	// the accepted sweep carved into the footprint; books measured stored deltas only
+	carveSection(map, fp, wl, dn) {
+		const out = WATER.carveOut;
+		out.material = 0;
+		out.visible = 0;
+		if (!(dn > 0) || !(fp.n > 0)) return out;
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
 			const unit = MAP.advanceCost(map, i, wl, fp.cov[k]);
 			const r = MAP.carve(map, i, wl, dn * unit, fp.cov[k]);
-			material += r.visible + r.virtual;
-			visible += r.visible;
+			out.material += r.visible + r.virtual;
+			out.visible += r.visible;
 		}
-		out.dn = dn;
-		out.factor = dn / dnMax;
-		out.material = material;
-		out.visible = visible;
+		return out;
+	},
+
+	// budget meets local material, then the accepted sweep is carved
+	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
+		const p = WATER.proposeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost);
+		if (!(p.dn > 0)) return p;
+		const carved = WATER.carveSection(map, fp, wl, p.dn);
+		p.material = carved.material;
+		p.visible = carved.visible;
+		return p;
+	},
+
+	// shared per-section drive split: the straight exchange plus the curvature-scaled bend
+	// drive, capacity-limited against the section's suspended load; both the immediate and
+	// the transactional shore passes read the same math from here
+	erosionDrives(sample, i, samples, gains, step, out) {
+		// A lagged bend cannot steer a locally straight section by itself.
+		const localTurn = Math.abs(sample.kappa);
+		const lagTurn = Math.abs(sample.kappaLag);
+		const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
+		const kappa = sample.kappaLag * gains[i] * localShare;
+		const interior = i > 0 && i < samples.length - 1;
+		sample.kappaEff = interior ? kappa : 0;
+		const span = WATER.sectionLength(samples, i);
+		const saturation = LAW.saturation(sample.load, span, sample.q);
+		const clean = LAW.balanceFactor(saturation);
+		const bend = interior ? LAW.bendCurvature(kappa) : 0;
+		let bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
+		let straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
+		let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
+		let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
+		const capacity = LAW.capacity(span, sample.q);
+		const remaining = capacity - sample.load;
+		const offered = driveL + driveR;
+		let scale = 1;
+		if (!(remaining > 0)) scale = 0;
+		else if (offered > remaining) scale = remaining / offered;
+		straightDrive *= scale;
+		bendDrive *= scale;
+		out.kappa = kappa;
+		out.driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
+		out.driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
+		out.bendDrive = bendDrive;
+		out.referenceCost = sample.d > 0 && sample.ds > 0 ? sample.d * sample.ds : 0;
 		return out;
 	},
 
@@ -249,37 +303,16 @@ const WATER = {
 		LAW.updateReach(reach);
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
-			// A lagged bend cannot steer a locally straight section by itself.
-			const localTurn = Math.abs(sample.kappa);
-			const lagTurn = Math.abs(sample.kappaLag);
-			const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
-			const kappa = sample.kappaLag * gains[i] * localShare;
-			const interior = i > 0 && i < samples.length - 1;
-			sample.kappaEff = interior ? kappa : 0;
-			const span = WATER.sectionLength(samples, i);
-			const saturation = LAW.saturation(sample.load, span, sample.q);
-			const clean = LAW.balanceFactor(saturation);
-			const bend = interior ? LAW.bendCurvature(kappa) : 0;
-			let bendDrive = LAW.erosionDrive(bend, sample.speed, step) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
-			let straightDrive = LAW.ERODE_RATE * sample.speed * step * clean * 0.5;
-			let driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
-			let driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
-			const capacity = LAW.capacity(span, sample.q);
-			const remaining = capacity - sample.load;
-			const offered = driveL + driveR;
-			let scale = 1;
-			if (!(remaining > 0)) scale = 0;
-			else if (offered > remaining) scale = remaining / offered;
-			straightDrive *= scale;
-			bendDrive *= scale;
-			driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
-			driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
-			const referenceCost = sample.d > 0 && sample.ds > 0 ? sample.d * sample.ds : 0;
+			const drives = WATER.erosionDrives(sample, i, samples, gains, step, WATER.driveOut);
+			const kappa = drives.kappa;
+			const driveL = drives.driveL;
+			const driveR = drives.driveR;
+			const referenceCost = drives.referenceCost;
 			let moved = false;
 			for (let side = 0; side < 2; side++) {
 				const drive = side === 0 ? driveL : driveR;
 				if (!(drive > 0)) continue;
-				const bendSide = (side === 0 ? kappa < 0 : kappa > 0) ? bendDrive : 0;
+				const bendSide = (side === 0 ? kappa < 0 : kappa > 0) ? drives.bendDrive : 0;
 				const migrationShare = bendSide / drive;
 				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
 				const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
@@ -380,6 +413,23 @@ const WATER = {
 		return out;
 	},
 
+	// shared settling intent: saturation plus the inner-bank bend response scale the
+	// discharge-aware deposition budget for one section; immediate and transactional
+	// passes read the same math from here
+	depositIntent(sample, i, samples, step, rate, out) {
+		const span = WATER.sectionLength(samples, i);
+		const saturation = LAW.saturation(sample.load, span, sample.q);
+		const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
+		const bendResponse = LAW.bendResponse(Math.abs(kappa) * sample.w);
+		const bendActivity = bendResponse * bendResponse;
+		const factor = Math.max(LAW.depositionFactor(saturation), bendActivity * bendResponse);
+		// scale settling rate with discharge to match Q-scaled capacity; otherwise tiny streams
+		// dump their whole load in one step and collapse w to 0, choking advection
+		const effRate = rate * factor * LAW.flowScale(sample.q);
+		out.total = LAW.depositionBudget(sample.load, sample.speed, step, effRate, LAW.MIN_SPEED);
+		return out;
+	},
+
 	// Saturation controls straight exchange; bends add an inner-bank bias and extra deposition.
 	depositReach(map, reach, dnMax, step, rate) {
 		const out = WATER.reachResult;
@@ -390,17 +440,7 @@ const WATER = {
 			const sample = samples[i];
 			const pick = WATER.innerFootprints(sample, WATER.branch);
 			const weights = WATER.branchWeights;
-			const span = WATER.sectionLength(samples, i);
-			const saturation = LAW.saturation(sample.load, span, sample.q);
-			const kappa = Number.isFinite(sample.kappaEff) ? sample.kappaEff : sample.kappa;
-			const bendResponse = LAW.bendResponse(Math.abs(kappa) * sample.w);
-			const bendActivity = bendResponse * bendResponse;
-			const factor = Math.max(LAW.depositionFactor(saturation), bendActivity * bendResponse);
-			// scale settling rate with discharge to match Q-scaled capacity; otherwise tiny streams
-			// dump their whole load in one step and collapse w to 0, choking advection
-			const effRate = depositRate * factor * LAW.flowScale(sample.q);
-			const potential = LAW.depositionBudget(sample.load, sample.speed, step, effRate, LAW.MIN_SPEED);
-			const total = potential;
+			const total = WATER.depositIntent(sample, i, samples, step, depositRate, WATER.intentOut).total;
 			if (!(total > 0)) continue;
 			let shrinkL = 0;
 			let shrinkR = 0;

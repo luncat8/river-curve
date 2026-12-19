@@ -45,7 +45,7 @@ const MODE = {
 	note() {
 		if (this.active === 'central-line')
 			return 'Central-line solver active.';
-		return 'Two-shore bank curves are seeded and carry shared Q and sediment; bank evolution is not active yet.';
+		return 'Two-shore bank curves are seeded and carry shared Q and sediment; banks erode and weld through the shared laws.';
 	},
 };
 

@@ -44,9 +44,11 @@ function suspended() {
 	return total;
 }
 
+// the mass invariant now carries the terrain exchange: eroded material enters the
+// suspended load, deposited material leaves it
 function assertConserved(label) {
 	const L = SHORE.ledger;
-	close(suspended() + L.exported + L.pending, L.load0 + L.input, label);
+	close(suspended() + L.exported + L.pending + L.deposited, L.load0 + L.input + L.eroded, label);
 }
 
 // seeding: paired sections carry the corridor width, discharge and shared source concentration
@@ -123,6 +125,8 @@ for (let k = 0; k < 5; k++) SHORE.step(map, 1, { recycle: false });
 for (const r of SHORE.current.reaches) {
 	assert.equal(r.samples.length, r.n, 'every expanded curve keeps aligned sections');
 }
+const drySpanAfter = Math.hypot(dryLoop.leftX[1] - dryLoop.rightX[1], dryLoop.leftY[1] - dryLoop.rightY[1]);
+close(drySpanAfter, SHORE.DRY_WIDTH, 'the dry corridor never moves while stepping');
 assertConserved('multi-curve basin closes');
 // a fully rejected seed replaces state instead of keeping the old geometry
 const before = SHORE.current;

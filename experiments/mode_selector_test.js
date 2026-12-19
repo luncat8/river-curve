@@ -47,7 +47,7 @@ assert.equal(vm.runInContext('MODE.stepping()', context), true, 'Two shores runs
 assert.equal(vm.runInContext('MODE.step("map", "river", 0.25, 0.1, "options")', context), true);
 assert.equal(shoreSteps, 1, 'Two shores dispatches to the shore step');
 assert.equal(steps, 1, 'Two shores does not run the central-line solver');
-assert.match(vm.runInContext('MODE.note()', context), /bank evolution is not active yet/);
+assert.match(vm.runInContext('MODE.note()', context), /banks erode and weld through the shared laws/);
 assert.equal(vm.runInContext('MODE.select("unknown")', context), false);
 assert.equal(vm.runInContext('MODE.active', context), 'two-shores', 'unknown modes leave selection unchanged');
 assert.equal(vm.runInContext('MODE.select("central-line")', context), true);
