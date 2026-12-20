@@ -1217,70 +1217,96 @@ const SHORE = {
 		const reaches = [];
 		const spacing = RIVER.SAMPLE_SPACING;
 		for (let r = 0; r < source.length; r++) {
-			const from = source[r];
-			const samples = from.samples;
-			const n = samples.length;
-			if (n < 2) continue;
-			const leftX = new Float64Array(n);
-			const leftY = new Float64Array(n);
-			const rightX = new Float64Array(n);
-			const rightY = new Float64Array(n);
-			const wets = new Float64Array(n);
-			for (let i = 0; i < n; i++) {
-				const s = samples[i];
-				// wet width is hydraulic state; a dry curve keeps zero wet width but still
-				// seeds a visible corridor so it renders and welds as real geometry
-				wets[i] = s.w > 0 ? s.w : 0;
-				const half = (wets[i] || this.DRY_WIDTH) * 0.5;
-				leftX[i] = s.x - s.nx * half;
-				leftY[i] = s.y - s.ny * half;
-				rightX[i] = s.x + s.nx * half;
-				rightY[i] = s.y + s.ny * half;
-			}
-			const pair = this.resamplePair(leftX, leftY, rightX, rightY, spacing, wets);
-			// one bad source curve must not poison the seed: a zero-arc curve is dropped
-			// and the remaining curves commit fresh, never stale
-			if (!(pair.length > 1e-12)) continue;
-			pair.id = from.id;
-			pair.discharge = from.discharge === undefined ? RIVER.DISCHARGE : from.discharge;
-			pair.roughness = from.roughness === undefined ? RIVER.ROUGHNESS : from.roughness;
-			pair.closed = false;
-			pair.qSeeded = false;
-			pair.idL = new Int32Array(pair.n);
-			pair.idR = new Int32Array(pair.n);
-			pair.samples = new Array(pair.n);
-			for (let i = 0; i < pair.n; i++) {
-				pair.idL[i] = this.nextId++;
-				pair.idR[i] = this.nextId++;
-				const section = RIVER.section(
-					(pair.leftX[i] + pair.rightX[i]) * 0.5,
-					(pair.leftY[i] + pair.rightY[i]) * 0.5);
-				section.w = pair.wets[i];
-				section.wRef = pair.wets[i];
-				section.wExcess = 0;
-				section.q = pair.discharge;
-				section.qBase = pair.discharge;
-				section.qRef = pair.discharge;
-				section.load = 0;
-				pair.samples[i] = section;
-			}
-			CURVE.measureSpacing(pair.samples);
-			reaches.push(pair);
+			const pair = this.expandCurve(source[r], spacing);
+			if (pair) reaches.push(pair);
 		}
 		const candidate = { reaches };
 		// a wide channel's offset curve crosses itself where a tight bend turns inside
-		// the half-width: run the topology passes on the candidate so those pinches and
-		// any loop-over-channel contacts join into shared nodes before commit checks it
+		// the half-width: the topology passes run on the candidate so those pinches join
+		// into shared nodes, and a curve no detector can clean drops per reach so one
+		// bad curve never rejects the whole seed
 		const prev = this.current;
 		this.current = candidate;
 		this.weldPass(this.WELD);
 		this.spacingPass();
 		this.sweepPass();
 		this.current = prev;
-		if (!this.commit(candidate)) return this.current;
+		while (!this.commit(candidate)) {
+			const bad = candidate.reaches.findIndex(rr => this.crosses(rr));
+			if (bad < 0) break;
+			candidate.reaches.splice(bad, 1);
+		}
+		if (this.current !== candidate) return this.current;
 		WATER.seedSediment(this.current, fraction);
 		this.resetLedger();
 		return this.current;
+	},
+
+	expandCurve(from, spacing) {
+		const samples = from.samples;
+		const n = samples.length;
+		if (n < 2) return null;
+		const leftX = new Float64Array(n);
+		const leftY = new Float64Array(n);
+		const rightX = new Float64Array(n);
+		const rightY = new Float64Array(n);
+		const wets = new Float64Array(n);
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			// wet width is hydraulic state: sub-1e-9 residue is a dry curve — zero wet
+			// width, but it still seeds a visible corridor that renders and welds
+			wets[i] = s.w > 1e-9 ? s.w : 0;
+			const half = (wets[i] || this.DRY_WIDTH) * 0.5;
+			leftX[i] = s.x - s.nx * half;
+			leftY[i] = s.y - s.ny * half;
+			rightX[i] = s.x + s.nx * half;
+			rightY[i] = s.y + s.ny * half;
+		}
+		const pair = this.resamplePair(leftX, leftY, rightX, rightY, spacing, wets);
+		// a zero-arc curve has no corridor to seed and must not poison the rest
+		if (!(pair.length > 1e-12)) return null;
+		pair.id = from.id;
+		pair.discharge = from.discharge === undefined ? RIVER.DISCHARGE : from.discharge;
+		pair.roughness = from.roughness === undefined ? RIVER.ROUGHNESS : from.roughness;
+		pair.closed = false;
+		pair.qSeeded = false;
+		pair.idL = new Int32Array(pair.n);
+		pair.idR = new Int32Array(pair.n);
+		pair.samples = new Array(pair.n);
+		for (let i = 0; i < pair.n; i++) {
+			pair.idL[i] = this.nextId++;
+			pair.idR[i] = this.nextId++;
+			const section = RIVER.section(
+				(pair.leftX[i] + pair.rightX[i]) * 0.5,
+				(pair.leftY[i] + pair.rightY[i]) * 0.5);
+			section.w = pair.wets[i];
+			section.wRef = pair.wets[i];
+			section.wExcess = 0;
+			section.q = pair.discharge;
+			section.qBase = pair.discharge;
+			section.qRef = pair.discharge;
+			section.load = 0;
+			pair.samples[i] = section;
+		}
+		// closed-source ends share the loop seam: copy the last cross-section onto the
+		// first so the seam coincides instead of X-crossing where no pass can split it
+		if (from.closed) {
+			const k = pair.n - 1;
+			const gap = Math.hypot(
+				(pair.leftX[0] + pair.rightX[0] - pair.leftX[k] - pair.rightX[k]) * 0.5,
+				(pair.leftY[0] + pair.rightY[0] - pair.leftY[k] - pair.rightY[k]) * 0.5);
+			const width = Math.hypot(pair.leftX[0] - pair.rightX[0], pair.leftY[0] - pair.rightY[0]);
+			if (gap < width) {
+				pair.leftX[0] = pair.leftX[k];
+				pair.leftY[0] = pair.leftY[k];
+				pair.rightX[0] = pair.rightX[k];
+				pair.rightY[0] = pair.rightY[k];
+				pair.samples[0].x = pair.samples[k].x;
+				pair.samples[0].y = pair.samples[k].y;
+			}
+		}
+		CURVE.measureSpacing(pair.samples);
+		return pair;
 	},
 };
 

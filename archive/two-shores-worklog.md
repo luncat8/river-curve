@@ -146,3 +146,16 @@
   junction contacts + zero-arc-only rejection; geometry/flow L1 pass.
 - validation: L0, L1 ×4, L2 fails=0 + dom_smoke, scans clean; repro SEEDED 3 of 3 with
   sweep 3 / welds 35 / sweepLeft 0 / candFail 0 over 8000 steps. next: faces while dirty.
+
+14. 2026-12-18 seed never collapses to nothing: user warned the self-crossing case
+- typically collapses the main river to nothing; repro found two real mechanisms:
+  dry residue w≈8e-13 is truthy so `wets || DRY_WIDTH` seeded a zero-width sliver,
+  and a closed loop's kinked mouth X-crossed — mouth chords are invisible to weld and
+  sweep, so commit rejected the whole seed and current went null (nothing rendered).
+- fix (shores): sub-1e-9 residue counts as dry (DRY_WIDTH corridor, zero wet width);
+  expandCurve fuses a closed source's seam (copy last cross-section onto first when the
+  ends sit within a corridor width) so the seam coincides instead of X-crossing; seed
+  now drops only uncleanable reaches per curve — one bad curve never rejects the seed.
+- validation: L0, L1 ×4, L2 fails=0 + dom_smoke, scans clean; repro: 3 of 3 seeded,
+  all-pairs strict crossings 0 (mouth chords included), main n=109 span 1.11–6.21
+  area 460 stable 8000 steps, dry loop area 0 → 37. next: rebuild faces only while dirty.

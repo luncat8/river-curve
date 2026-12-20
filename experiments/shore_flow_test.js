@@ -105,24 +105,30 @@ for (let k = 0; k < 10; k++) SHORE.step(map, 1, { recycle: false });
 assert.equal(pinched.samples.length, pinched.n, 'stepping keeps sections aligned after the weld');
 assertConserved('post-weld basin closes');
 
-// every source curve expands: dry curves get the minimum corridor, zero-arc curves
-// drop, and a crossing expansion joins its pinches before commit
+// every source curve expands: dry and residue-wet curves get the minimum corridor,
+// zero-arc curves drop, and a crossing expansion joins its pinches before commit
 const wetCurve = mkReach(11, [[8, 4], [8, 8], [8, 12]], 4, 0.02);
 const dryCurve = mkReach(12, [[20, 4], [20, 10], [20, 16]], 0, 0);
 const zeroCurve = mkReach(13, [[24, 8], [24, 8], [24, 8]], 4, 0);
 const badCurve = mkReach(14, [[2, 2], [10, 10], [2, 10], [10, 2]], 3, 0);
-SHORE.seed({ reaches: [wetCurve, dryCurve, zeroCurve, badCurve] }, 0);
-assert.equal(SHORE.current.reaches.length, 3, 'wet, dry and crossing curves expand; only zero-arc drops');
+const dustCurve = mkReach(15, [[28, 4], [28, 10], [28, 16]], 1e-12, 0);
+SHORE.seed({ reaches: [wetCurve, dryCurve, zeroCurve, badCurve, dustCurve] }, 0);
+assert.equal(SHORE.current.reaches.length, 4, 'wet, dry, residue and crossing curves expand; only zero-arc drops');
 assert.equal(SHORE.crosses(SHORE.current.reaches.find(r => r.id === 14)), false, 'the crossing expansion commits joined');
 const wetLoop = SHORE.current.reaches.find(r => r.id === 11);
 const dryLoop = SHORE.current.reaches.find(r => r.id === 12);
+const dustLoop = SHORE.current.reaches.find(r => r.id === 15);
 assert.ok(wetLoop, 'the wet curve expands');
 assert.ok(dryLoop, 'the dry curve stays as a corridor');
+assert.ok(dustLoop, 'a residue-wet curve stays as a corridor');
 const wetSpan = Math.hypot(wetLoop.leftX[1] - wetLoop.rightX[1], wetLoop.leftY[1] - wetLoop.rightY[1]);
 close(wetSpan, 4, 'the wet curve keeps its source width');
 const drySpan = Math.hypot(dryLoop.leftX[1] - dryLoop.rightX[1], dryLoop.leftY[1] - dryLoop.rightY[1]);
 close(drySpan, SHORE.DRY_WIDTH, 'the dry curve expands to the minimum corridor');
 assert.equal(dryLoop.samples[1].w, 0, 'the dry corridor keeps zero wet width');
+const dustSpan = Math.hypot(dustLoop.leftX[1] - dustLoop.rightX[1], dustLoop.leftY[1] - dustLoop.rightY[1]);
+close(dustSpan, SHORE.DRY_WIDTH, 'sub-1e-9 residue counts as dry for the corridor');
+assert.equal(dustLoop.samples[1].w, 0, 'the residue corridor keeps zero wet width');
 for (let k = 0; k < 5; k++) SHORE.step(map, 1, { recycle: false });
 for (const r of SHORE.current.reaches) {
 	assert.equal(r.samples.length, r.n, 'every expanded curve keeps aligned sections');
