@@ -59,6 +59,33 @@ assert.equal(contact.t, 0.5, 'interior contacts retain their exact segment param
 assert.equal(contact.y, 0, 'contact projection does not shift by a weld offset');
 assert.equal(SHORE.projectContact(5, 1, 0, 0, 10, 0, 0.5, contact), false, 'out-of-tolerance points do not weld');
 
+// the weld broadphase returns the same nearest segment and true distance as a direct scan
+{
+	const reach = bank([1, 4, 8, 12], [1, 0, 4, 2], [0, 0, 0, 0], [0, 0, 0, 0]);
+	const px = 5;
+	const py = 1;
+	const expected = { distSq: Infinity, j: -1, trueDistSq: Infinity };
+	for (let j = 0; j < reach.n - 1; j++) {
+		if (!SHORE.projectContact(px, py, reach.leftX[j], reach.leftY[j], reach.leftX[j + 1], reach.leftY[j + 1], 10, contact)) {
+			if (contact.distSq < expected.trueDistSq) expected.trueDistSq = contact.distSq;
+			continue;
+		}
+		if (contact.distSq < expected.trueDistSq) expected.trueDistSq = contact.distSq;
+		const dx = px - contact.x;
+		const dy = py - contact.y;
+		const distSq = dx * dx + dy * dy;
+		if (distSq < expected.distSq) {
+			expected.distSq = distSq;
+			expected.j = j;
+		}
+	}
+	const actual = { distSq: Infinity, trueDistSq: Infinity, r: -1, j: -1 };
+	SHORE.scanEdges(reach, 3, 0, -1, -1, px, py, 10, actual);
+	assert.equal(actual.j, expected.j, 'AABB pruning keeps the exact nearest edge');
+	assert.equal(actual.distSq, expected.distSq, 'squared candidate ranking matches direct projection');
+	assert.equal(actual.trueDistSq, expected.trueDistSq, 'farness distance matches direct projection');
+}
+
 const valid = { reaches: [bank([0, 0], [0, 10], [4, 4], [0, 10])] };
 assert.equal(SHORE.commit(valid), true, 'parallel banks joined at their endpoint cross-sections form a simple closed loop');
 assert.equal(SHORE.crosses(valid.reaches[0]), false);

@@ -226,3 +226,33 @@
   rings 2.31/2.43 ms/step; rings did not improve despite unchanged topology counts.
 - pitfall: nearby edges dominate rings, so most stations cannot be safely skipped.
 - next: investigate spatial indexing or adaptive caching for dense joined scenes.
+
+20. 2026-12-20 dense-scene weld profiling
+- reviewed: added a conservative segment-AABB nearest-distance bound in `scanEdges`; it
+  preserves exact projection and contact semantics while skipping provably farther segments.
+- validation: L0 `node --check shores.js`, L1 `shore_geometry_test.js`, 5000-step profile,
+  diff-check; rings remain 56 faces/155 stations, no rejected steps.
+- measured: rings averaged 2.76 ms/step in this run; timings are noisy and the bound does
+  not establish a speedup. Cross averaged 1.29 ms/step. Dense-ring weld scanning remains
+  dominant; accumulated weld time about 0.8 ms/step in profile windows.
+- decision: retain the exact AABB prune as a safe low-risk broadphase; do not claim speedup.
+- next: build a reusable spatial edge index and compare on identical long-run fixtures.
+
+21. 2026-12-20 weld candidate ranking avoids square roots
+- changed: `scanEdges` compares squared contact distances after projection; strict nearest
+  ordering and endpoint/snap behavior are unchanged. Segment AABB remains a lower-bound prune.
+- validation: L0 `node --check shores.js`; L1 geometry and flow fixtures; 5000-step profile;
+  diff-check clean. Cross 1.29 ms/step, rings 2.70, curved 0.85; topology/rejection
+  counts unchanged from the prior profile. Variance prevents claiming a timing win.
+- decision: retain squared-distance ordering because it is equivalent and avoids `hypot`
+  for candidate ranking; continue to profile before claiming optimization.
+- next: spatial edge index for joined scenes; establish same-process baseline/post comparison.
+
+22. 2026-12-20 weld broadphase equivalence fixture
+- changed: `shore_geometry_test.js` compares `scanEdges` nearest edge, ranking distance and
+  farness distance against a direct segment scan on mixed orientations and offsets.
+- validation: L0 `node --check` on both changed scripts; L1 `shore_geometry_test.js`;
+  diff-check clean.
+- decision: preserve the endpoint-snapped ranking semantics in the reference calculation;
+  raw projection distance is only the farness metric.
+- next: same-process benchmark and reusable spatial edge index for dense joined scenes.

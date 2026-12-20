@@ -29,7 +29,7 @@ const SHORE = {
 	feedOut: { recycled: 0 },
 	weldResult: { applied: false, reason: '', snapped: false, split: false },
 	proj: { t: 0, x: 0, y: 0, endpoint: false },
-	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0, trueDistSq: 0 },
+	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, distSq: 0, trueDistSq: 0 },
 	lerpFields: ['q', 'qBase', 'qRef', 'w', 'wRef', 'wExcess', 'wl', 'slope', 'slopeRef', 'speed'],
 	// per-attempt amounts of the bank transaction; grown with the reach, never reallocated per step
 	sim: { mat: null, dep: null, dwL: null, dwR: null, dnL: null, dnR: null },
@@ -197,14 +197,23 @@ const SHORE = {
 		const proj = this.proj;
 		for (let j = 0; j < reach.n - 1; j++) {
 			if (j === skipA || j === skipB) continue;
+			const minX = Math.min(xs[j], xs[j + 1]);
+			const maxX = Math.max(xs[j], xs[j + 1]);
+			const minY = Math.min(ys[j], ys[j + 1]);
+			const maxY = Math.max(ys[j], ys[j + 1]);
+			const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
+			const dy = py < minY ? minY - py : py > maxY ? py - maxY : 0;
+			if (dx * dx + dy * dy >= best.trueDistSq) continue;
 			if (!this.projectContact(px, py, xs[j], ys[j], xs[j + 1], ys[j + 1], tol, proj)) {
 				if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
 				continue;
 			}
 			if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
-			const dist = Math.hypot(px - proj.x, py - proj.y);
-			if (dist >= best.dist) continue;
-			best.dist = dist;
+			const rx = px - proj.x;
+			const ry = py - proj.y;
+			const distSq = rx * rx + ry * ry;
+			if (distSq >= best.distSq) continue;
+			best.distSq = distSq;
 			best.r = r;
 			best.side = side;
 			best.j = j;
@@ -406,7 +415,7 @@ const SHORE = {
 		const py = ys[station];
 		const tol = tolerance > 0 ? tolerance : this.WELD;
 		const best = this.best;
-		best.dist = Infinity;
+		best.distSq = Infinity;
 		best.trueDistSq = Infinity;
 		this.scanEdges(reachA, reachIndex, 1 - side, -1, -1, px, py, tol, best);
 		this.scanEdges(reachA, reachIndex, side, station - 1, station, px, py, tol, best);
@@ -422,7 +431,7 @@ const SHORE = {
 			if (side === 0) sample.weldFarL = best.trueDistSq > (tol + this.weldSlack) ** 2;
 			else sample.weldFarR = best.trueDistSq > (tol + this.weldSlack) ** 2;
 		}
-		if (!(best.dist < Infinity)) {
+		if (!(best.distSq < Infinity)) {
 			out.reason = 'no-contact';
 			return out;
 		}
