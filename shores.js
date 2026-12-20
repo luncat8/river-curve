@@ -503,6 +503,7 @@ const SHORE = {
 		const grew = cand.leftX.length - original.n;
 		if (cand.leftX.length !== cand.rightX.length || grew !== (split ? 1 : 0)) return 'structure';
 		if (this.crosses(cand)) return 'crossing';
+		if (this.pinched(cand) && !this.pinched(original)) return 'pinch';
 		const last = cand.leftX.length - 1;
 		const oLast = original.n - 1;
 		// coverage: source and exit anchors may rotate with the live normal (the
@@ -640,7 +641,8 @@ const SHORE = {
 		const best = this.best;
 		best.distSq = Infinity;
 		best.trueDistSq = Infinity;
-		this.scanEdges(reachA, reachIndex, 1 - side, -1, -1, px, py, tol, best);
+		// Opposite banks of one reach bound its through-flow, not a junction.
+		// Joining them at any station can seal the corridor.
 		this.scanEdges(reachA, reachIndex, side, station - 1, station, px, py, tol, best);
 		for (let r = 0; r < list.length; r++) {
 			if (r === reachIndex) continue;
@@ -835,7 +837,7 @@ const SHORE = {
 
 	spacingOk(original, cand) {
 		if (!this.candOk(original, cand)) return false;
-		return !this.crosses(cand);
+		return !this.crosses(cand) && (!this.pinched(cand) || this.pinched(original));
 	},
 
 	applySpace(reach, cand) {
@@ -1463,7 +1465,54 @@ const SHORE = {
 		// so the next weld scan re-measures instead of trusting the cached farness
 		this.spacingPass();
 		this.sweepPass();
+		if (list.length === 1 && out.rejected) this.reroutePinch(map, list[0]);
 		return out;
+	},
+
+	pinched(reach, floor = this.WELD * 0.5) {
+		for (let i = 1; i < reach.n - 1; i++) {
+			const dx = reach.rightX[i] - reach.leftX[i];
+			const dy = reach.rightY[i] - reach.leftY[i];
+			if (dx * dx + dy * dy < floor * floor) return true;
+		}
+		return false;
+	},
+
+	// An isolated blocked channel can avulse without deleting another reach's junction.
+	// Trace live terrain without digging: subsequent bank exchange owns terrain and ledger edits.
+	reroutePinch(map, reach) {
+		if (reach.closed || !(reach.discharge > 0) || !this.pinched(reach, this.WELD)) return false;
+		const source = reach.samples[0];
+		const path = BED.trace(map, source.x, source.y);
+		const samples = RIVER.samplePath(map, path, false);
+		if (samples.length < 3) return false;
+		samples[0].x = source.x;
+		samples[0].y = source.y;
+		CURVE.updateNormals(samples);
+		const recovered = { samples, id: reach.id, discharge: reach.discharge, roughness: reach.roughness };
+		let load = 0;
+		let width = 0;
+		for (const s of reach.samples) {
+			load += s.load;
+			width += s.w;
+		}
+		const firstId = this.nextId;
+		width = Math.max(this.DRY_WIDTH, width / reach.n);
+		for (let attempt = 0; attempt < 4; attempt++) {
+			for (const s of samples) s.w = width;
+			const pair = this.expandCurve(recovered, RIVER.SAMPLE_SPACING);
+			if (pair && !this.pinched(pair) && !this.crosses(pair)) {
+				for (const s of pair.samples) s.load = load / pair.n;
+				this.current.reaches[0] = pair;
+				this.facesDirty = true;
+				this.edgeGrid.dirty = true;
+				this.weldMove = this.weldSlack;
+				return true;
+			}
+			this.nextId = firstId;
+			width *= 0.5;
+		}
+		return false;
 	},
 
 	ensureSim(n) {

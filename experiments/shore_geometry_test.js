@@ -143,62 +143,17 @@ touching.reaches[0].rightX[0] = 0;
 touching.reaches[0].rightY[0] = 0;
 assert.equal(SHORE.crosses(touching.reaches[0]), false, 'endpoint contact is not classified as a strict crossing');
 
-// interior weld: a left node resting mid-edge splits the foreign bank and shares one junction id
-const corridor = installReach(identifiedReach(
-	[0, 0, 0, 0, 0, 0], [0, 2, 4, 6, 8, 10],
-	[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]));
-corridor.leftX[2] = 3.9;
-corridor.leftY[2] = 3;
-corridor.samples[1].q = 0;
-corridor.samples[2].q = 0.04;
-assert.equal(SHORE.crosses(corridor), false, 'the displaced node keeps the loop crossing-free');
-const sourceIds = [corridor.idL[0], corridor.idR[0]];
-const sinkIds = [corridor.idL[corridor.n - 1], corridor.idR[corridor.n - 1]];
-const moverId = corridor.idL[2];
-const split = SHORE.weld(0, 0, 2, 0.5);
-assert.equal(split.applied, true, 'an in-tolerance contact welds');
-assert.equal(split.split, true);
-assert.equal(split.snapped, false);
-assert.equal(corridor.n, 7, 'the split adds one paired station');
-assert.equal(corridor.samples.length, 7, 'sections stay aligned with stations');
-assert.equal(corridor.rightX[2], 4, 'the foreign bank splits at the exact projection');
-assert.equal(corridor.rightY[2], 3);
-assert.equal(corridor.leftX[3], 4, 'the mover snaps onto the projection');
-assert.equal(corridor.leftY[3], 3);
-assert.equal(corridor.idL[3], corridor.idR[2], 'both incidences share the junction id');
-assert.notEqual(corridor.idL[3], moverId, 'the consumed mover id is retired');
-assert.deepEqual([corridor.idL[0], corridor.idR[0], corridor.idL[6], corridor.idR[6]],
-	[sourceIds[0], sourceIds[1], sinkIds[0], sinkIds[1]], 'cross-section corner ids survive the weld');
-assert.equal(corridor.leftX[0], 0, 'source cross-section position unchanged');
-assert.equal(corridor.leftY[6], 10, 'map-exit cross-section position unchanged');
-assert.equal(corridor.leftX[2], 1.95, 'the sibling bank gains the opposite station at t');
-assert.equal(corridor.leftY[2], 2.5);
-assert.equal(corridor.samples[2].load, 0, 'the welded-in section starts without load');
-assert.equal(corridor.samples[2].q, 0.02, 'the welded-in section interpolates corridor hydraulics');
-assert.equal(corridor.samples[3].x, 4, 'the moved section follows its station pair');
-assert.equal(SHORE.crosses(corridor), false, 'the welded loop has no strict crossings');
-
-// endpoint snap: the vertex keeps its id, no station is inserted
-const snap = installReach(identifiedReach(
-	[0, 0, 0, 0, 0, 0], [0, 2, 4, 6, 8, 10],
-	[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]));
-snap.leftX[2] = 3.9;
-snap.leftY[2] = 4.1;
-const vertexId = snap.idR[2];
-const snappedMoverId = snap.idL[2];
-const snapped = SHORE.weld(0, 0, 2, 0.5);
-assert.equal(snapped.applied, true, 'a near-endpoint contact welds');
-assert.equal(snapped.snapped, true);
-assert.equal(snapped.split, false);
-assert.equal(snap.n, 6, 'endpoint snaps do not split');
-assert.equal(snap.leftX[2], 4, 'the mover lands exactly on the endpoint');
-assert.equal(snap.leftY[2], 4);
-assert.equal(snap.idL[2], vertexId, 'the endpoint id survives the merge');
-assert.notEqual(snap.idL[2], snappedMoverId, 'the absorbed mover id is retired');
-assert.equal(snap.samples.length, 6, 'no section is inserted');
-assert.equal(snap.samples[2].x, 4, 'the moved section follows the snap');
-assert.equal(snap.samples[2].y, 4);
-assert.equal(SHORE.weld(0, 0, 2, 0.5).reason, 'pinned', 'a welded incidence is immovable');
+// Neither an edge-interior projection nor a vertex snap may bridge a wet corridor.
+for (const y of [3, 4.1]) {
+	const narrow = installReach(identifiedReach(
+		[0, 0, 3.9, 0, 0, 0], [0, 2, y, 6, 8, 10],
+		[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]));
+	const id = narrow.idL[2];
+	assert.equal(SHORE.weldPass(0.5), 0);
+	assert.equal(narrow.n, 6);
+	assert.equal(narrow.leftX[2], 3.9);
+	assert.equal(narrow.idL[2], id);
+}
 
 // pinned and out-of-tolerance scans change nothing
 const far = installReach(identifiedReach(
@@ -214,33 +169,6 @@ assert.equal(far.leftX, farArrays[0], 'an out-of-tolerance scan leaves the array
 assert.equal(far.idL, farArrays[1]);
 assert.equal(far.samples, farArrays[2]);
 assert.equal(SHORE.weld(0, 0, 0, 0.5).reason, 'pinned', 'corner stations never move');
-
-// rollback: the mover's new edges cross the bank's inward spike, so the candidate is refused
-const pocket = installReach(identifiedReach(
-	[0, 0, 3.9, 0, 0, 0], [0, 2, 3, 6, 8, 10],
-	[4, 4, 4, 2, 4, 4], [0, 2, 4, 4.48, 6, 10]));
-const pocketRefs = [pocket.leftX, pocket.rightX, pocket.idL, pocket.idR, pocket.samples, pocket.n];
-const idsBefore = SHORE.nextId;
-const refused = SHORE.weld(0, 0, 2, 0.5);
-assert.equal(refused.applied, false, 'a candidate with a strict crossing is refused');
-assert.equal(refused.reason, 'rejected-crossing');
-assert.equal(pocket.leftX, pocketRefs[0], 'rollback keeps the original arrays by identity');
-assert.equal(pocket.rightX, pocketRefs[1]);
-assert.equal(pocket.idL, pocketRefs[2]);
-assert.equal(pocket.idR, pocketRefs[3]);
-assert.equal(pocket.samples, pocketRefs[4]);
-assert.equal(pocket.n, pocketRefs[5]);
-assert.equal(SHORE.nextId, idsBefore, 'a refused weld spends no node ids');
-assert.equal(SHORE.crosses(pocket), false, 'the committed loop stayed crossing-free');
-
-// the pass welds every contact it finds and then reports a quiet loop
-const pass = installReach(identifiedReach(
-	[0, 0, 0, 0, 0, 0], [0, 2, 4, 6, 8, 10],
-	[4, 4, 4, 4, 4, 4], [0, 2, 4, 6, 8, 10]));
-pass.leftX[2] = 3.9;
-pass.leftY[2] = 3;
-assert.equal(SHORE.weldPass(0.5), 1, 'the pass welds the only contact');
-assert.equal(SHORE.weldPass(0.5), 0, 'a welded loop has no contact left');
 
 // cross-reach weld: a node resting on another loop's bank splits it and shares one junction id
 const reachA = identifiedReach(

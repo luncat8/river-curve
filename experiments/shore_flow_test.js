@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 global.MAP = require('../map.js');
 global.LAW = require('../law.js');
 global.CURVE = require('../curve.js');
+global.BED = require('../bed.js');
 global.RIVER = require('../river.js');
 global.WATER = require('../water.js');
 global.SHOREFACES = require('../shore_faces.js');
@@ -92,18 +93,23 @@ for (let k = 0; k < 40; k++) SHORE.step(map, 1, { recycle: true });
 assert.ok(SHORE.ledger.pending > 0, 'export waits while the source is dry');
 assertConserved('dry-source basin closes');
 
-// a welded pinch keeps sections aligned and carries no load across the topology change
+// Recover an already sealed isolated reach without spending or losing sediment.
 SHORE.seed(centralRiver(), 0.5);
 const pinched = SHORE.current.reaches[0];
-pinched.leftX[3] = 6.1;
-pinched.leftY[3] = 9;
-const beforeWeld = suspended();
-assert.equal(SHORE.weldPass(0.5), 1, 'the pass welds the pinched node');
-assert.equal(pinched.samples.length, pinched.n, 'sections stay aligned with stations after the weld');
-close(suspended(), beforeWeld, 'the weld transfers no load');
+pinched.leftX[3] = pinched.rightX[3];
+pinched.leftY[3] = pinched.rightY[3];
+pinched.idL[3] = pinched.idR[3];
+const beforeRecovery = suspended();
+const heights = map.heights.slice();
+assert.equal(SHORE.reroutePinch(map, pinched), true);
+const recovered = SHORE.current.reaches[0];
+assert.equal(SHORE.pinched(recovered), false);
+assert.equal(SHORE.crosses(recovered), false);
+assert.deepEqual(map.heights, heights, 'rerouting does not dig the terrain');
+close(suspended(), beforeRecovery, 'rerouting preserves suspended load');
 for (let k = 0; k < 10; k++) SHORE.step(map, 1, { recycle: false });
-assert.equal(pinched.samples.length, pinched.n, 'stepping keeps sections aligned after the weld');
-assertConserved('post-weld basin closes');
+assert.ok(recovered.samples.at(-1).q > 0, 'water reaches the outlet after rerouting');
+assertConserved('recovered basin closes');
 
 // every source curve expands: dry and residue-wet curves get the minimum corridor,
 // zero-arc curves drop, and a crossing expansion joins its pinches before commit

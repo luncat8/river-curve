@@ -48,7 +48,7 @@ const RIVER = {
 
 	// fixed arc spacing with pinned source/outlet; a few convex passes remove the cell staircase,
 	// then the smoothed polyline is resampled so spacing stays uniform where smoothing pulled the corner in
-	samplePath(map, path) {
+	samplePath(map, path, meander = true) {
 		const count = path.length;
 		const px = new Float64Array(count);
 		const py = new Float64Array(count);
@@ -62,7 +62,7 @@ const RIVER = {
 			RIVER.smoothArray(raw.y);
 		}
 		const fixed = RIVER.resample(raw.x, raw.y, raw.n);
-		const seeded = RIVER.seedMeander(fixed);
+		const seeded = meander ? RIVER.seedMeander(fixed) : fixed;
 		const samples = new Array(seeded.n);
 		for (let i = 0; i < seeded.n; i++) samples[i] = RIVER.section(seeded.x[i], seeded.y[i]);
 		return samples;

@@ -18,6 +18,12 @@ const BED = {
 
 	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row
 	generate(map, sx, sy, halfBand) {
+		const path = BED.trace(map, sx, sy);
+		BED.dig(map, path, halfBand);
+		return path;
+	},
+
+	trace(map, sx, sy) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const seen = new Uint8Array(nx * ny);
@@ -61,9 +67,7 @@ const BED = {
 			cx = tx;
 			cy = ty;
 		}
-		const path = Int32Array.from(cells);
-		BED.dig(map, path, halfBand);
-		return path;
+		return Int32Array.from(cells);
 	},
 
 	// nearest cell below the pit level in rows at or below the pit, else the sink under the pit column
