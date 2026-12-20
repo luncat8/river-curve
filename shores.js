@@ -20,6 +20,28 @@ const SHORE = {
 	weldStepMax: 0,
 	weldTolerance: 0,
 	weldCacheActive: false,
+	// reusable uniform grid over every committed bank edge: the weld scan queries the
+	// cells around a probe instead of walking all banks; geometry moves and scene swaps
+	// mark it dirty, and rebuilds reuse the grown typed arrays
+	edgeGrid: {
+		dirty: true,
+		list: null,
+		cell: 1,
+		minX: 0,
+		minY: 0,
+		cols: 0,
+		rows: 0,
+		count: 0,
+		head: new Int32Array(0),
+		next: new Int32Array(0),
+		er: new Int32Array(0),
+		es: new Int32Array(0),
+		ej: new Int32Array(0),
+		stamp: new Int32Array(0),
+		gen: 0,
+	},
+	// reference switch: false forces the direct scan so benchmarks can pair both paths
+	useEdgeIndex: true,
 	// seed corridor for a dry source curve: above the weld tolerance so it cannot mass-contact itself
 	DRY_WIDTH: 1,
 	// shore-owned ledger: terrain cut/fill joins the shared mass invariant through
@@ -100,6 +122,9 @@ const SHORE = {
 		}
 		this.current = candidate;
 		this.weldMove = this.weldSlack;
+		// seed can leave the grid clean on this very candidate, so the install itself
+		// is the invalidation a later direct write relies on
+		this.edgeGrid.dirty = true;
 		return true;
 	},
 
@@ -190,37 +215,221 @@ const SHORE = {
 		return this.sharedIds[id] > own;
 	},
 
-	// nearest in-tolerance edge for a node; incident edges of the node's own chain are exempt
+	// nearest in-tolerance edge for a node; a committed reach is answered from the
+	// edge grid, everything else falls through to the direct scan, which stays the
+	// reference implementation both paths must match
 	scanEdges(reach, r, side, skipA, skipB, px, py, tol, best) {
+		const list = this.useEdgeIndex && this.current ? this.current.reaches : null;
+		if (list && list[r] === reach) {
+			this.ensureEdgeGrid();
+			this.scanEdgeGrid(reach, r, side, skipA, skipB, px, py, tol, best);
+			return;
+		}
 		const xs = side === 0 ? reach.leftX : reach.rightX;
 		const ys = side === 0 ? reach.leftY : reach.rightY;
-		const proj = this.proj;
 		for (let j = 0; j < reach.n - 1; j++) {
 			if (j === skipA || j === skipB) continue;
-			const minX = Math.min(xs[j], xs[j + 1]);
-			const maxX = Math.max(xs[j], xs[j + 1]);
-			const minY = Math.min(ys[j], ys[j + 1]);
-			const maxY = Math.max(ys[j], ys[j + 1]);
-			const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
-			const dy = py < minY ? minY - py : py > maxY ? py - maxY : 0;
-			if (dx * dx + dy * dy >= best.trueDistSq) continue;
-			if (!this.projectContact(px, py, xs[j], ys[j], xs[j + 1], ys[j + 1], tol, proj)) {
-				if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
-				continue;
-			}
+			this.probeEdge(xs, ys, j, r, side, px, py, tol, best);
+		}
+	},
+
+	// one bank edge against the running best: the AABB lower bound prunes segments that
+	// cannot improve the true distance, the contact projection tracks farness, and the
+	// snapped distance ranks candidates — ties keep the direct scan's order (smallest j
+	// on this bank, the earlier scan call across banks)
+	probeEdge(xs, ys, j, r, side, px, py, tol, best) {
+		const minX = Math.min(xs[j], xs[j + 1]);
+		const maxX = Math.max(xs[j], xs[j + 1]);
+		const minY = Math.min(ys[j], ys[j + 1]);
+		const maxY = Math.max(ys[j], ys[j + 1]);
+		const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
+		const dy = py < minY ? minY - py : py > maxY ? py - maxY : 0;
+		if (dx * dx + dy * dy >= best.trueDistSq) return;
+		const proj = this.proj;
+		if (!this.projectContact(px, py, xs[j], ys[j], xs[j + 1], ys[j + 1], tol, proj)) {
 			if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
-			const rx = px - proj.x;
-			const ry = py - proj.y;
-			const distSq = rx * rx + ry * ry;
-			if (distSq >= best.distSq) continue;
-			best.distSq = distSq;
-			best.r = r;
-			best.side = side;
-			best.j = j;
-			best.t = proj.t;
-			best.x = proj.x;
-			best.y = proj.y;
-			best.endpoint = proj.endpoint;
+			return;
+		}
+		if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
+		const rx = px - proj.x;
+		const ry = py - proj.y;
+		const distSq = rx * rx + ry * ry;
+		if (distSq > best.distSq) return;
+		if (distSq === best.distSq && (best.r !== r || best.side !== side || j >= best.j)) return;
+		best.distSq = distSq;
+		best.r = r;
+		best.side = side;
+		best.j = j;
+		best.t = proj.t;
+		best.x = proj.x;
+		best.y = proj.y;
+		best.endpoint = proj.endpoint;
+	},
+
+	// indexed branch of scanEdges: edges whose AABB shares a cell with the probe box
+	// (tol + slack radius) are marked first, then probed in the direct scan's j order —
+	// same prune decisions, same tie-breaks, same farness within the radius
+	scanEdgeGrid(reach, r, side, skipA, skipB, px, py, tol, best) {
+		const grid = this.edgeGrid;
+		if (!grid.count) return;
+		const q = tol + this.weldSlack;
+		// division, not a reciprocal multiply: insert and query must floor identically
+		// at a shared cell boundary or an edge could hide one cell outside the range
+		let cx0 = Math.floor((px - q - grid.minX) / grid.cell);
+		let cx1 = Math.floor((px + q - grid.minX) / grid.cell);
+		let cy0 = Math.floor((py - q - grid.minY) / grid.cell);
+		let cy1 = Math.floor((py + q - grid.minY) / grid.cell);
+		if (cx0 < 0) cx0 = 0;
+		if (cy0 < 0) cy0 = 0;
+		if (cx1 > grid.cols - 1) cx1 = grid.cols - 1;
+		if (cy1 > grid.rows - 1) cy1 = grid.rows - 1;
+		if (cx0 > cx1 || cy0 > cy1) return;
+		let gen = grid.gen + 1;
+		if (gen > 1000000000) {
+			grid.stamp.fill(0);
+			gen = 1;
+		}
+		grid.gen = gen;
+		const stamp = grid.stamp;
+		const cols = grid.cols;
+		const head = grid.head;
+		const next = grid.next;
+		const er = grid.er;
+		const es = grid.es;
+		const ej = grid.ej;
+		for (let cy = cy0; cy <= cy1; cy++) {
+			const row = cy * cols;
+			for (let cx = cx0; cx <= cx1; cx++) {
+				for (let e = head[row + cx]; e !== 0; e = next[e]) {
+					if (er[e] === r && es[e] === side) stamp[ej[e]] = gen;
+				}
+			}
+		}
+		const xs = side === 0 ? reach.leftX : reach.rightX;
+		const ys = side === 0 ? reach.leftY : reach.rightY;
+		for (let j = 0; j < reach.n - 1; j++) {
+			if (stamp[j] !== gen) continue;
+			if (j === skipA || j === skipB) continue;
+			this.probeEdge(xs, ys, j, r, side, px, py, tol, best);
+		}
+	},
+
+	ensureEdgeGrid() {
+		const grid = this.edgeGrid;
+		if (grid.dirty || grid.list !== this.current) this.rebuildEdgeGrid();
+	},
+
+	// capacity for bucket slots beyond the initial estimate; chains already written
+	// keep their indices, so the copy preserves every live link
+	growEdgeGrid(at) {
+		const grid = this.edgeGrid;
+		let cap = grid.next.length * 2 || 64;
+		while (cap <= at) cap *= 2;
+		const next = new Int32Array(cap);
+		next.set(grid.next);
+		const er = new Int32Array(cap);
+		er.set(grid.er);
+		const es = new Int32Array(cap);
+		es.set(grid.es);
+		const ej = new Int32Array(cap);
+		ej.set(grid.ej);
+		grid.next = next;
+		grid.er = er;
+		grid.es = es;
+		grid.ej = ej;
+	},
+
+	// two passes over live geometry: bounds and edge count first, then bucket heads
+	// cleared and linked lists filled; arrays only grow, so steady steps never allocate
+	rebuildEdgeGrid() {
+		const grid = this.edgeGrid;
+		const list = this.current ? this.current.reaches : [];
+		let count = 0;
+		let maxN = 0;
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (!reach.leftX || reach.n < 2) continue;
+			if (reach.n > maxN) maxN = reach.n;
+			for (let side = 0; side < 2; side++) {
+				const xs = side === 0 ? reach.leftX : reach.rightX;
+				const ys = side === 0 ? reach.leftY : reach.rightY;
+				for (let j = 0; j < reach.n - 1; j++) {
+					count++;
+					const ax = xs[j];
+					const bx = xs[j + 1];
+					const ay = ys[j];
+					const by = ys[j + 1];
+					if (ax < minX) minX = ax;
+					if (bx < minX) minX = bx;
+					if (ay < minY) minY = ay;
+					if (by < minY) minY = by;
+					if (ax > maxX) maxX = ax;
+					if (bx > maxX) maxX = bx;
+					if (ay > maxY) maxY = ay;
+					if (by > maxY) maxY = by;
+				}
+			}
+		}
+		grid.list = this.current;
+		grid.count = count;
+		grid.dirty = false;
+		if (!count) {
+			grid.cols = 0;
+			grid.rows = 0;
+			return;
+		}
+		const cell = RIVER.SAMPLE_SPACING * 0.5;
+		const cols = Math.floor((maxX - minX) / cell) + 1;
+		const rows = Math.floor((maxY - minY) / cell) + 1;
+		const size = cols * rows;
+		if (grid.head.length < size) {
+			let cap = 64;
+			while (cap < size) cap *= 2;
+			grid.head = new Int32Array(cap);
+		}
+		if (grid.stamp.length < maxN) {
+			let cap = 64;
+			while (cap < maxN) cap *= 2;
+			grid.stamp = new Int32Array(cap);
+		}
+		grid.head.fill(0, 0, size);
+		grid.cell = cell;
+		grid.minX = minX;
+		grid.minY = minY;
+		grid.cols = cols;
+		grid.rows = rows;
+		let e = 1;
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (!reach.leftX || reach.n < 2) continue;
+			for (let side = 0; side < 2; side++) {
+				const xs = side === 0 ? reach.leftX : reach.rightX;
+				const ys = side === 0 ? reach.leftY : reach.rightY;
+				for (let j = 0; j < reach.n - 1; j++) {
+					const cx0 = Math.floor((Math.min(xs[j], xs[j + 1]) - minX) / cell);
+					const cx1 = Math.floor((Math.max(xs[j], xs[j + 1]) - minX) / cell);
+					const cy0 = Math.floor((Math.min(ys[j], ys[j + 1]) - minY) / cell);
+					const cy1 = Math.floor((Math.max(ys[j], ys[j + 1]) - minY) / cell);
+					for (let cy = cy0; cy <= cy1; cy++) {
+						const row = cy * cols;
+						for (let cx = cx0; cx <= cx1; cx++) {
+							// one edge lands in every cell its AABB covers, so slot count,
+							// not edge count, drives the linked-array capacity
+							if (e >= grid.next.length) this.growEdgeGrid(e);
+							grid.next[e] = grid.head[row + cx];
+							grid.er[e] = r;
+							grid.es[e] = side;
+							grid.ej[e] = j;
+							grid.head[row + cx] = e;
+							e++;
+						}
+					}
+				}
+			}
 		}
 	},
 
@@ -327,6 +536,7 @@ const SHORE = {
 
 	applyGeometry(reach, cand) {
 		this.facesDirty = true;
+		this.edgeGrid.dirty = true;
 		reach.leftX = cand.leftX;
 		reach.leftY = cand.leftY;
 		reach.rightX = cand.rightX;
@@ -1446,6 +1656,7 @@ const SHORE = {
 			const keepR = this.pinnedSide(reach, 1, i);
 			if (keepL && keepR) continue;
 			this.facesDirty = true;
+			this.edgeGrid.dirty = true;
 			if (!keepL) {
 				reach.leftX[i] -= s.nx * outMinus;
 				reach.leftY[i] -= s.ny * outMinus;

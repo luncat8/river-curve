@@ -86,6 +86,50 @@ assert.equal(SHORE.projectContact(5, 1, 0, 0, 10, 0, 0.5, contact), false, 'out-
 	assert.equal(actual.trueDistSq, expected.trueDistSq, 'farness distance matches direct projection');
 }
 
+// the indexed broadphase answers exactly like the direct scan on a committed reach
+{
+	const indexed = installReach(identifiedReach(
+		[1, 4, 8, 12, 15], [1, 0, 4, 2, 5],
+		[1, 4, 8, 12, 15], [-1, -2, 1, -1, 2]));
+	assert.equal(SHORE.edgeGrid.dirty, true, 'a scene install invalidates the edge grid');
+	const scan = (px, py, tol, side, skipA, skipB) => {
+		const out = { distSq: Infinity, trueDistSq: Infinity, r: -1, side: -1, j: -1, t: 0, x: 0, y: 0, endpoint: false };
+		SHORE.scanEdges(indexed, 0, side, skipA, skipB, px, py, tol, out);
+		return out;
+	};
+	const both = (px, py, tol, side, skipA, skipB) => {
+		SHORE.useEdgeIndex = false;
+		const lin = scan(px, py, tol, side, skipA, skipB);
+		SHORE.useEdgeIndex = true;
+		return { lin, idx: scan(px, py, tol, side, skipA, skipB) };
+	};
+	const q2 = (0.5 + SHORE.weldSlack) ** 2;
+	const sameContact = (res, what) => {
+		assert.equal(res.idx.j, res.lin.j, what + ': nearest edge matches the direct scan');
+		assert.equal(res.idx.distSq, res.lin.distSq, what + ': ranking distance matches');
+		assert.equal(res.idx.t, res.lin.t, what + ': segment parameter matches');
+		assert.equal(res.idx.x, res.lin.x, what + ': contact x matches');
+		assert.equal(res.idx.y, res.lin.y, what + ': contact y matches');
+		assert.equal(res.idx.endpoint, res.lin.endpoint, what + ': endpoint flag matches');
+		assert.equal(res.idx.trueDistSq > q2, res.lin.trueDistSq > q2, what + ': far flag matches');
+		if (res.lin.trueDistSq <= q2) {
+			assert.equal(res.idx.trueDistSq, res.lin.trueDistSq, what + ': exact farness inside the radius');
+		}
+	};
+	sameContact(both(5, 0.5, 0.5, 0, -1, -1), 'interior contact');
+	const tie = both(8.15, 3.9, 0.5, 0, -1, -1);
+	assert.equal(tie.lin.j, 1, 'the direct scan takes the earlier edge of an endpoint tie');
+	sameContact(tie, 'endpoint tie');
+	sameContact(both(5, 0.5, 0.5, 0, 1, 1), 'skipped incident edge');
+	sameContact(both(10, -1.5, 0.5, 1, -1, -1), 'opposite bank');
+	const far = both(5, 40, 0.5, 0, -1, -1);
+	assert.equal(far.lin.distSq, Infinity, 'no contact beyond the weld tolerance');
+	assert.equal(far.idx.distSq, Infinity, 'the indexed scan agrees there is no contact');
+	assert.equal(far.idx.trueDistSq, Infinity, 'outside the query radius the index reports the far sentinel');
+	sameContact(far, 'far probe');
+	SHORE.useEdgeIndex = true;
+}
+
 const valid = { reaches: [bank([0, 0], [0, 10], [4, 4], [0, 10])] };
 assert.equal(SHORE.commit(valid), true, 'parallel banks joined at their endpoint cross-sections form a simple closed loop');
 assert.equal(SHORE.crosses(valid.reaches[0]), false);

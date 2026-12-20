@@ -256,3 +256,19 @@
 - decision: preserve the endpoint-snapped ranking semantics in the reference calculation;
   raw projection distance is only the farness metric.
 - next: same-process benchmark and reusable spatial edge index for dense joined scenes.
+
+23. 2026-12-20 reusable spatial edge index for the weld scan
+- changed: shores.js (feature) — probeEdge extracted from scanEdges (behavior-neutral); grow-only
+  uniform grid over committed bank edges; scanEdgeGrid marks cell-shared edges, then probes them in
+  the direct scan's j order; dirty on applyGeometry/moveBanks/commit, rebuilt on scene swap;
+  useEdgeIndex forces the direct-scan baseline.
+- changed: shore_geometry_test (committed-reach equivalence: interior, endpoint tie, skip, opposite
+  bank, far sentinel/flag); weld_index_bench.js (new: same-process off/on, warmup, exact count gate).
+- validation: L0, L1 x6, L2 27/27, diff-check; bench 5000 steps x3 scenes — rings ms_weld 1.15→0.50,
+  ms_step 3.09→2.48, cross ms_weld 0.093→0.060, curved neutral; all six topology counts identical.
+- decisions: probe order must mirror the direct scan's j order — bucket-order probing diverged on
+  prune/tie decisions and the bench gate caught rings weld 25 vs 24; farness is exact within
+  tol+slack, a sentinel beyond: only the far flag is promised outside the radius.
+- pitfalls: bucket slots, not edge count, drive capacity — an under-sized next[] loops forever on
+  undefined; seed can leave the grid clean, so commit marks dirty for later direct fixture writes.
+- next: index the sweep's findCrossing buckets, or profile the remaining ms_step phases.
