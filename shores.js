@@ -138,6 +138,44 @@ const SHORE = {
 		return count;
 	},
 
+	// id occurrence counts across the whole shore set, rebuilt once per step: a bank
+	// whose id appears beyond its own station is a junction knot and stays anchored
+	buildShared() {
+		const list = this.current ? this.current.reaches : [];
+		const bound = this.nextId;
+		if (!this.sharedIds || this.sharedIds.length < bound) {
+			this.sharedIds = new Int32Array(bound);
+			this.sharedUsed = [];
+		} else {
+			const used = this.sharedUsed;
+			for (let k = 0; k < used.length; k++) this.sharedIds[used[k]] = 0;
+			used.length = 0;
+		}
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (!reach.idL) continue;
+			for (let i = 0; i < reach.n; i++) {
+				this.countShared(reach.idL[i]);
+				this.countShared(reach.idR[i]);
+			}
+		}
+	},
+
+	countShared(id) {
+		if (id < 0 || id >= this.sharedIds.length) return;
+		if (this.sharedIds[id]++ === 0) this.sharedUsed.push(id);
+	},
+
+	// true when this bank's id exists somewhere besides its own station pair
+	pinnedSide(reach, side, i) {
+		if (!this.sharedIds || !reach.idL) return false;
+		const a = reach.idL[i];
+		const b = reach.idR[i];
+		const id = side === 0 ? a : b;
+		const own = 1 + ((side === 0 ? b : a) === id ? 1 : 0);
+		return this.sharedIds[id] > own;
+	},
+
 	// nearest in-tolerance edge for a node; incident edges of the node's own chain are exempt
 	scanEdges(reach, r, side, skipA, skipB, px, py, tol, best) {
 		const xs = side === 0 ? reach.leftX : reach.rightX;
@@ -157,6 +195,15 @@ const SHORE = {
 			best.y = proj.y;
 			best.endpoint = proj.endpoint;
 		}
+	},
+
+	// the moved or inserted node sits inside a bank neighbour's arc-grid floor:
+	// sub-floor spans feed the normalizer noise tangents and freeze the reach
+	tight(xs, ys, at) {
+		if (at <= 0 || at + 1 >= xs.length) return false;
+		const min = RIVER.SAMPLE_SPACING * 0.125;
+		return Math.hypot(xs[at] - xs[at - 1], ys[at] - ys[at - 1]) < min ||
+			Math.hypot(xs[at] - xs[at + 1], ys[at] - ys[at + 1]) < min;
 	},
 
 	cloneGeometry(reach) {
@@ -372,6 +419,14 @@ const SHORE = {
 		const cy = side === 0 ? candA.leftY : candA.rightY;
 		cx[moved] = best.x;
 		cy[moved] = best.y;
+		// a mover or fresh station inside a neighbour's arc-grid floor would feed the
+		// normalizer noise tangents and freeze the reach at every gain
+		const bx = split ? (best.side === 0 ? candB.leftX : candB.rightX) : null;
+		const by = split ? (best.side === 0 ? candB.leftY : candB.rightY) : null;
+		if (this.tight(cx, cy, moved) || (split && this.tight(bx, by, best.j + 1))) {
+			out.reason = 'tight';
+			return out;
+		}
 		const reason = this.validateCand(reachA, candA, same && split) ||
 			(same ? '' : this.validateCand(reachB, candB || reachB, split));
 		if (reason) {
@@ -855,6 +910,15 @@ const SHORE = {
 		const reachA = list[hit.r1];
 		const reachB = list[hit.r2];
 		if (!reachA || !reachB || !reachA.idL || !reachB.idL) return false;
+		return reachA === reachB
+			? this.resolveSelfCrossing(list, hit)
+			: this.crossJunction(reachA, reachB, hit);
+	},
+
+	resolveSelfCrossing(list, hit) {
+		const reachA = list[hit.r1];
+		const reachB = list[hit.r2];
+		if (!reachA || !reachB || !reachA.idL || !reachB.idL) return false;
 		const same = reachA === reachB;
 		const candA = this.spaceClone(reachA);
 		const candB = same ? candA : this.spaceClone(reachB);
@@ -914,6 +978,78 @@ const SHORE = {
 		return true;
 	},
 
+	// cross-reach: each side splits at the parameter or pulls its near endpoint onto
+	// the hit — a fresh station inside the arc-grid floor would pile the junction and
+	// freeze the reach on noise tangents
+	crossJunction(reachA, reachB, hit) {
+		const candA = this.spaceClone(reachA);
+		const candB = this.spaceClone(reachB);
+		const planA = this.crossSide(candA, hit.s1, hit.j1, hit.t1, hit.x, hit.y);
+		const planB = this.crossSide(candB, hit.s2, hit.j2, hit.t2, hit.x, hit.y);
+		this.crossSection(reachA, candA, planA);
+		this.crossSection(reachB, candB, planB);
+		// a moved endpoint donates its own id so a knot's partner elsewhere stays shared
+		const share = planA.moved ? planA.id : planB.moved ? planB.id : this.nextId++;
+		this.crossIds(candA, planA, share);
+		this.crossIds(candB, planB, share);
+		if (!this.candOk(reachA, candA) || !this.candOk(reachB, candB)) return false;
+		this.applySpace(reachA, candA);
+		this.applySpace(reachB, candB);
+		return true;
+	},
+
+	// split at the parameter unless the edge itself sits under the arc-grid floor or
+	// the near endpoint is already tight with its outer neighbour — a second adjacent
+	// split would stack three stations and feed the normalizer noise tangents; a
+	// blocked split pulls the movable endpoint onto the hit instead
+	crossSide(cand, side, j, t, hx, hy) {
+		const xs = side === 0 ? cand.leftX : cand.rightX;
+		const ys = side === 0 ? cand.leftY : cand.rightY;
+		const span = Math.hypot(xs[j + 1] - xs[j], ys[j + 1] - ys[j]);
+		const floor = RIVER.SAMPLE_SPACING * 0.125;
+		const ep = t < 0.5 ? j : j + 1;
+		const other = ep === j ? j - 1 : j + 2;
+		const piece = Math.min(t, 1 - t) * span;
+		const blocked = piece < floor && other > 0 && other < cand.n - 1 &&
+			Math.hypot(xs[ep] - xs[other], ys[ep] - ys[other]) < floor;
+		if (ep > 0 && ep < cand.n - 1 && (span < 2 * floor || blocked)) {
+			xs[ep] = hx;
+			ys[ep] = hy;
+			return { at: ep, j, t, side, moved: true, id: (side === 0 ? cand.idL : cand.idR)[ep] };
+		}
+		this.insertStation(cand, side, j, t, hx, hy);
+		return { at: j + 1, j, t, side, moved: false, id: 0 };
+	},
+
+	// an inserted split gains a lerped section; a moved endpoint carries its own
+	crossSection(reach, cand, plan) {
+		if (plan.moved) {
+			const s = reach.samples[plan.at];
+			s.x = (cand.leftX[plan.at] + cand.rightX[plan.at]) * 0.5;
+			s.y = (cand.leftY[plan.at] + cand.rightY[plan.at]) * 0.5;
+			return;
+		}
+		const fresh = this.sectionLerp(reach.samples[plan.j], reach.samples[plan.j + 1], plan.t);
+		cand.samples.splice(plan.at, 0, fresh);
+		fresh.x = (cand.leftX[plan.at] + cand.rightX[plan.at]) * 0.5;
+		fresh.y = (cand.leftY[plan.at] + cand.rightY[plan.at]) * 0.5;
+	},
+
+	// both sides carry the shared id: an insert adopts the share and takes a new id
+	// on the far bank, a moved endpoint just re-labels its crossing bank
+	crossIds(cand, plan, share) {
+		if (plan.moved) {
+			(plan.side === 0 ? cand.idL : cand.idR)[plan.at] = share;
+			return;
+		}
+		cand.idL = this.growIds(cand.idL, plan.at);
+		cand.idR = this.growIds(cand.idR, plan.at);
+		const cross = plan.side === 0 ? cand.idL : cand.idR;
+		const other = plan.side === 0 ? cand.idR : cand.idL;
+		cross[plan.at] = share;
+		other[plan.at] = this.nextId++;
+	},
+
 	// a mouth chord is a fixed cross-section with no station to split, so only the
 	// bank side takes the new station: its node lands on the mouth and the overpass
 	// becomes a contact the weld can later share
@@ -925,6 +1061,11 @@ const SHORE = {
 		const j = fromFirst ? hit.j2 : hit.j1;
 		const t = fromFirst ? hit.t2 : hit.t1;
 		if (!reach || !reach.idL || !reach.idR || !reach.samples) return false;
+		// an in-zone node re-lands instead of stacking: bank motion drifts it off the
+		// chord each step and the fold pass cannot consume the pile it would leave;
+		// a refused re-landing still falls through to the fresh-station path
+		const near = this.mouthNode(reach, side, hit);
+		if (near >= 0 && this.relandMouth(reach, side, near, hit)) return true;
 		const cand = this.spaceClone(reach);
 		this.insertStation(cand, side, j, t, hit.x, hit.y);
 		const fresh = this.sectionLerp(reach.samples[j], reach.samples[j + 1], t);
@@ -933,8 +1074,54 @@ const SHORE = {
 		fresh.y = (cand.leftY[j + 1] + cand.rightY[j + 1]) * 0.5;
 		cand.idL = this.growIds(cand.idL, j + 1);
 		cand.idR = this.growIds(cand.idR, j + 1);
+		// growIds leaves its slot empty: an unassigned id reads as station 0 and fuses
+		// the source corner into a face with every landed node
+		cand.idL[j + 1] = this.nextId++;
+		cand.idR[j + 1] = this.nextId++;
+		if (this.tight(cand.leftX, cand.leftY, j + 1) ||
+			this.tight(cand.rightX, cand.rightY, j + 1)) return false;
 		if (!this.candOk(reach, cand)) return false;
 		this.applySpace(reach, cand);
+		return true;
+	},
+
+	// nearest interior station of the bank side inside the contact distance of the hit
+	mouthNode(reach, side, hit) {
+		const xs = side === 0 ? reach.leftX : reach.rightX;
+		const ys = side === 0 ? reach.leftY : reach.rightY;
+		let best = -1;
+		let bestDist = this.WELD;
+		for (let k = 1; k < reach.n - 1; k++) {
+			const d = Math.hypot(xs[k] - hit.x, ys[k] - hit.y);
+			if (d <= bestDist) {
+				bestDist = d;
+				best = k;
+			}
+		}
+		return best;
+	},
+
+	// pull the resting node onto the fresh crossing point; its section follows the banks.
+	// Refused when the pull would tighten a neighbour below the arc-grid floor or invert
+	// its pair — both are gain-independent freezes the next evolution could never retry away
+	relandMouth(reach, side, at, hit) {
+		const cand = this.spaceClone(reach);
+		const cx = side === 0 ? cand.leftX : cand.rightX;
+		const cy = side === 0 ? cand.leftY : cand.rightY;
+		cx[at] = hit.x;
+		cy[at] = hit.y;
+		if (this.tight(cx, cy, at)) return false;
+		const s = reach.samples[at];
+		const w = (cand.rightX[at] - cand.leftX[at]) * s.nx +
+			(cand.rightY[at] - cand.leftY[at]) * s.ny;
+		if (!(w > 0)) return false;
+		// like the insert path, structure and ends only: a mouth contact must not
+		// deadlock on an unrelated self-crossing the sweep has yet to resolve
+		if (!this.candOk(reach, cand)) return false;
+		this.applySpace(reach, cand);
+		const section = reach.samples[at];
+		section.x = (reach.leftX[at] + reach.rightX[at]) * 0.5;
+		section.y = (reach.leftY[at] + reach.rightY[at]) * 0.5;
 		return true;
 	},
 
@@ -962,6 +1149,7 @@ const SHORE = {
 			if (!samples || samples.length < 2) continue;
 			RIVER.refresh(map, reach, reach.routeQ !== undefined);
 		}
+		this.buildShared();
 		if (this.facesDirty) {
 			SHOREFACES.extract(list, this.nextId, this.WELD);
 			this.facesDirty = false;
@@ -1137,10 +1325,14 @@ const SHORE = {
 			const s = samples[i];
 			const nx = s.nx;
 			const ny = s.ny;
-			const lx = reach.leftX[i] - nx * sim.dwR[i];
-			const ly = reach.leftY[i] - ny * sim.dwR[i];
-			const rx = reach.rightX[i] + nx * sim.dwL[i];
-			const ry = reach.rightY[i] + ny * sim.dwL[i];
+			// a pinned knot bank takes no displacement, so the probe validates the
+			// geometry moveBanks will actually commit
+			const dwR = this.pinnedSide(reach, 0, i) ? 0 : sim.dwR[i];
+			const dwL = this.pinnedSide(reach, 1, i) ? 0 : sim.dwL[i];
+			const lx = reach.leftX[i] - nx * dwR;
+			const ly = reach.leftY[i] - ny * dwR;
+			const rx = reach.rightX[i] + nx * dwL;
+			const ry = reach.rightY[i] + ny * dwL;
 			// pair inversion: the cross-section must not pass through itself along its normal
 			if ((rx - lx) * nx + (ry - ly) * ny < 0) return false;
 			cand.leftX[i] = lx;
@@ -1172,8 +1364,10 @@ const SHORE = {
 			}
 			s.dnL = sim.dnL[i];
 			s.dnR = sim.dnR[i];
-			s.dwL = sim.dwL[i];
-			s.dwR = sim.dwR[i];
+			// a pinned knot bank books no displacement: width state must follow the
+			// anchored geometry instead of drifting away from it
+			s.dwL = this.pinnedSide(reach, 1, i) ? 0 : sim.dwL[i];
+			s.dwR = this.pinnedSide(reach, 0, i) ? 0 : sim.dwR[i];
 		}
 	},
 
@@ -1189,11 +1383,20 @@ const SHORE = {
 			const outPlus = s.dwL || 0;
 			const outMinus = s.dwR || 0;
 			if (!outPlus && !outMinus) continue;
+			// each knot bank stays anchored: the two reaches' copies of a shared id
+			// would otherwise drift apart and re-cross (or re-weld) every step
+			const keepL = this.pinnedSide(reach, 0, i);
+			const keepR = this.pinnedSide(reach, 1, i);
+			if (keepL && keepR) continue;
 			this.facesDirty = true;
-			reach.leftX[i] -= s.nx * outMinus;
-			reach.leftY[i] -= s.ny * outMinus;
-			reach.rightX[i] += s.nx * outPlus;
-			reach.rightY[i] += s.ny * outPlus;
+			if (!keepL) {
+				reach.leftX[i] -= s.nx * outMinus;
+				reach.leftY[i] -= s.ny * outMinus;
+			}
+			if (!keepR) {
+				reach.rightX[i] += s.nx * outPlus;
+				reach.rightY[i] += s.ny * outPlus;
+			}
 			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
 		}

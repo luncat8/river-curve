@@ -195,3 +195,21 @@
   cached, since those are the expensive part that changes only with bank geometry.
 - validation: L0, L1 ×4, L2 27/27, including dom_smoke; diff --check clean.
 - next: profile long two-shores runs and reduce repeated topology churn around joined mouths.
+
+18. 2026-12-20 long two-shores runs: profile + join-mouth topology churn
+- headless profiling (experiments/shore_profile.js): both join scenes froze at step ~4
+  (cross rejected 594/600, rings 969/1000, ms_step 2.0→4.0). Churn mechanism: mouth
+  inserts leaked id-0 stations; shared junction knots drifted apart each step (moveBanks
+  moves each reach's copy independently) so contacts re-crossed; resolveCrossing split at
+  near-endpoint t and piled sub-floor stations — the normalizer's central diff reads
+  i-1/i+1, so a triple within 0.25 poisons n and every gain-halving attempt rejects.
+- fix (shores): mouth inserts grow real ids; relandMouth absorbs a landed node onto the
+  chord (WELD radius, candOk-paired) else inserts; all split/snap placements refuse the
+  0.25-cell floor (0.125·SAMPLE_SPACING); buildShared/pinnedSide pin shared-id knots in
+  moveBanks, candidateOk and commitSim; cross-reach crossings split only when both pieces
+  clear the floor and the near endpoint's outer neighbour is free, else the endpoint is
+  pulled onto the hit (2-station pairs are normal-safe, triples are not).
+- validation: L0, L1 ×5, L2 27/27 incl dom_smoke; 5000-step profile: cross rejected 0
+  ms_step 1.51 ops only in window 1 then 0; rings rejected 0 ms_step 2.61 weld 21→~0
+  faces 53→56 n 147→155 id0 constant; steady-state churn gone (was n454→96 re-split).
+- next: idle weldPass O(n²) full scan ≈30% of ms_step at 0 ops — dirty-flag skip candidate.
