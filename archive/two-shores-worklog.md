@@ -171,3 +171,18 @@
   crossings at every switch time (seed and +500); @8000: sweep 7 ops in the first 100
   steps then flat (no churn), weld 25, candFail 0, reaches 118/26 stable.
   next: rebuild faces only while dirty.
+
+16. 2026-12-18 join scenes: cross + rings prove the merge end to end
+- user asked for deterministic scenes: two straight rivers at 90° must render a cross
+  with water inside the joined shores; two concentric circles must render one circular
+  river. bed.crossPaths/ringPaths + main.js shape presets (noise 0) build them;
+  buildWorld pins uniform width and feeds discharge where a self-meeting path grades
+  its own head away at the seam; preset_scene_test + experiments/scene_join_test.js
+  assert two centerlines, >=4/>=1 shared ids, 0 strict crossings, wet center/ring.
+- fix (shores): the sweep now scans mouth chords (cross-reach mouth×bank contacts were
+  invisible to findCrossing and to the per-reach crosses()); resolveMouth splits only
+  the bank side — a mouth has no station to split; seed seam fusion also fires when the
+  ends sit within one resample step (a ring's seam), not only for closed sources.
+- validation: L0, L1 ×4, L2 fails=0 + dom_smoke; rings after 300 steps: 0 strict,
+  n 454→96 (un-swept mouth contacts re-split each step), shared 89; cross shared 20,
+  wet center. next: rebuild faces only while dirty.
