@@ -8,7 +8,7 @@ const close = (actual, expected, label) =>
 	assert.ok(Math.abs(actual - expected) < 1e-6, `${label || ''}: ${actual} != ${expected}`);
 
 function makeContext() {
-	const calls = { draws: [], images: [], strokes: [], lines: 0, paths: 0 };
+	const calls = { draws: [], images: [], strokes: [], lines: 0, paths: 0, ops: [], fills: 0 };
 	const ctx = {
 		fillStyle: '',
 		strokeStyle: '',
@@ -20,10 +20,15 @@ function makeContext() {
 		save() {},
 		restore() {},
 		drawImage(...args) { calls.draws.push(args); },
-		beginPath() { calls.paths++; },
-		moveTo() {},
-		lineTo() { calls.lines++; },
-		stroke() { calls.strokes.push({ style: ctx.strokeStyle, width: ctx.lineWidth }); },
+		beginPath() { calls.paths++; calls.ops.push({ op: 'begin' }); },
+		moveTo(x, y) { calls.ops.push({ op: 'move', x, y }); },
+		lineTo(x, y) { calls.lines++; calls.ops.push({ op: 'line', x, y }); },
+		closePath() { calls.ops.push({ op: 'close' }); },
+		fill() { calls.fills++; calls.ops.push({ op: 'fill' }); },
+		stroke() {
+			calls.strokes.push({ style: ctx.strokeStyle, width: ctx.lineWidth });
+			calls.ops.push({ op: 'stroke' });
+		},
 		createImageData(width, height) {
 			return { width, height, data: new Uint8ClampedArray(width * height * 4) };
 		},
@@ -202,4 +207,56 @@ RENDER.setPointer(0, 0);
 assert.ok(RENDER.pointer.active, 'pointer becomes active');
 RENDER.clearPointer();
 assert.equal(RENDER.pointer.active, false, 'pointer clears');
+
+// union outline: two corridors crossing keep only dry-side edges — no outline segment
+// may sit inside either corridor, so overlapping reaches read as connected water
+{
+	const horizontal = {
+		n: 4,
+		leftX: Float64Array.from([0, 9, 11, 20]),
+		leftY: Float64Array.from([9, 9, 9, 9]),
+		rightX: Float64Array.from([0, 9, 11, 20]),
+		rightY: Float64Array.from([11, 11, 11, 11]),
+		samples: null,
+	};
+	const vertical = {
+		n: 4,
+		leftX: Float64Array.from([9, 9, 9, 9]),
+		leftY: Float64Array.from([0, 9, 11, 20]),
+		rightX: Float64Array.from([11, 11, 11, 11]),
+		rightY: Float64Array.from([0, 9, 11, 20]),
+		samples: null,
+	};
+	const fit = { x: 0, y: 0, scale: 1 };
+	const opStart = calls.ops.length;
+	const fillsBefore = calls.fills;
+	RENDER.drawShores(ctx, { reaches: [horizontal, vertical] }, fit);
+	assert.equal(calls.fills - fillsBefore, 2, 'union fill covers each corridor once');
+	// the mask polygons also record move/line ops: restart at the last fill so only
+	// the outline stroke's segments are inspected
+	let outline = [];
+	let seg = null;
+	for (let i = opStart; i < calls.ops.length; i++) {
+		const o = calls.ops[i];
+		if (o.op === 'fill') {
+			outline = [];
+			seg = null;
+			continue;
+		}
+		if (o.op === 'stroke') break;
+		if (o.op === 'move') seg = [o.x, o.y];
+		else if (o.op === 'line' && seg) {
+			outline.push([seg[0], seg[1], o.x, o.y]);
+			seg = [o.x, o.y];
+		}
+	}
+	assert.equal(outline.length, 12, 'the plus outline is 12 boundary segments');
+	for (const [ax, ay, bx, by] of outline) {
+		const mx = (ax + bx) * 0.5;
+		const my = (ay + by) * 0.5;
+		const inH = mx > 0 && mx < 20 && my > 9 && my < 11;
+		const inV = mx > 9 && mx < 11 && my > 0 && my < 20;
+		assert.ok(!inH && !inV, `outline segment (${mx}, ${my}) stays outside the corridors`);
+	}
+}
 console.log('render_fixtures=pass');

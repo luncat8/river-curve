@@ -735,47 +735,180 @@ const RENDER = {
 		}
 	},
 
+	// the drawn water body is the union of every corridor: one tone for the fill, and
+	// only edges whose dry-side probe escapes all corridors join the outline — overlapped
+	// reaches read as one connected shore instead of overprinted rectangles
 	drawShores(ctx, shore, fit) {
 		const reaches = shore.reaches;
+		if (!reaches || !reaches.length) return;
+		if (!this.shoreMask || this.shoreMask.width !== this.canvas.width ||
+			this.shoreMask.height !== this.canvas.height) {
+			this.shoreMask = document.createElement('canvas');
+			this.shoreMask.width = this.canvas.width;
+			this.shoreMask.height = this.canvas.height;
+			this.shoreMaskCtx = this.shoreMask.getContext('2d');
+		}
+		const mctx = this.shoreMaskCtx;
+		mctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+		mctx.clearRect(0, 0, this.width, this.height);
+		mctx.fillStyle = '#ffffff';
+		for (let r = 0; r < reaches.length; r++) {
+			const bank = reaches[r];
+			if (bank.n < 2) continue;
+			mctx.beginPath();
+			for (let i = 0; i < bank.n; i++) {
+				const x = fit.x + bank.leftX[i] * fit.scale;
+				const y = fit.y + bank.leftY[i] * fit.scale;
+				if (i === 0) mctx.moveTo(x, y); else mctx.lineTo(x, y);
+			}
+			for (let i = bank.n - 1; i >= 0; i--) {
+				mctx.lineTo(fit.x + bank.rightX[i] * fit.scale, fit.y + bank.rightY[i] * fit.scale);
+			}
+			mctx.closePath();
+			mctx.fill();
+		}
+		mctx.globalCompositeOperation = 'source-in';
+		mctx.fillStyle = 'rgba(65, 174, 157, 0.16)';
+		mctx.fillRect(0, 0, this.width, this.height);
+		mctx.globalCompositeOperation = 'source-over';
+		ctx.drawImage(this.shoreMask, 0, 0, this.width, this.height);
+		const count = this.shoreBoxes(reaches);
 		ctx.save();
 		ctx.lineCap = 'round';
 		ctx.lineJoin = 'round';
 		ctx.lineWidth = 1.5;
-		for (let r = 0; r < reaches.length; r++) {
-			const bank = reaches[r];
-			if (bank.n < 2) continue;
-			ctx.beginPath();
-			for (let i = 0; i < bank.n; i++) {
-				const x = fit.x + bank.leftX[i] * fit.scale;
-				const y = fit.y + bank.leftY[i] * fit.scale;
-				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-			}
-			for (let i = bank.n - 1; i >= 0; i--) {
-				ctx.lineTo(fit.x + bank.rightX[i] * fit.scale, fit.y + bank.rightY[i] * fit.scale);
-			}
-			ctx.closePath();
-			ctx.fillStyle = 'rgba(65, 174, 157, 0.16)';
-			ctx.fill();
-			ctx.strokeStyle = 'rgba(207, 224, 232, 0.7)';
-			ctx.stroke();
-			ctx.strokeStyle = '#60d5c2';
-			ctx.beginPath();
-			for (let i = 0; i < bank.n; i++) {
-				const x = fit.x + bank.leftX[i] * fit.scale;
-				const y = fit.y + bank.leftY[i] * fit.scale;
-				if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-			}
-			ctx.stroke();
-			ctx.strokeStyle = '#f0bc6b';
-			ctx.beginPath();
-			for (let i = bank.n - 1; i >= 0; i--) {
-				const x = fit.x + bank.rightX[i] * fit.scale;
-				const y = fit.y + bank.rightY[i] * fit.scale;
-				if (i === bank.n - 1) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-			}
-			ctx.stroke();
-		}
+		ctx.strokeStyle = 'rgba(207, 224, 232, 0.7)';
+		ctx.beginPath();
+		for (let r = 0; r < reaches.length; r++) this.shoreEdges(ctx, reaches, count, r, -1, fit);
+		ctx.stroke();
+		ctx.strokeStyle = '#60d5c2';
+		ctx.beginPath();
+		for (let r = 0; r < reaches.length; r++) this.shoreEdges(ctx, reaches, count, r, 0, fit);
+		ctx.stroke();
+		ctx.strokeStyle = '#f0bc6b';
+		ctx.beginPath();
+		for (let r = 0; r < reaches.length; r++) this.shoreEdges(ctx, reaches, count, r, 1, fit);
+		ctx.stroke();
 		ctx.restore();
+	},
+
+	// flat per-reach bounds for the coverage probe, grown only when the count grows
+	shoreBoxes(reaches) {
+		const count = reaches.length;
+		if (!this.shoreBox || this.shoreBox.length < count * 4) {
+			this.shoreBox = new Float64Array(count * 4);
+		}
+		const box = this.shoreBox;
+		for (let r = 0; r < count; r++) {
+			const bank = reaches[r];
+			const o = r * 4;
+			let minX = Infinity;
+			let minY = Infinity;
+			let maxX = -Infinity;
+			let maxY = -Infinity;
+			for (let i = 0; i < bank.n; i++) {
+				const lx = bank.leftX[i];
+				const ly = bank.leftY[i];
+				const rx = bank.rightX[i];
+				const ry = bank.rightY[i];
+				if (lx < minX) minX = lx;
+				if (lx > maxX) maxX = lx;
+				if (ly < minY) minY = ly;
+				if (ly > maxY) maxY = ly;
+				if (rx < minX) minX = rx;
+				if (rx > maxX) maxX = rx;
+				if (ry < minY) minY = ry;
+				if (ry > maxY) maxY = ry;
+			}
+			box[o] = minX;
+			box[o + 1] = minY;
+			box[o + 2] = maxX;
+			box[o + 3] = maxY;
+		}
+		return count;
+	},
+
+	// ray cast against one corridor polygon: left chain forward, right chain back
+	shoreInside(bank, px, py) {
+		const n = bank.n;
+		let inside = false;
+		for (let i = 0; i < n - 1; i++) {
+			if (this.shoreCross(bank.leftX[i], bank.leftY[i], bank.leftX[i + 1], bank.leftY[i + 1], px, py)) inside = !inside;
+		}
+		if (this.shoreCross(bank.leftX[n - 1], bank.leftY[n - 1], bank.rightX[n - 1], bank.rightY[n - 1], px, py)) inside = !inside;
+		for (let i = n - 1; i > 0; i--) {
+			if (this.shoreCross(bank.rightX[i], bank.rightY[i], bank.rightX[i - 1], bank.rightY[i - 1], px, py)) inside = !inside;
+		}
+		if (this.shoreCross(bank.rightX[0], bank.rightY[0], bank.leftX[0], bank.leftY[0], px, py)) inside = !inside;
+		return inside;
+	},
+
+	shoreCross(ax, ay, bx, by, px, py) {
+		return (ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax;
+	},
+
+	// the probe point must sit outside every corridor for the edge to be shoreline
+	shoreOpen(reaches, count, px, py) {
+		const box = this.shoreBox;
+		for (let r = 0; r < count; r++) {
+			const o = r * 4;
+			if (px < box[o] || px > box[o + 2] || py < box[o + 1] || py > box[o + 3]) continue;
+			if (this.shoreInside(reaches[r], px, py)) return false;
+		}
+		return true;
+	},
+
+	// one boundary edge: probe the dry side, keep the edge only when no corridor covers it
+	shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by, ux, uy) {
+		const len = Math.sqrt(ux * ux + uy * uy);
+		if (len > 1e-12) {
+			const px = (ax + bx) * 0.5 + (ux / len) * 0.2;
+			const py = (ay + by) * 0.5 + (uy / len) * 0.2;
+			if (!this.shoreOpen(reaches, count, px, py)) return;
+		}
+		ctx.moveTo(fit.x + ax * fit.scale, fit.y + ay * fit.scale);
+		ctx.lineTo(fit.x + bx * fit.scale, fit.y + by * fit.scale);
+	},
+
+	// one reach's boundary edges for a chain (-1 = banks plus both mouths), mapped
+	// through fit; the outward side points away from the corridor it belongs to
+	shoreEdges(ctx, reaches, count, r, chain, fit) {
+		const bank = reaches[r];
+		const n = bank.n;
+		if (n < 2) return;
+		if (chain === 0 || chain === -1) {
+			for (let i = 0; i < n - 1; i++) {
+				const ax = bank.leftX[i];
+				const ay = bank.leftY[i];
+				const bx = bank.leftX[i + 1];
+				const by = bank.leftY[i + 1];
+				this.shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by,
+					(ax + bx) * 0.5 - (bank.rightX[i] + bank.rightX[i + 1]) * 0.5,
+					(ay + by) * 0.5 - (bank.rightY[i] + bank.rightY[i + 1]) * 0.5);
+			}
+		}
+		if (chain === -1) {
+			const s = bank.samples;
+			const ex = s ? s[n - 1].x - s[n - 2].x : 0;
+			const ey = s ? s[n - 1].y - s[n - 2].y : 0;
+			this.shoreEdge(ctx, fit, reaches, count,
+				bank.leftX[n - 1], bank.leftY[n - 1], bank.rightX[n - 1], bank.rightY[n - 1], ex, ey);
+			const sx = s ? s[0].x - s[1].x : 0;
+			const sy = s ? s[0].y - s[1].y : 0;
+			this.shoreEdge(ctx, fit, reaches, count,
+				bank.rightX[0], bank.rightY[0], bank.leftX[0], bank.leftY[0], sx, sy);
+		}
+		if (chain === 1 || chain === -1) {
+			for (let i = 0; i < n - 1; i++) {
+				const ax = bank.rightX[i];
+				const ay = bank.rightY[i];
+				const bx = bank.rightX[i + 1];
+				const by = bank.rightY[i + 1];
+				this.shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by,
+					(ax + bx) * 0.5 - (bank.leftX[i] + bank.leftX[i + 1]) * 0.5,
+					(ay + by) * 0.5 - (bank.leftY[i] + bank.leftY[i + 1]) * 0.5);
+			}
+		}
 	},
 
 
