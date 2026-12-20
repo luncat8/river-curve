@@ -377,4 +377,38 @@ function seedWideHairpin() {
 	assert.equal(SHORE.findCrossing(seeded.reaches), null, 'no proper crossing survives seed');
 }
 seedWideHairpin();
+// Cached distance must never survive a tolerance change, enough cumulative motion, or
+// topology changes. Count actual scans rather than assuming an idle pass ran cheaply.
+{
+	const reach = installReach(identifiedReach([0, 0, 0], [0, 4, 8], [8, 8, 8], [0, 4, 8]));
+	const originalWeld = SHORE.weld;
+	let scans = 0;
+	SHORE.weld = function (...args) { scans++; return originalWeld.apply(this, args); };
+	try {
+		SHORE.weldPass(0.5);
+		assert.equal(scans, 2, 'initial pass measures both sides');
+		scans = 0;
+		SHORE.weldPass(0.5);
+		assert.equal(scans, 0, 'far sides are skipped');
+		SHORE.weldPass(0.6);
+		assert.equal(scans, 2, 'changing tolerance invalidates far measurements');
+		scans = 0;
+		SHORE.weldStepMax = 0.13;
+		SHORE.weldPass(0.6);
+		assert.equal(scans, 0, 'one small movement does not consume slack');
+		SHORE.weldStepMax = 0.13;
+		SHORE.weldPass(0.6);
+		assert.equal(scans, 2, 'cumulative movement forces a scan');
+		scans = 0;
+		assert.ok(SHORE.commit({ reaches: [reach] }));
+		SHORE.weldPass(0.6);
+		assert.equal(scans, 2, 'committing a scene invalidates measurements');
+		scans = 0;
+		SHORE.weld(0, 0, 1, 0.1);
+		SHORE.weldPass(0.6);
+		assert.equal(scans, 3, 'direct weld with another tolerance invalidates measurements');
+	} finally {
+		SHORE.weld = originalWeld;
+	}
+}
 console.log('shore_geometry_fixtures=pass');

@@ -8,6 +8,18 @@ const SHORE = {
 	nextId: 0,
 	// contact distance in cells: below it a node rests on a foreign edge instead of passing it
 	WELD: 0.5,
+	// weld-scan farness slack: a station whose nearest edge lies beyond WELD + slack is
+	// marked far and skipped until cumulative bank motion could close the gap (the scan
+	// uses true point-to-segment distances without changing contact snapping)
+	weldSlack: 0.5,
+	// max bank-station movement since the last full weld scan; a far station stays beyond
+	// WELD while twice this stays under the slack, so partial scans skip it provably
+	weldMove: 0,
+	// largest single-step bank movement, folded into weldMove by the next weld pass so the
+	// accumulator bounds any station's travel since the last full scan
+	weldStepMax: 0,
+	weldTolerance: 0,
+	weldCacheActive: false,
 	// seed corridor for a dry source curve: above the weld tolerance so it cannot mass-contact itself
 	DRY_WIDTH: 1,
 	// shore-owned ledger: terrain cut/fill joins the shared mass invariant through
@@ -17,7 +29,7 @@ const SHORE = {
 	feedOut: { recycled: 0 },
 	weldResult: { applied: false, reason: '', snapped: false, split: false },
 	proj: { t: 0, x: 0, y: 0, endpoint: false },
-	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0 },
+	best: { r: 0, side: 0, j: 0, t: 0, x: 0, y: 0, endpoint: false, dist: 0, trueDistSq: 0 },
 	lerpFields: ['q', 'qBase', 'qRef', 'w', 'wRef', 'wExcess', 'wl', 'slope', 'slopeRef', 'speed'],
 	// per-attempt amounts of the bank transaction; grown with the reach, never reallocated per step
 	sim: { mat: null, dep: null, dwL: null, dwR: null, dnL: null, dnR: null },
@@ -68,7 +80,8 @@ const SHORE = {
 		const ey = ay + dy * t;
 		const rx = px - ex;
 		const ry = py - ey;
-		if (rx * rx + ry * ry > tolerance * tolerance) return false;
+		out.distSq = rx * rx + ry * ry;
+		if (out.distSq > tolerance * tolerance) return false;
 		const da = (px - ax) * (px - ax) + (py - ay) * (py - ay);
 		const db = (px - bx) * (px - bx) + (py - by) * (py - by);
 		if (da <= tolerance * tolerance && da <= db) t = 0;
@@ -86,6 +99,7 @@ const SHORE = {
 			if (this.crosses(candidate.reaches[i])) return false;
 		}
 		this.current = candidate;
+		this.weldMove = this.weldSlack;
 		return true;
 	},
 
@@ -183,7 +197,11 @@ const SHORE = {
 		const proj = this.proj;
 		for (let j = 0; j < reach.n - 1; j++) {
 			if (j === skipA || j === skipB) continue;
-			if (!this.projectContact(px, py, xs[j], ys[j], xs[j + 1], ys[j + 1], tol, proj)) continue;
+			if (!this.projectContact(px, py, xs[j], ys[j], xs[j + 1], ys[j + 1], tol, proj)) {
+				if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
+				continue;
+			}
+			if (proj.distSq < best.trueDistSq) best.trueDistSq = proj.distSq;
 			const dist = Math.hypot(px - proj.x, py - proj.y);
 			if (dist >= best.dist) continue;
 			best.dist = dist;
@@ -357,6 +375,7 @@ const SHORE = {
 	// then commit arrays, ids and sections of both the mover and the edge reach
 	weld(reachIndex, side, station, tolerance) {
 		const out = this.weldResult;
+		if (!this.weldCacheActive) this.weldMove = this.weldSlack;
 		out.applied = false;
 		out.reason = '';
 		out.snapped = false;
@@ -388,12 +407,20 @@ const SHORE = {
 		const tol = tolerance > 0 ? tolerance : this.WELD;
 		const best = this.best;
 		best.dist = Infinity;
+		best.trueDistSq = Infinity;
 		this.scanEdges(reachA, reachIndex, 1 - side, -1, -1, px, py, tol, best);
 		this.scanEdges(reachA, reachIndex, side, station - 1, station, px, py, tol, best);
 		for (let r = 0; r < list.length; r++) {
 			if (r === reachIndex) continue;
 			this.scanEdges(list[r], r, 0, -1, -1, px, py, tol, best);
 			this.scanEdges(list[r], r, 1, -1, -1, px, py, tol, best);
+		}
+		// farness is the true nearest distance, tracked beside the in-tolerance best: a
+		// station beyond WELD + slack stays beyond WELD until bank motion closes the slack
+		const sample = reachA.samples && reachA.samples[station];
+		if (sample && this.weldCacheActive) {
+			if (side === 0) sample.weldFarL = best.trueDistSq > (tol + this.weldSlack) ** 2;
+			else sample.weldFarR = best.trueDistSq > (tol + this.weldSlack) ** 2;
 		}
 		if (!(best.dist < Infinity)) {
 			out.reason = 'no-contact';
@@ -434,6 +461,7 @@ const SHORE = {
 			return out;
 		}
 		this.applyWeld(reachA, reachB, candA, candB, side, station, moved, best, split);
+		this.weldMove = this.weldSlack;
 		out.applied = true;
 		out.reason = 'ok';
 		out.snapped = !split;
@@ -441,24 +469,40 @@ const SHORE = {
 		return out;
 	},
 
-	// one weld per restart: splits shift every downstream index, so the scan begins again
+	// one weld per restart: splits shift every downstream index, so the scan begins again.
+	// a partial scan skips far stations: bank motion since the last full scan is bounded by
+	// weldMove, so a station measured beyond WELD + slack cannot have closed to WELD yet
 	weldPass(tolerance) {
 		let total = 0;
 		const list = this.current ? this.current.reaches : [];
+		const tol = tolerance > 0 ? tolerance : this.WELD;
+		if (tol !== this.weldTolerance) this.weldMove = this.weldSlack;
+		this.weldTolerance = tol;
+		this.weldMove += this.weldStepMax;
+		this.weldStepMax = 0;
 		for (let guard = 0; guard < 32; guard++) {
+			const full = this.weldMove > this.weldSlack * 0.5;
 			let applied = false;
 			scan:
 			for (let r = 0; r < list.length; r++) {
-				const n = list[r].n;
+				const reach = list[r];
+				const n = reach.n;
+				const samples = reach.samples;
 				for (let side = 0; side < 2; side++) {
 					for (let station = 1; station < n - 1; station++) {
-						if (!this.weld(r, side, station, tolerance).applied) continue;
+						if (!full && samples && (side === 0 ? samples[station].weldFarL : samples[station].weldFarR)) continue;
+						this.weldCacheActive = true;
+						const result = this.weld(r, side, station, tolerance);
+						this.weldCacheActive = false;
+						if (!result.applied) continue;
 						total++;
 						applied = true;
+						this.weldMove = this.weldSlack;
 						break scan;
 					}
 				}
 			}
+			if (full && !applied) this.weldMove = 0;
 			if (!applied) break;
 		}
 		return total;
@@ -473,6 +517,7 @@ const SHORE = {
 		const list = this.current ? this.current.reaches : [];
 		let total = 0;
 		for (let r = 0; r < list.length; r++) total += this.spaceReach(list[r]);
+		if (total) this.weldMove = this.weldSlack;
 		return total;
 	},
 
@@ -765,6 +810,7 @@ const SHORE = {
 			if (done) total++;
 			else skip.add(hit.key);
 		}
+		if (total) this.weldMove = this.weldSlack;
 		return total;
 	},
 
@@ -1178,6 +1224,8 @@ const SHORE = {
 			this.evolveBanks(map, reach, dt, opts, out);
 		}
 		this.weldPass(this.WELD);
+		// folds merge edges and pulls move stations: either can close a far station's gap,
+		// so the next weld scan re-measures instead of trusting the cached farness
 		this.spacingPass();
 		this.sweepPass();
 		return out;
@@ -1392,10 +1440,12 @@ const SHORE = {
 			if (!keepL) {
 				reach.leftX[i] -= s.nx * outMinus;
 				reach.leftY[i] -= s.ny * outMinus;
+				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(outMinus) * Math.hypot(s.nx, s.ny));
 			}
 			if (!keepR) {
 				reach.rightX[i] += s.nx * outPlus;
 				reach.rightY[i] += s.ny * outPlus;
+				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(outPlus) * Math.hypot(s.nx, s.ny));
 			}
 			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
@@ -1490,6 +1540,7 @@ const SHORE = {
 		// bad curve never rejects the whole seed
 		const prev = this.current;
 		this.current = candidate;
+		this.weldMove = this.weldSlack;
 		this.weldPass(this.WELD);
 		this.spacingPass();
 		this.sweepPass();

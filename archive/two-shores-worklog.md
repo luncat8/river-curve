@@ -213,3 +213,16 @@
   ms_step 1.51 ops only in window 1 then 0; rings rejected 0 ms_step 2.61 weld 21→~0
   faces 53→56 n 147→155 id0 constant; steady-state churn gone (was n454→96 re-split).
 - next: idle weldPass O(n²) full scan ≈30% of ms_step at 0 ops — dirty-flag skip candidate.
+
+19. 2026-12-20 distance-cached weld scans
+- changed: shores.js caches far stations and bounds cumulative relative bank travel;
+  welds, spacing, sweep, scene commits and tolerance changes invalidate the cache.
+- changed: shore_geometry_test checks skip, cumulative movement, tolerance and invalidation.
+- decision: keep exact contact tolerance for snapping; measure unsnapped squared distance
+  separately. Per-step maximum displacement accumulates until a complete scan.
+- validation: L0, L1 shore geometry, L2 27/27 incl dom_smoke, diff --check clean.
+- 5000 steps: cross 1.05 ms/step, rings 2.37; cross 0 ops after window 1, rings 56
+  faces and 155 stations, 0 rejects. Sequential baseline/optimized: cross 1.54/1.03,
+  rings 2.31/2.43 ms/step; rings did not improve despite unchanged topology counts.
+- pitfall: nearby edges dominate rings, so most stations cannot be safely skipped.
+- next: investigate spatial indexing or adaptive caching for dense joined scenes.
