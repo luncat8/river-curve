@@ -116,3 +116,18 @@
   exit pin, junction skip, fuse (8 pooled), refused fuse at the pinned end.
 - validation: L0 all files, L1 ×3, L2 24 + dom_smoke, diff-check/indent/todo clean.
   next: crossing sweep pass.
+
+12. 2026-12-18 crossing sweep: step order is now weld → spacing → sweep.
+- sweep (shores): pooled bucket grid over every bank edge; strict interior pairs only —
+  shared-node, parallel and endpoint-parameter pairs skip (endpoint hits stay the weld's).
+  insertStation splits both edges at the intersection (same-reach second insert framed),
+  crossing sides share one junction id, siblings fresh ids; candOk gates commit because
+  crosses() is invariant under in-place subdivision and would deadlock a crossing loop.
+- pipeline: the paired insert's sibling node turns the other side's crossing into
+  node-on-edge contact for the next weldPass — X fixture sweep 2 → weld 2 snaps →
+  sweep 0, four shared junction ids.
+- fixtures (shore_geometry): X pair n pins, endpoint-touch 0, parallel overlap 0,
+  mutated self-crossing → 2 + shared node + n 9.
+- validation: L0 all, L1 ×3, L2 24 + dom_smoke, scans clean; 300-step junction run
+  sweepOps 0, faces 4, JQ 0.02, conservation 9.8e-15. shores.js 1278 (~2× guideline,
+  this-coupled — extraction next round). next: rebuild faces only while dirty.

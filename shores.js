@@ -485,16 +485,23 @@ const SHORE = {
 		};
 	},
 
-	spacingOk(original, cand) {
+	// paired-array structure and the pinned source/map-exit cross-sections: the base
+	// candidate check both topology passes share
+	candOk(original, cand) {
 		if (cand.leftX.length !== cand.rightX.length || cand.leftX.length !== cand.samples.length) return false;
 		if (cand.n !== cand.leftX.length || cand.n < 3) return false;
-		if (this.crosses(cand)) return false;
+		if (cand.idL.length !== cand.n || cand.idR.length !== cand.n) return false;
 		const last = cand.n - 1;
 		const end = original.n - 1;
 		return cand.leftX[0] === original.leftX[0] && cand.leftY[0] === original.leftY[0] &&
 			cand.rightX[0] === original.rightX[0] && cand.rightY[0] === original.rightY[0] &&
 			cand.leftX[last] === original.leftX[end] && cand.leftY[last] === original.leftY[end] &&
 			cand.rightX[last] === original.rightX[end] && cand.rightY[last] === original.rightY[end];
+	},
+
+	spacingOk(original, cand) {
+		if (!this.candOk(original, cand)) return false;
+		return !this.crosses(cand);
 	},
 
 	applySpace(reach, cand) {
@@ -649,10 +656,237 @@ const SHORE = {
 		return true;
 	},
 
+	// segment-crossing sweep scratch: pooled segment arrays, a bucket grid of pooled
+	// index lists, the per-pass skip set and one reusable hit record
+	sweepCap: 0,
+	sweepX1: new Float64Array(0),
+	sweepY1: new Float64Array(0),
+	sweepX2: new Float64Array(0),
+	sweepY2: new Float64Array(0),
+	sweepR: new Int32Array(0),
+	sweepS: new Int32Array(0),
+	sweepJ: new Int32Array(0),
+	sweepIdA: new Int32Array(0),
+	sweepIdB: new Int32Array(0),
+	sweepBuckets: new Map(),
+	sweepPool: [],
+	sweepSkip: new Set(),
+	sweepHit: { r1: 0, s1: 0, j1: 0, t1: 0, r2: 0, s2: 0, j2: 0, t2: 0, x: 0, y: 0, key: '' },
+
+	ensureSweep(count) {
+		if (this.sweepCap >= count) return;
+		let cap = this.sweepCap || 512;
+		while (cap < count) cap *= 2;
+		this.sweepX1 = new Float64Array(cap);
+		this.sweepY1 = new Float64Array(cap);
+		this.sweepX2 = new Float64Array(cap);
+		this.sweepY2 = new Float64Array(cap);
+		this.sweepR = new Int32Array(cap);
+		this.sweepS = new Int32Array(cap);
+		this.sweepJ = new Int32Array(cap);
+		this.sweepIdA = new Int32Array(cap);
+		this.sweepIdB = new Int32Array(cap);
+		this.sweepCap = cap;
+	},
+
+	// the crossing sweep: a spatial grid of buckets around every bank segment finds proper
+	// crossings — pairs sharing a node and wall-to-wall contact are skipped, endpoint hits
+	// belong to the node-on-edge weld — then both edges split at the intersection and the
+	// two new nodes merge into one shared id: a crossing becomes a junction, not an overpass
+	sweepPass() {
+		const list = this.current ? this.current.reaches : [];
+		const skip = this.sweepSkip;
+		skip.clear();
+		let total = 0;
+		for (let guard = 0; guard < 64; guard++) {
+			const hit = this.findCrossing(list);
+			if (!hit) break;
+			if (this.resolveCrossing(list, hit)) total++;
+			else skip.add(hit.key);
+		}
+		return total;
+	},
+
+	findCrossing(list) {
+		let count = 0;
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (!reach.idL || !reach.idR || !reach.samples || reach.n < 2) continue;
+			this.ensureSweep(count + 2 * (reach.n - 1));
+			for (let side = 0; side < 2; side++) {
+				const xs = side === 0 ? reach.leftX : reach.rightX;
+				const ys = side === 0 ? reach.leftY : reach.rightY;
+				const ids = side === 0 ? reach.idL : reach.idR;
+				for (let j = 0; j < reach.n - 1; j++) {
+					this.sweepX1[count] = xs[j];
+					this.sweepY1[count] = ys[j];
+					this.sweepX2[count] = xs[j + 1];
+					this.sweepY2[count] = ys[j + 1];
+					this.sweepR[count] = r;
+					this.sweepS[count] = side;
+					this.sweepJ[count] = j;
+					this.sweepIdA[count] = ids[j];
+					this.sweepIdB[count] = ids[j + 1];
+					count++;
+				}
+			}
+		}
+		const cell = RIVER.SAMPLE_SPACING * 2;
+		const buckets = this.sweepBuckets;
+		const pool = this.sweepPool;
+		buckets.forEach((arr) => {
+			arr.length = 0;
+			pool.push(arr);
+		});
+		buckets.clear();
+		for (let i = 0; i < count; i++) {
+			const cx0 = Math.floor(Math.min(this.sweepX1[i], this.sweepX2[i]) / cell) + 16;
+			const cy0 = Math.floor(Math.min(this.sweepY1[i], this.sweepY2[i]) / cell) + 16;
+			const cx1 = Math.floor(Math.max(this.sweepX1[i], this.sweepX2[i]) / cell) + 16;
+			const cy1 = Math.floor(Math.max(this.sweepY1[i], this.sweepY2[i]) / cell) + 16;
+			for (let cy = cy0; cy <= cy1; cy++) {
+				for (let cx = cx0; cx <= cx1; cx++) {
+					const key = cy * 1024 + cx;
+					let arr = buckets.get(key);
+					if (!arr) {
+						arr = pool.pop() || [];
+						buckets.set(key, arr);
+					}
+					arr.push(i);
+				}
+			}
+		}
+		const hit = this.sweepHit;
+		for (let i = 0; i < count; i++) {
+			const cx0 = Math.floor(Math.min(this.sweepX1[i], this.sweepX2[i]) / cell) + 16;
+			const cy0 = Math.floor(Math.min(this.sweepY1[i], this.sweepY2[i]) / cell) + 16;
+			const cx1 = Math.floor(Math.max(this.sweepX1[i], this.sweepX2[i]) / cell) + 16;
+			const cy1 = Math.floor(Math.max(this.sweepY1[i], this.sweepY2[i]) / cell) + 16;
+			for (let cy = cy0; cy <= cy1; cy++) {
+				for (let cx = cx0; cx <= cx1; cx++) {
+					const arr = buckets.get(cy * 1024 + cx);
+					if (!arr) continue;
+					for (let n = 0; n < arr.length; n++) {
+						const j = arr[n];
+						if (j <= i) continue;
+						const aA = this.sweepIdA[i];
+						const aB = this.sweepIdB[i];
+						const bA = this.sweepIdA[j];
+						const bB = this.sweepIdB[j];
+						// segments sharing a node are adjacent at a junction, never crossing
+						if (aA === bA || aA === bB || aB === bA || aB === bB) continue;
+						const ax = this.sweepX1[i];
+						const ay = this.sweepY1[i];
+						const px = this.sweepX2[i] - ax;
+						const py = this.sweepY2[i] - ay;
+						const cx2 = this.sweepX1[j];
+						const cy2 = this.sweepY1[j];
+						const qx = this.sweepX2[j] - cx2;
+						const qy = this.sweepY2[j] - cy2;
+						const d = px * qy - py * qx;
+						// parallel segments are wall-to-wall contact, not a crossing
+						if (!(Math.abs(d) > 1e-12)) continue;
+						const ex = cx2 - ax;
+						const ey = cy2 - ay;
+						const t = (ex * qy - ey * qx) / d;
+						if (!(t > 1e-9 && t < 1 - 1e-9)) continue;
+						const u = (ex * py - ey * px) / d;
+						if (!(u > 1e-9 && u < 1 - 1e-9)) continue;
+						const k1 = aA < aB ? aA + '_' + aB : aB + '_' + aA;
+						const k2 = bA < bB ? bA + '_' + bB : bB + '_' + bA;
+						const key = k1 < k2 ? k1 + '|' + k2 : k2 + '|' + k1;
+						if (this.sweepSkip.has(key)) continue;
+						hit.r1 = this.sweepR[i];
+						hit.s1 = this.sweepS[i];
+						hit.j1 = this.sweepJ[i];
+						hit.t1 = t;
+						hit.r2 = this.sweepR[j];
+						hit.s2 = this.sweepS[j];
+						hit.j2 = this.sweepJ[j];
+						hit.t2 = u;
+						hit.x = ax + px * t;
+						hit.y = ay + py * t;
+						hit.key = key;
+						return hit;
+					}
+				}
+			}
+		}
+		return null;
+	},
+
+	// both edges split at the intersection and the fresh nodes share one junction id;
+	// a same-reach pair is frame-adjusted because the first insert shifts the paired grid
+	// the second one lands in. A split only subdivides edges in place, so the crossing set
+	// is invariant — candidates are checked for structure and pinned ends, not for crossings,
+	// which would deadlock a loop that still crosses somewhere else.
+	resolveCrossing(list, hit) {
+		const reachA = list[hit.r1];
+		const reachB = list[hit.r2];
+		if (!reachA || !reachB || !reachA.idL || !reachB.idL) return false;
+		const same = reachA === reachB;
+		const candA = this.spaceClone(reachA);
+		const candB = same ? candA : this.spaceClone(reachB);
+		this.insertStation(candA, hit.s1, hit.j1, hit.t1, hit.x, hit.y);
+		let s2 = hit.s2;
+		let j2 = hit.j2;
+		let u2 = hit.t2;
+		if (same) {
+			if (s2 !== hit.s1 && j2 === hit.j1) {
+				// both crossings sit on the same span: the first split subdivides the
+				// second's edge, so re-express its parameter on the surviving halves
+				if (u2 > hit.t1) {
+					j2++;
+					u2 = (u2 - hit.t1) / (1 - hit.t1);
+				} else {
+					u2 = u2 / hit.t1;
+				}
+			} else if (j2 > hit.j1) {
+				j2++;
+			}
+		}
+		const p1 = hit.j1 + 1;
+		const p2 = j2 + 1;
+		this.insertStation(candB, s2, j2, u2, hit.x, hit.y);
+		const fresh1 = this.sectionLerp(reachA.samples[hit.j1], reachA.samples[hit.j1 + 1], hit.t1);
+		candA.samples.splice(p1, 0, fresh1);
+		const fresh2 = this.sectionLerp(reachB.samples[hit.j2], reachB.samples[hit.j2 + 1], hit.t2);
+		candB.samples.splice(p2, 0, fresh2);
+		const pos1 = same && p2 <= p1 ? p1 + 1 : p1;
+		fresh1.x = (candA.leftX[pos1] + candA.rightX[pos1]) * 0.5;
+		fresh1.y = (candA.leftY[pos1] + candA.rightY[pos1]) * 0.5;
+		fresh2.x = (candB.leftX[p2] + candB.rightX[p2]) * 0.5;
+		fresh2.y = (candB.leftY[p2] + candB.rightY[p2]) * 0.5;
+		candA.idL = this.growIds(candA.idL, p1);
+		candA.idR = this.growIds(candA.idR, p1);
+		if (same) {
+			candA.idL = this.growIds(candA.idL, p2);
+			candA.idR = this.growIds(candA.idR, p2);
+		} else {
+			candB.idL = this.growIds(candB.idL, p2);
+			candB.idR = this.growIds(candB.idR, p2);
+		}
+		if (!this.candOk(reachA, candA)) return false;
+		if (!same && !this.candOk(reachB, candB)) return false;
+		const junction = this.nextId++;
+		const aCross = hit.s1 === 0 ? candA.idL : candA.idR;
+		const aOther = hit.s1 === 0 ? candA.idR : candA.idL;
+		aCross[pos1] = junction;
+		aOther[pos1] = this.nextId++;
+		const bReach = same ? candA : candB;
+		const bCross = hit.s2 === 0 ? bReach.idL : bReach.idR;
+		const bOther = hit.s2 === 0 ? bReach.idR : bReach.idL;
+		bCross[p2] = junction;
+		bOther[p2] = this.nextId++;
+		this.applySpace(reachA, candA);
+		if (!same) this.applySpace(reachB, candB);
+		return true;
+	},
+
 	// shared Q and sediment contracts on the paired sections; each reach's bank evolution is
 	// a transaction, junction faces route the shared Q between welded reaches, the weld pass
-	// reconciles the contacts every move can create, and the length pass keeps every bank
-	// span inside [min, max] without touching the source or map-exit cross-sections
+	// reconciles the contacts every move can create, the length pass keeps every bank span
+	// inside [min, max], and the crossing sweep turns strict crossings into shared junctions
 	step(map, dt, options) {
 		const opts = options || WATER.defaults;
 		const out = this.stepResult;
@@ -699,6 +933,7 @@ const SHORE = {
 		}
 		this.weldPass(this.WELD);
 		this.spacingPass();
+		this.sweepPass();
 		return out;
 	},
 

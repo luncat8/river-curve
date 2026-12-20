@@ -289,4 +289,72 @@ assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
 	assert.equal(SHORE.spacingPass(), 0, 'no fold may eat the pinned end');
 	assert.equal(stuck.n, 4, 'topology untouched');
 }
+
+// crossing sweep: proper segment crossings split at the intersection and merge into shared
+// junction nodes; endpoint hits stay with the weld and wall-to-wall contact is never split
+{
+	// a corridor pair crossing mid-edge (no node within weld range) becomes junctions; the
+	// paired split leaves the opposite bank's crossing as node-on-edge contact for the weld
+	const x1 = identifiedReach([6, 6, 6, 6, 6], [0, 2, 4, 6, 8], [10, 10, 10, 10, 10], [0, 2, 4, 6, 8]);
+	const x2 = identifiedReach([3, 7, 9, 13], [3, 3, 3, 3], [3, 7, 9, 13], [7, 7, 7, 7]);
+	assert.equal(SHORE.commit({ reaches: [x1, x2] }), true, 'the crossing pair installs');
+	assert.equal(SHORE.sweepPass(), 2, 'mid-edge crossings split and merge into junctions');
+	assert.equal(SHORE.weldPass(SHORE.WELD), 2, 'the paired sibling nodes merge through the weld');
+	assert.equal(SHORE.sweepPass(), 0, 'nothing strict survives weld and sweep');
+	assert.equal(x1.n, 7, 'the vertical corridor gains one station per swept crossing');
+	assert.equal(x2.n, 6, 'the horizontal corridor gains one paired station per swept crossing');
+	assert.equal(SHORE.crosses(x1), false, 'the split corridor stays crossing-free');
+	assert.equal(SHORE.crosses(x2), false, 'the split corridor stays crossing-free');
+	let shared = 0;
+	for (let i = 0; i < x1.n; i++) {
+		for (let k = 0; k < x2.n; k++) {
+			if (x1.idL[i] === x2.idL[k] || x1.idL[i] === x2.idR[k]) shared++;
+			if (x1.idR[i] === x2.idL[k] || x1.idR[i] === x2.idR[k]) shared++;
+		}
+	}
+	assert.equal(shared, 4, 'four junction ids, each carried by both corridors');
+
+	// endpoint hits stay with the node-on-edge weld: the sweep splits only proper crossings
+	const e1 = identifiedReach([6, 6, 6, 6], [0, 2, 4, 6], [10, 10, 10, 10], [0, 2, 4, 6]);
+	const e2 = identifiedReach([4, 6, 10, 14], [3, 3, 3, 3], [4, 6, 10, 14], [7, 7, 7, 7]);
+	assert.equal(SHORE.commit({ reaches: [e1, e2] }), true, 'the endpoint fixture installs');
+	assert.equal(SHORE.sweepPass(), 0, 'node-on-edge contacts are the weld pass, not the sweep');
+	assert.equal(e1.n, 4, 'no station inserted on the vertical corridor');
+	assert.equal(e2.n, 4, 'no station inserted on the horizontal corridor');
+
+	// wall-to-wall contact (coincident parallel banks) is never split
+	const w1 = identifiedReach([0, 0, 0, 0], [0, 2, 4, 6], [4, 4, 4, 4], [0, 2, 4, 6]);
+	const w2 = identifiedReach([4, 4, 4, 4], [0, 2, 4, 6], [8, 8, 8, 8], [0, 2, 4, 6]);
+	assert.equal(SHORE.commit({ reaches: [w1, w2] }), true, 'the parallel fixture installs');
+	assert.equal(SHORE.sweepPass(), 0, 'parallel overlap is wall-to-wall contact');
+	assert.equal(w1.n, 4, 'the touching corridor keeps its stations');
+	assert.equal(w2.n, 4, 'the touching corridor keeps its stations');
+
+	// a self-crossing left behind by a bad move splits at the intersection and joins into
+	// one shared node on the loop itself
+	const loop = installReach(
+		identifiedReach([0, 0, 0, 0, 0], [0, 2, 4, 6, 8], [4, 4, 4, 4, 4], [0, 2, 4, 6, 8]));
+	loop.leftX[1] = 2;
+	loop.leftY[1] = 1;
+	loop.leftX[2] = 4;
+	loop.leftY[2] = 3;
+	loop.leftX[3] = 5;
+	loop.leftY[3] = 0;
+	assert.equal(SHORE.crosses(loop), true, 'the mutated loop really self-crosses');
+	assert.equal(SHORE.sweepPass(), 2, 'both self-crossings resolve in one pass');
+	assert.equal(SHORE.crosses(loop), false, 'no strict self-crossing survives');
+	assert.equal(SHORE.sweepPass(), 0, 'the joined loop is stable');
+	assert.equal(loop.n, 9, 'each crossing adds one station to the loop');
+	let joined = false;
+	for (let i = 0; i < loop.n && !joined; i++) {
+		const id = loop.idL[i];
+		let seen = 0;
+		for (let k = 0; k < loop.n; k++) {
+			if (loop.idL[k] === id) seen++;
+			if (loop.idR[k] === id) seen++;
+		}
+		if (seen > 1) joined = true;
+	}
+	assert.ok(joined, 'the crossing becomes a shared node on the loop');
+}
 console.log('shore_geometry_fixtures=pass');
