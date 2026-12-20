@@ -562,7 +562,11 @@ const WATER = {
 	CLOSED_KINK_GUARD: true,
 	CLOSED_KINK_SCALE: 1,
 	elasticScratch: null,
-	elasticReach(reach) {
+	// the three weak forces applied to the midpoint line only: bilaplacian on curvature
+	// change, anti-kink past ~45°, tangential slide; endpoints and joints held, no remesh.
+	// elasticReach = this + remesh (the central step); the shore step calls this and then
+	// translates both banks by the same displacement so the corridor follows the line
+	elasticDisplace(reach) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 3) return reach;
@@ -616,7 +620,11 @@ const WATER = {
 			sample.x = RIVER.clamp(sample.x + dx, RIVER.MAP_NX - 1);
 			sample.y = RIVER.clamp(sample.y + dy, RIVER.MAP_NY - 1);
 		}
-		if (typeof RIVER !== 'undefined') RIVER.remesh(samples);
+		return reach;
+	},
+	elasticReach(reach) {
+		WATER.elasticDisplace(reach);
+		if (typeof RIVER !== 'undefined') RIVER.remesh(reach.samples);
 		return reach;
 	},
 

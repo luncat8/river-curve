@@ -272,3 +272,35 @@
 - pitfalls: bucket slots, not edge count, drive capacity — an under-sized next[] loops forever on
   undefined; seed can leave the grid clean, so commit marks dirty for later direct fixture writes.
 - next: index the sweep's findCrossing buckets, or profile the remaining ms_step phases.
+
+24. 2026-12-20 meander revival: per-bank retreat, exact probe mirror, elastic shear killer
+- diagnosis: two-shores banks travelled ~0.06 over 5000 steps (central-line solved earlier travels
+  ~3.6); the probe rejected nearly every step. Chain: moveBanks' per-side cut/fill could push a pair
+  through itself past the probe's one-sided cap, elastic ran unvalidated (duplicate station → OP-NEG
+  at i=1), and the seeded endpoint pair never re-orthogonalized, so the end trapezoid twisted to 105°
+  until its corner edges crossed and every gain was refused (freeze ~step 2468).
+- changed: shores.js — moveBanks contracts to opening (half the sum), a capped smoothed lateral
+  shift, and a both-pinned skip; candidateOk mirrors moveBanks+squareBanks exactly (shiftScratch,
+  inversion guard) and bakes the endpoint swing at the probed gain; squareBanks interior only (shear
+  kill); squareEnds rotates the endpoint pair toward the live normal by the probed/accepted gain
+  around its own midpoint — gain scaling lets the gate shrink a swing that would cut a ring seam,
+  which is what a full-gain rotation did outside any transaction; validateCand coverage checks anchor
+  midpoints (rotation allowed, translation blocked, epsilon on the summed corners); elasticBanks
+  snapshots mids+banks and restores them when its product crosses; spaceFold `&&` gate (cursor-bounded
+  fold→split keeps the relaxed gate safe).
+- changed: water.js — elasticDisplace/elasticReach split; shore reaches must never elasticReach
+  (remesh desyncs them).
+- validation: L0, L1 x3 (weld_index_bench needs ~150 s), L2 26/26 incl. scene_join rings strict=0
+  shared=47; meander travel default 0.063→3.360, curved →3.755 (~94% of central 3.570/4.142),
+  rejected 0-2, n 62→84/92, eroded healthy.
+- decisions: any frozen-pair/rotating-line boundary accumulates twist until it wedges — the endpoint
+  must follow the normal, but only inside the transactional gate with the identical swing in probe
+  and commit (the one-sided mirror was the ring-seam cut); srcPlaneDot is identically ~0 (normal ⊥
+  chord by construction) and useless as a plane metric; a strict-crossings replica must include the
+  mouth chords or it under-reports the fixture.
+- pitfalls: elastic unvalidated runs past the gate (duplicate station → OP-NEG); gain-0/1 early
+  returns silently skip restores; strict t/u endpoint tolerance hides sub-1e-9 corner crossings that
+  the orientation test catches; weld shared knots cannot fold, so a dense seam stays dense — never
+  swing mouths into it; kEff=NaN persists at transient zero-span stations (bendCurvature clamps,
+  local pause only).
+- next: none — meander investigation closed; deferred optimisation stays deferred.

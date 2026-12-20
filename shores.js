@@ -20,6 +20,14 @@ const SHORE = {
 	weldStepMax: 0,
 	weldTolerance: 0,
 	weldCacheActive: false,
+	// reusable signed migration field for moveBanks and its candidateOk mirror: the
+	// (dnL−dnR)/2 pair smoothed before it displaces any bank
+	shiftScratch: null,
+	// midpoint snapshot for elasticBanks: the shared forces move the line, both banks
+	// follow by the same displacement; the bank snapshot lets a crossing-triggered
+	// restore put the corridor back exactly
+	elasticSnap: null,
+	elasticBankSnap: null,
 	// reusable uniform grid over every committed bank edge: the weld scan queries the
 	// cells around a probe instead of walking all banks; geometry moves and scene swaps
 	// mark it dirty, and rebuilds reuse the grown typed arrays
@@ -497,10 +505,15 @@ const SHORE = {
 		if (this.crosses(cand)) return 'crossing';
 		const last = cand.leftX.length - 1;
 		const oLast = original.n - 1;
-		if (cand.leftX[0] !== original.leftX[0] || cand.leftY[0] !== original.leftY[0] ||
-			cand.rightX[0] !== original.rightX[0] || cand.rightY[0] !== original.rightY[0] ||
-			cand.leftX[last] !== original.leftX[oLast] || cand.leftY[last] !== original.leftY[oLast] ||
-			cand.rightX[last] !== original.rightX[oLast] || cand.rightY[last] !== original.rightY[oLast])
+		// coverage: source and exit anchors may rotate with the live normal (the
+		// endpoint re-orthogonalization swings the corners in place) but their
+		// midpoint — the map anchor — must not translate (epsilon absorbs the
+		// one-ulp noise of summing the rotated corners back together)
+		const EPSC = 1e-9;
+		if (Math.abs((cand.leftX[0] + cand.rightX[0]) - (original.leftX[0] + original.rightX[0])) > EPSC ||
+			Math.abs((cand.leftY[0] + cand.rightY[0]) - (original.leftY[0] + original.rightY[0])) > EPSC ||
+			Math.abs((cand.leftX[last] + cand.rightX[last]) - (original.leftX[oLast] + original.rightX[oLast])) > EPSC ||
+			Math.abs((cand.leftY[last] + cand.rightY[last]) - (original.leftY[oLast] + original.rightY[oLast])) > EPSC)
 			return 'coverage';
 		return '';
 	},
@@ -938,9 +951,12 @@ const SHORE = {
 	},
 
 	// fold one station of a short span away: never an endpoint or a shared junction node,
-	// never a merge whose chord would leave either bank over the long bound (a fold and a
-	// split would then chase each other), and when the survivors already share a node id
-	// the pair fuses instead — the surviving side labels and position carry the shared node
+	// never a merge whose chord would leave BOTH banks over the long bound (a fold and a
+	// split would then chase each other) — one compact bank is enough: a hairpin stretches
+	// its outer bank across the fold while the inner bank bunches, and folding the bunched
+	// station off the pinch lets the split pass chord the long outer side back next pass;
+	// when the survivors already share a node id the pair fuses instead — the surviving
+	// side labels and position carry the shared node
 	spaceFold(reach, i) {
 		const n = reach.n;
 		if (n < 3 || i + 1 >= n) return false;
@@ -954,7 +970,7 @@ const SHORE = {
 			if (turn < 0) continue;
 			const ml = this.spanAcross(reach.leftX, reach.leftY, k - 1, k + 1);
 			const mr = this.spanAcross(reach.rightX, reach.rightY, k - 1, k + 1);
-			if (!(ml >= 0) || !(mr >= 0) || ml > hi || mr > hi) continue;
+			if (!(ml >= 0) || !(mr >= 0) || (ml > hi && mr > hi)) continue;
 			const merged = ml > mr ? ml : mr;
 			if (merged < bestSpan - 1e-9 || (merged <= bestSpan + 1e-9 && turn < bestTurn)) {
 				drop = k;
@@ -1580,32 +1596,95 @@ const SHORE = {
 		return c;
 	},
 
-	// the candidate retreats each bank by its own side's cut/fill; an inverted
+	// reach gate: the exact mirror of the bank probe plus the strict geometry checks
+	// it skips (crossings, self-crossings, width and face bounds). gain carries the
+	// probed step scale so the endpoint re-orthogonalization bakes the identical swing
+	// the commit will take — the gate must validate the state the hook will see.
+	// The candidate retreats each bank by its own side's cut/fill; an inverted
 	// cross-section, a crossing or lost coverage rejects the whole gain
-	candidateOk(reach) {
+	candidateOk(reach, gain) {
 		const n = reach.n;
 		if (!this.anyDelta(n)) return true;
 		const cand = this.candidateFor(reach);
 		const sim = this.sim;
 		const samples = reach.samples;
+		// exact mirror of moveBanks: pinned-gated width pair as opening, smoothed and
+		// capped migration pair as lateral shift, applied per bank
+		let shift = this.shiftScratch;
+		if (!shift || shift.length < n) shift = this.shiftScratch = new Float64Array(n);
+		for (let i = 0; i < n; i++) shift[i] = (sim.dnL[i] - sim.dnR[i]) * 0.5;
+		for (let pass = 0; pass < RIVER.MIGRATION_SMOOTH_PASSES; pass++) {
+			WATER.smoothDisplacement(shift, n);
+		}
+		const cap = WATER.MIGRATION_CAP;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
 			const nx = s.nx;
 			const ny = s.ny;
-			// a pinned knot bank takes no displacement, so the probe validates the
-			// geometry moveBanks will actually commit
-			const dwR = this.pinnedSide(reach, 0, i) ? 0 : sim.dwR[i];
-			const dwL = this.pinnedSide(reach, 1, i) ? 0 : sim.dwL[i];
-			const lx = reach.leftX[i] - nx * dwR;
-			const ly = reach.leftY[i] - ny * dwR;
-			const rx = reach.rightX[i] + nx * dwL;
-			const ry = reach.rightY[i] + ny * dwL;
+			const keepL = this.pinnedSide(reach, 0, i);
+			const keepR = this.pinnedSide(reach, 1, i);
+			// an anchored knot bank pair never moves, so it can never be the step's
+			// inversion: rejecting on it would deadlock every later step
+			if (keepL && keepR) continue;
+			const dwR = keepL ? 0 : sim.dwR[i];
+			const dwL = keepR ? 0 : sim.dwL[i];
+			const open = (dwL + dwR) * 0.5;
+			let lat = shift[i];
+			if (lat > cap) lat = cap;
+			else if (lat < -cap) lat = -cap;
+			const dl = keepL ? 0 : lat - open;
+			const dr = keepR ? 0 : lat + open;
+			let lx = reach.leftX[i] + nx * dl;
+			let ly = reach.leftY[i] + ny * dl;
+			let rx = reach.rightX[i] + nx * dr;
+			let ry = reach.rightY[i] + ny * dr;
+			// mirror of squareBanks: rotate the probed pair to the live normal at its
+			// own length around the probed midpoint (the commit's post-move s.x)
+			if (!keepL && !keepR) {
+				const len = Math.hypot(rx - lx, ry - ly);
+				if (len > 0) {
+					const half = len * 0.5;
+					const mx = (lx + rx) * 0.5;
+					const my = (ly + ry) * 0.5;
+					lx = mx - nx * half;
+					ly = my - ny * half;
+					rx = mx + nx * half;
+					ry = my + ny * half;
+				}
+			}
 			// pair inversion: the cross-section must not pass through itself along its normal
 			if ((rx - lx) * nx + (ry - ly) * ny < 0) return false;
 			cand.leftX[i] = lx;
 			cand.leftY[i] = ly;
 			cand.rightX[i] = rx;
 			cand.rightY[i] = ry;
+		}
+		// endpoint re-orthogonalization: the commit rotates the seeded mouth pair by
+		// this gain around its own midpoint, so the probe must bake the identical swing
+		// or the gate validates a state the hook never sees — the one-sided drift that
+		// cut a ring seam when the rotation ran full-gain outside any transaction
+		if (gain > 0) {
+			for (const i of [0, n - 1]) {
+				const dx = reach.rightX[i] - reach.leftX[i];
+				const dy = reach.rightY[i] - reach.leftY[i];
+				const len = Math.hypot(dx, dy);
+				if (!(len > 0)) continue;
+				const s = samples[i];
+				const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
+				const swing = theta * gain;
+				if (Math.abs(swing) < 1e-12) continue;
+				const cos = Math.cos(swing);
+				const sin = Math.sin(swing);
+				const ux = (dx * cos - dy * sin) / len;
+				const uy = (dx * sin + dy * cos) / len;
+				const half = len * 0.5;
+				const cx = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+				const cy = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+				cand.leftX[i] = cx - ux * half;
+				cand.leftY[i] = cy - uy * half;
+				cand.rightX[i] = cx + ux * half;
+				cand.rightY[i] = cy + uy * half;
+			}
 		}
 		return this.validateCand(reach, cand, false) === '';
 	},
@@ -1638,18 +1717,34 @@ const SHORE = {
 		}
 	},
 
-	// each bank applies its own side's net cut/fill along the section normal — the side's
-	// `dw` booking (`dwL` on the +n bank, `dwR` on the −n bank) — so outer-bank erosion
-	// retreats one bank and fill advances the other, migrating the loop instead of
-	// widening it as a mirror image; endpoints stay pinned for source/exit coverage
+	// bank motion mirrors the central (migrateReach, applyWidth) contract around the
+	// implicit midpoint: the width pair (dwL+dwR) opens the corridor half a bank at a
+	// time — bit-identical separation change to the old per-side retreat — while the
+	// migration pair (dnL−dnR)/2, the geometric cut asymmetry central's centerline
+	// moves by, shifts both banks laterally after the same 2 convex smoothing passes
+	// and step cap; the visible-volume dw booking alone is ~100x too small to migrate
+	// a corridor whose carves go mostly virtual; endpoints stay pinned for coverage
 	moveBanks(reach) {
 		const samples = reach.samples;
 		const n = reach.n;
+		if (n < 3) return;
+		let shift = this.shiftScratch;
+		if (!shift || shift.length < n) shift = this.shiftScratch = new Float64Array(n);
+		for (let i = 0; i < n; i++) {
+			const s = samples[i];
+			shift[i] = ((s.dnL || 0) - (s.dnR || 0)) * 0.5;
+		}
+		for (let pass = 0; pass < RIVER.MIGRATION_SMOOTH_PASSES; pass++) {
+			WATER.smoothDisplacement(shift, n);
+		}
+		const cap = WATER.MIGRATION_CAP;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
-			const outPlus = s.dwL || 0;
-			const outMinus = s.dwR || 0;
-			if (!outPlus && !outMinus) continue;
+			const open = ((s.dwL || 0) + (s.dwR || 0)) * 0.5;
+			let lat = shift[i];
+			if (lat > cap) lat = cap;
+			else if (lat < -cap) lat = -cap;
+			if (!open && !lat) continue;
 			// each knot bank stays anchored: the two reaches' copies of a shared id
 			// would otherwise drift apart and re-cross (or re-weld) every step
 			const keepL = this.pinnedSide(reach, 0, i);
@@ -1658,17 +1753,190 @@ const SHORE = {
 			this.facesDirty = true;
 			this.edgeGrid.dirty = true;
 			if (!keepL) {
-				reach.leftX[i] -= s.nx * outMinus;
-				reach.leftY[i] -= s.ny * outMinus;
-				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(outMinus) * Math.hypot(s.nx, s.ny));
+				const dl = lat - open;
+				reach.leftX[i] += s.nx * dl;
+				reach.leftY[i] += s.ny * dl;
+				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dl) * Math.hypot(s.nx, s.ny));
 			}
 			if (!keepR) {
-				reach.rightX[i] += s.nx * outPlus;
-				reach.rightY[i] += s.ny * outPlus;
-				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(outPlus) * Math.hypot(s.nx, s.ny));
+				const dr = lat + open;
+				reach.rightX[i] += s.nx * dr;
+				reach.rightY[i] += s.ny * dr;
+				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dr) * Math.hypot(s.nx, s.ny));
 			}
 			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+		}
+	},
+
+	// re-orthogonalize each cross-section to the live normal at the pair's own length:
+	// migration rotates the line but both bank moves run along the station's own
+	// normal, so the pair keeps its seed direction and shears away from n — near 90°
+	// the projection inverts and the transaction gate would refuse every step; rotating
+	// back around the midpoint preserves the corridor width exactly
+	squareBanks(reach) {
+		const samples = reach.samples;
+		const n = reach.n;
+		let moved = false;
+		let far = 0;
+		// interior only: the seeded endpoint pair re-orthogonalizes in squareEnds at
+		// the probed gain, so a mouth swing the gate cannot afford never lands here
+		for (let i = 1; i < n - 1; i++) {
+			const keepL = this.pinnedSide(reach, 0, i);
+			const keepR = this.pinnedSide(reach, 1, i);
+			if (keepL || keepR) continue;
+			const s = samples[i];
+			const dx = reach.rightX[i] - reach.leftX[i];
+			const dy = reach.rightY[i] - reach.leftY[i];
+			const len = Math.hypot(dx, dy);
+			if (!(len > 0)) continue;
+			const half = len * 0.5;
+			// rotate in place around the pair's own midpoint: interior mids equal s.x,
+			// an endpoint may have been slid by weld snapping and stays where it is
+			const cx = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+			const cy = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+			const lx = cx - s.nx * half;
+			const ly = cy - s.ny * half;
+			const rx = cx + s.nx * half;
+			const ry = cy + s.ny * half;
+			const md = Math.max(Math.hypot(lx - reach.leftX[i], ly - reach.leftY[i]),
+				Math.hypot(rx - reach.rightX[i], ry - reach.rightY[i]));
+			if (!md) continue;
+			moved = true;
+			far = Math.max(far, md);
+			reach.leftX[i] = lx;
+			reach.leftY[i] = ly;
+			reach.rightX[i] = rx;
+			reach.rightY[i] = ry;
+		}
+		if (moved) {
+			this.facesDirty = true;
+			this.edgeGrid.dirty = true;
+			this.weldStepMax = Math.max(this.weldStepMax, far);
+		}
+	},
+
+	// the seeded endpoint pair never re-orthogonalizes on its own, so the trapezoid it
+	// forms with the migrating first station twists until the corner edges cross and
+	// the gate refuses every gain; rotate the pair toward the live normal around its
+	// own midpoint by the probed/accepted gain — gain scaling is what lets the gate
+	// shrink the swing whenever it would cut nearby geometry (a ring seam), where a
+	// full-gain rotation would bake the cut unvalidated. Midpoint stays put: source
+	// and exit coverage is anchor position, not corner orientation
+	squareEnds(reach, gain) {
+		if (!(gain > 0)) return;
+		const samples = reach.samples;
+		const n = reach.n;
+		if (n < 3) return;
+		let moved = false;
+		let far = 0;
+		for (const i of [0, n - 1]) {
+			const keepL = this.pinnedSide(reach, 0, i);
+			const keepR = this.pinnedSide(reach, 1, i);
+			if (keepL || keepR) continue;
+			const s = samples[i];
+			const dx = reach.rightX[i] - reach.leftX[i];
+			const dy = reach.rightY[i] - reach.leftY[i];
+			const len = Math.hypot(dx, dy);
+			if (!(len > 0)) continue;
+			const half = len * 0.5;
+			const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
+			const swing = theta * gain;
+			if (Math.abs(swing) < 1e-12) continue;
+			const cos = Math.cos(swing);
+			const sin = Math.sin(swing);
+			const ux = (dx * cos - dy * sin) / len;
+			const uy = (dx * sin + dy * cos) / len;
+			const cx = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+			const cy = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+			const lx = cx - ux * half;
+			const ly = cy - uy * half;
+			const rx = cx + ux * half;
+			const ry = cy + uy * half;
+			const md = Math.max(Math.hypot(lx - reach.leftX[i], ly - reach.leftY[i]),
+				Math.hypot(rx - reach.rightX[i], ry - reach.rightY[i]));
+			if (!md) continue;
+			moved = true;
+			far = Math.max(far, md);
+			reach.leftX[i] = lx;
+			reach.leftY[i] = ly;
+			reach.rightX[i] = rx;
+			reach.rightY[i] = ry;
+		}
+		if (moved) {
+			this.facesDirty = true;
+			this.edgeGrid.dirty = true;
+			this.weldStepMax = Math.max(this.weldStepMax, far);
+		}
+	},
+
+	// central's elastic pass translated onto explicit banks: displace the midpoint line
+	// with the shared weak forces, then carry both banks by the same amount so station
+	// zigzag dies without opening the corridor (a fold past ~90° inverts the pair and
+	// the transaction gate would then refuse every step)
+	elasticBanks(reach) {
+		const samples = reach.samples;
+		const n = reach.n;
+		if (n < 3) return;
+		let snap = this.elasticSnap;
+		if (!snap || snap.length < n * 2) snap = this.elasticSnap = new Float64Array(n * 2);
+		for (let i = 0; i < n; i++) {
+			snap[i] = samples[i].x;
+			snap[n + i] = samples[i].y;
+		}
+		// elastic runs after the transactional gate, so a force that would fold the
+		// corridor into a crossing has to undo itself: the gate can never retry it
+		let bankSnap = this.elasticBankSnap;
+		if (!bankSnap || bankSnap.length < n * 4) bankSnap = this.elasticBankSnap = new Float64Array(n * 4);
+		for (let i = 0; i < n; i++) {
+			bankSnap[i] = reach.leftX[i];
+			bankSnap[n + i] = reach.leftY[i];
+			bankSnap[2 * n + i] = reach.rightX[i];
+			bankSnap[3 * n + i] = reach.rightY[i];
+		}
+		WATER.elasticDisplace(reach);
+		let moved = false;
+		for (let i = 1; i < n - 1; i++) {
+			const keepL = this.pinnedSide(reach, 0, i);
+			const keepR = this.pinnedSide(reach, 1, i);
+			if (keepL || keepR) {
+				// an anchored knot keeps its midpoint: elastic must not slide the
+				// shared node out from under the reach that shares its id
+				samples[i].x = snap[i];
+				samples[i].y = snap[n + i];
+				continue;
+			}
+			const dx = samples[i].x - snap[i];
+			const dy = samples[i].y - snap[n + i];
+			if (!dx && !dy) continue;
+			moved = true;
+			reach.leftX[i] += dx;
+			reach.leftY[i] += dy;
+			reach.rightX[i] += dx;
+			reach.rightY[i] += dy;
+		}
+		if (moved && this.crosses(reach)) {
+			for (let i = 1; i < n - 1; i++) {
+				samples[i].x = snap[i];
+				samples[i].y = snap[n + i];
+				reach.leftX[i] = bankSnap[i];
+				reach.leftY[i] = bankSnap[n + i];
+				reach.rightX[i] = bankSnap[2 * n + i];
+				reach.rightY[i] = bankSnap[3 * n + i];
+			}
+			return;
+		}
+		if (moved) {
+			let far = 0;
+			for (let i = 1; i < n - 1; i++) {
+				const dx = samples[i].x - snap[i];
+				const dy = samples[i].y - snap[n + i];
+				if (!dx && !dy) continue;
+				far = Math.max(far, Math.hypot(dx, dy));
+			}
+			this.facesDirty = true;
+			this.edgeGrid.dirty = true;
+			this.weldStepMax = Math.max(this.weldStepMax, far);
 		}
 	},
 
@@ -1694,7 +1962,7 @@ const SHORE = {
 			map.heights = shadow.heights;
 			map.reserve = shadow.reserve;
 			this.simulate(map, reach, dnMax, step, opts, depositRate, gains, 1 / (1 << attempt));
-			if (this.candidateOk(reach)) {
+			if (this.candidateOk(reach, 1 / (1 << attempt))) {
 				gain = 1 / (1 << attempt);
 				break;
 			}
@@ -1719,6 +1987,9 @@ const SHORE = {
 		WATER.applyWidth(reach);
 		LAW.updateReach(reach);
 		this.moveBanks(reach);
+		this.squareBanks(reach);
+		this.squareEnds(reach, gain);
+		this.elasticBanks(reach);
 	},
 
 	resetLedger() {
