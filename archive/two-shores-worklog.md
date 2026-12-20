@@ -131,3 +131,18 @@
 - validation: L0 all, L1 ×3, L2 24 + dom_smoke, scans clean; 300-step junction run
   sweepOps 0, faces 4, JQ 0.02, conservation 9.8e-15. shores.js 1278 (~2× guideline,
   this-coupled — extraction next round). next: rebuild faces only while dirty.
+
+13. 2026-12-18 seed joins self-crossing expansions: user saw no connection where segments
+- report: pasted Copy-river output (central-only) with wMax 6.3 / kappa 0.554 and expected a
+  detached part to connect into a closed loop at segment intersections; speed 0 while viewing.
+- diagnosis: reproduced seed 7 headlessly — central reaches 3 (78/18/15) at step 10087, but
+  Two shores seeded only the two loops: half-width 3.1 > bend radius 1.8 makes the main
+  corridor's offset curve self-cross, and seed dropped the whole river (crosses → continue).
+- fix (shores seed): drop only zero-arc curves; weld → spacing → sweep now run on the
+  candidate before commit, so tight-bend pinches and loop-over-channel contacts join into
+  shared nodes; commit still rejects if any reach crosses, returning the previous state.
+- plan line: self-crossing expansions are kept and joined before commit, not dropped.
+- fixtures: hairpin w5/r1.5 seeds crossing-free; flow seed pins 3-of-4 + seed-welded
+  junction contacts + zero-arc-only rejection; geometry/flow L1 pass.
+- validation: L0, L1 ×4, L2 fails=0 + dom_smoke, scans clean; repro SEEDED 3 of 3 with
+  sweep 3 / welds 35 / sweepLeft 0 / candFail 0 over 8000 steps. next: faces while dirty.

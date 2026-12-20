@@ -105,14 +105,15 @@ for (let k = 0; k < 10; k++) SHORE.step(map, 1, { recycle: false });
 assert.equal(pinched.samples.length, pinched.n, 'stepping keeps sections aligned after the weld');
 assertConserved('post-weld basin closes');
 
-// every source curve expands: dry curves get the minimum corridor while zero-arc and
-// crossing curves drop without leaving stale geometry behind
+// every source curve expands: dry curves get the minimum corridor, zero-arc curves
+// drop, and a crossing expansion joins its pinches before commit
 const wetCurve = mkReach(11, [[8, 4], [8, 8], [8, 12]], 4, 0.02);
 const dryCurve = mkReach(12, [[20, 4], [20, 10], [20, 16]], 0, 0);
 const zeroCurve = mkReach(13, [[24, 8], [24, 8], [24, 8]], 4, 0);
 const badCurve = mkReach(14, [[2, 2], [10, 10], [2, 10], [10, 2]], 3, 0);
 SHORE.seed({ reaches: [wetCurve, dryCurve, zeroCurve, badCurve] }, 0);
-assert.equal(SHORE.current.reaches.length, 2, 'wet and dry curves expand; zero-arc and crossing curves drop');
+assert.equal(SHORE.current.reaches.length, 3, 'wet, dry and crossing curves expand; only zero-arc drops');
+assert.equal(SHORE.crosses(SHORE.current.reaches.find(r => r.id === 14)), false, 'the crossing expansion commits joined');
 const wetLoop = SHORE.current.reaches.find(r => r.id === 11);
 const dryLoop = SHORE.current.reaches.find(r => r.id === 12);
 assert.ok(wetLoop, 'the wet curve expands');
@@ -131,7 +132,7 @@ close(drySpanAfter, SHORE.DRY_WIDTH, 'the dry corridor never moves while steppin
 assertConserved('multi-curve basin closes');
 // a fully rejected seed replaces state instead of keeping the old geometry
 const before = SHORE.current;
-SHORE.seed({ reaches: [badCurve, zeroCurve] }, 0);
+SHORE.seed({ reaches: [zeroCurve] }, 0);
 assert.notEqual(SHORE.current, before, 'a fully rejected seed replaces state, never stale');
 assert.equal(SHORE.current.reaches.length, 0, 'only rejected curves yield an empty shore set');
 
@@ -143,7 +144,16 @@ const jA = mkReach(21, [[8, 0], [8, 2], [8, 4], [8, 6], [8, 8]], 4, 0.02);
 const jB = mkReach(22, [[4, 5], [6, 5], [8, 5], [10, 5]], 4, 0.02);
 SHORE.seed({ reaches: [jA, jB] }, 0.25);
 assert.equal(SHORE.current.reaches.length, 2, 'both junction curves seed');
-assert.ok(SHORE.weldPass(SHORE.WELD) >= 2, 'the pass welds the cross-reach contacts');
+// seed's own passes join the crossing corridors, so the contact is already shared
+const jr = SHORE.current.reaches;
+const idsB = new Set();
+for (let i = 0; i < jr[1].n; i++) { idsB.add(jr[1].idL[i]); idsB.add(jr[1].idR[i]); }
+let shared = 0;
+for (let i = 0; i < jr[0].n; i++) {
+	if (idsB.has(jr[0].idL[i])) shared++;
+	if (idsB.has(jr[0].idR[i])) shared++;
+}
+assert.ok(shared >= 2, 'seed joins the cross-reach contacts');
 assert.equal(SHORE.weldPass(SHORE.WELD), 0, 'welded contacts never re-fire');
 const firstFlux = SHORE.step(map, 1, { recycle: false });
 assert.ok(firstFlux.faces >= 1, 'shared node ids extract junction faces');

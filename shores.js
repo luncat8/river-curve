@@ -1238,9 +1238,9 @@ const SHORE = {
 				rightY[i] = s.y + s.ny * half;
 			}
 			const pair = this.resamplePair(leftX, leftY, rightX, rightY, spacing, wets);
-			// one bad source curve must not poison the seed: a zero-arc or self-crossing
-			// loop is dropped and the remaining curves commit fresh, never stale
-			if (!(pair.length > 1e-12) || this.crosses(pair)) continue;
+			// one bad source curve must not poison the seed: a zero-arc curve is dropped
+			// and the remaining curves commit fresh, never stale
+			if (!(pair.length > 1e-12)) continue;
 			pair.id = from.id;
 			pair.discharge = from.discharge === undefined ? RIVER.DISCHARGE : from.discharge;
 			pair.roughness = from.roughness === undefined ? RIVER.ROUGHNESS : from.roughness;
@@ -1268,6 +1268,15 @@ const SHORE = {
 			reaches.push(pair);
 		}
 		const candidate = { reaches };
+		// a wide channel's offset curve crosses itself where a tight bend turns inside
+		// the half-width: run the topology passes on the candidate so those pinches and
+		// any loop-over-channel contacts join into shared nodes before commit checks it
+		const prev = this.current;
+		this.current = candidate;
+		this.weldPass(this.WELD);
+		this.spacingPass();
+		this.sweepPass();
+		this.current = prev;
 		if (!this.commit(candidate)) return this.current;
 		WATER.seedSediment(this.current, fraction);
 		this.resetLedger();

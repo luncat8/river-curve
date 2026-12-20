@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 // classic-script order arrives as globals; welds section the loop through RIVER
 global.MAP = require('../map.js');
 global.LAW = require('../law.js');
+global.WATER = require('../water.js');
 global.CURVE = require('../curve.js');
 global.RIVER = require('../river.js');
 const SHORE = require('../shores.js');
@@ -357,4 +358,23 @@ assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
 	}
 	assert.ok(joined, 'the crossing becomes a shared node on the loop');
 }
+
+// a hairpin wider than its bend radius expands into a self-crossing corridor:
+// seed keeps it and joins the pinches instead of dropping the whole river
+function seedWideHairpin() {
+	const samples = [];
+	for (let x = -10; x <= 0; x += 2) samples.push({ x, y: 0, w: 5 });
+	for (let a = -60; a <= 90; a += 30) {
+		const rad = a * Math.PI / 180;
+		samples.push({ x: 1.5 * Math.cos(rad), y: 1.5 + 1.5 * Math.sin(rad), w: 5 });
+	}
+	for (let x = -2; x >= -10; x -= 2) samples.push({ x, y: 3, w: 5 });
+	CURVE.updateNormals(samples);
+	const seeded = SHORE.seed({ reaches: [{ id: 3, discharge: 0.02, roughness: 0.04, samples }] }, 0);
+	assert.ok(seeded, 'the wide hairpin seeds');
+	assert.equal(seeded.reaches.length, 1, 'a self-crossing expansion is not dropped');
+	assert.equal(SHORE.crosses(seeded.reaches[0]), false, 'seed joins the pinches before commit');
+	assert.equal(SHORE.findCrossing(seeded.reaches), null, 'no proper crossing survives seed');
+}
+seedWideHairpin();
 console.log('shore_geometry_fixtures=pass');
