@@ -238,6 +238,13 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	assert.ok(switchedK > 0.02, `switched scene boots with curvature (${switchedK.toFixed(3)})`);
 	vm.runInContext("setScene('nope')", scope);
 	assert.equal(vm.runInContext('APP.sceneId', scope), 'curved', 'an unknown scene id is ignored');
+	// geometric join scenes: two seeded centerlines each, selected like any other scene
+	vm.runInContext("setScene('cross')", scope);
+	assert.equal(vm.runInContext('APP.sceneId', scope), 'cross', 'selector switches to the cross scene');
+	assert.equal(vm.runInContext('APP.scene.river.reaches.length', scope), 2, 'cross scene builds two centerlines');
+	vm.runInContext("setScene('rings')", scope);
+	assert.equal(vm.runInContext('APP.sceneId', scope), 'rings', 'selector switches to the rings scene');
+	assert.equal(vm.runInContext('APP.scene.river.reaches.length', scope), 2, 'rings scene builds two centerlines');
 }
 
 console.log('preset_scene_fixtures=pass');

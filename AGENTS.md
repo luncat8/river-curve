@@ -53,7 +53,7 @@ getObj().data().action()
 - keep this map updated when ownership changes:
 	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
 	law.js     — owns the law constants (`REF_DISCHARGE`) and the rates of one section (`flowScale`, `capacity`, `saturation`, `erosionDrive`, `depositionBudget`). edit for rate formulas, thresholds, turn damping.
-	bed.js     — owns the connection-map minimum path and the monotone initial channel dig. edit for path search rules, grade floor, channel band width.
+	bed.js     — owns the connection-map minimum path, the monotone initial channel dig and the geometric scene path builders (cross, rings). edit for path search rules, grade floor, channel band width, scene shapes.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
 	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.

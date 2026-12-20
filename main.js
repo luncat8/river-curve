@@ -17,6 +17,8 @@ const APP = {
 	presets: {
 		curved: { amplitude: 16, wavelength: 120 },
 		wave: { amplitude: 0, wavelength: 120, drop: 0.08, noise: 0, seedAmplitude: 0, baseQ: 0.01, stepQ: 0.06, view: 'q', banks: true },
+		cross: { shape: 'cross', noise: 0, seedAmplitude: 0 },
+		rings: { shape: 'rings', noise: 0, seedAmplitude: 0 },
 	},
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
@@ -361,7 +363,12 @@ function buildWorld() {
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
 	MAP.generate(APP.map, APP.seed, noise);
-	if (preset) {
+	let shapePaths = null;
+	if (preset && preset.shape) {
+		shapePaths = preset.shape === 'rings' ? BED.ringPaths(APP.map) : BED.crossPaths(APP.map);
+		APP.path = shapePaths[0];
+		for (let p = 0; p < shapePaths.length; p++) BED.dig(APP.map, shapePaths[p], RIVER.BAND);
+	} else if (preset) {
 		const amp = preset.amplitude * (sz.nx / MAP.NX);
 		const wave = preset.wavelength * (sz.ny / MAP.NY);
 		APP.path = BED.curvePath(APP.map, amp, wave, drop);
@@ -373,7 +380,39 @@ function buildWorld() {
 	const prevSeedAmp = RIVER.SEED_AMPLITUDE;
 	if (preset && preset.seedAmplitude !== undefined) RIVER.SEED_AMPLITUDE = preset.seedAmplitude;
 	try {
-		APP.scene.river = RIVER.create(APP.map, APP.path);
+		if (shapePaths) {
+			const combined = { reaches: [] };
+			for (let p = 0; p < shapePaths.length; p++) {
+				const one = RIVER.create(APP.map, shapePaths[p]);
+				for (let r = 0; r < one.reaches.length; r++) {
+					const reach = one.reaches[r];
+					// scene shapes are exact: a uniform channel width keeps the join
+					// geometry testable instead of following local slope spikes
+					for (let i = 0; i < reach.samples.length; i++) {
+						const sample = reach.samples[i];
+						sample.w = 2;
+						sample.wRef = 2;
+						sample.wExcess = 0;
+					}
+					// a self-meeting path grades its own head away at the seam, so a
+					// zero-head ring gets the source discharge directly and still runs
+					const last = reach.samples.length - 1;
+					if (reach.samples[0].wl <= reach.samples[last].wl) {
+						for (let i = 0; i < reach.samples.length; i++) {
+							const sample = reach.samples[i];
+							sample.q = reach.discharge;
+							sample.qBase = reach.discharge;
+							sample.qRef = reach.discharge;
+						}
+					}
+					RIVER.buildFootprints(APP.map, reach);
+					combined.reaches.push(reach);
+				}
+			}
+			APP.scene.river = combined;
+		} else {
+			APP.scene.river = RIVER.create(APP.map, APP.path);
+		}
 	} finally {
 		RIVER.SEED_AMPLITUDE = prevSeedAmp;
 	}
@@ -795,6 +834,8 @@ function wire() {
 			{ id: 'default', label: 'Default' },
 			{ id: 'curved', label: 'Curved' },
 			{ id: 'wave', label: 'Wave' },
+			{ id: 'cross', label: 'Cross' },
+			{ id: 'rings', label: 'Rings' },
 		],
 		onInput: setScene,
 	});

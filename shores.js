@@ -686,6 +686,7 @@ const SHORE = {
 		this.sweepJ = new Int32Array(cap);
 		this.sweepIdA = new Int32Array(cap);
 		this.sweepIdB = new Int32Array(cap);
+		this.sweepMouth = new Uint8Array(cap);
 		this.sweepCap = cap;
 	},
 
@@ -701,7 +702,10 @@ const SHORE = {
 		for (let guard = 0; guard < 64; guard++) {
 			const hit = this.findCrossing(list);
 			if (!hit) break;
-			if (this.resolveCrossing(list, hit)) total++;
+			const done = hit.m1 || hit.m2
+				? this.resolveMouth(list, hit)
+				: this.resolveCrossing(list, hit);
+			if (done) total++;
 			else skip.add(hit.key);
 		}
 		return total;
@@ -712,7 +716,7 @@ const SHORE = {
 		for (let r = 0; r < list.length; r++) {
 			const reach = list[r];
 			if (!reach.idL || !reach.idR || !reach.samples || reach.n < 2) continue;
-			this.ensureSweep(count + 2 * (reach.n - 1));
+			this.ensureSweep(count + 2 * (reach.n - 1) + 2);
 			for (let side = 0; side < 2; side++) {
 				const xs = side === 0 ? reach.leftX : reach.rightX;
 				const ys = side === 0 ? reach.leftY : reach.rightY;
@@ -725,11 +729,36 @@ const SHORE = {
 					this.sweepR[count] = r;
 					this.sweepS[count] = side;
 					this.sweepJ[count] = j;
+					this.sweepMouth[count] = 0;
 					this.sweepIdA[count] = ids[j];
 					this.sweepIdB[count] = ids[j + 1];
 					count++;
 				}
 			}
+			// mouth chords join the polygon: a cross-reach contact through a mouth is
+			// invisible unless the sweep scans them like any other edge
+			this.sweepX1[count] = reach.rightX[0];
+			this.sweepY1[count] = reach.rightY[0];
+			this.sweepX2[count] = reach.leftX[0];
+			this.sweepY2[count] = reach.leftY[0];
+			this.sweepR[count] = r;
+			this.sweepS[count] = 0;
+			this.sweepJ[count] = 0;
+			this.sweepMouth[count] = 1;
+			this.sweepIdA[count] = reach.idR[0];
+			this.sweepIdB[count] = reach.idL[0];
+			count++;
+			this.sweepX1[count] = reach.leftX[reach.n - 1];
+			this.sweepY1[count] = reach.leftY[reach.n - 1];
+			this.sweepX2[count] = reach.rightX[reach.n - 1];
+			this.sweepY2[count] = reach.rightY[reach.n - 1];
+			this.sweepR[count] = r;
+			this.sweepS[count] = 0;
+			this.sweepJ[count] = reach.n - 1;
+			this.sweepMouth[count] = 1;
+			this.sweepIdA[count] = reach.idL[reach.n - 1];
+			this.sweepIdB[count] = reach.idR[reach.n - 1];
+			count++;
 		}
 		const cell = RIVER.SAMPLE_SPACING * 2;
 		const buckets = this.sweepBuckets;
@@ -794,18 +823,20 @@ const SHORE = {
 						const k2 = bA < bB ? bA + '_' + bB : bB + '_' + bA;
 						const key = k1 < k2 ? k1 + '|' + k2 : k2 + '|' + k1;
 						if (this.sweepSkip.has(key)) continue;
-						hit.r1 = this.sweepR[i];
-						hit.s1 = this.sweepS[i];
-						hit.j1 = this.sweepJ[i];
-						hit.t1 = t;
-						hit.r2 = this.sweepR[j];
-						hit.s2 = this.sweepS[j];
-						hit.j2 = this.sweepJ[j];
-						hit.t2 = u;
-						hit.x = ax + px * t;
-						hit.y = ay + py * t;
-						hit.key = key;
-						return hit;
+					hit.r1 = this.sweepR[i];
+					hit.s1 = this.sweepS[i];
+					hit.j1 = this.sweepJ[i];
+					hit.t1 = t;
+					hit.m1 = this.sweepMouth[i] === 1;
+					hit.r2 = this.sweepR[j];
+					hit.s2 = this.sweepS[j];
+					hit.j2 = this.sweepJ[j];
+					hit.t2 = u;
+					hit.m2 = this.sweepMouth[j] === 1;
+					hit.x = ax + px * t;
+					hit.y = ay + py * t;
+					hit.key = key;
+					return hit;
 					}
 				}
 			}
@@ -878,6 +909,30 @@ const SHORE = {
 		bOther[p2] = this.nextId++;
 		this.applySpace(reachA, candA);
 		if (!same) this.applySpace(reachB, candB);
+		return true;
+	},
+
+	// a mouth chord is a fixed cross-section with no station to split, so only the
+	// bank side takes the new station: its node lands on the mouth and the overpass
+	// becomes a contact the weld can later share
+	resolveMouth(list, hit) {
+		if (hit.m1 && hit.m2) return false;
+		const fromFirst = !!hit.m1;
+		const reach = list[fromFirst ? hit.r2 : hit.r1];
+		const side = fromFirst ? hit.s2 : hit.s1;
+		const j = fromFirst ? hit.j2 : hit.j1;
+		const t = fromFirst ? hit.t2 : hit.t1;
+		if (!reach || !reach.idL || !reach.idR || !reach.samples) return false;
+		const cand = this.spaceClone(reach);
+		this.insertStation(cand, side, j, t, hit.x, hit.y);
+		const fresh = this.sectionLerp(reach.samples[j], reach.samples[j + 1], t);
+		cand.samples.splice(j + 1, 0, fresh);
+		fresh.x = (cand.leftX[j + 1] + cand.rightX[j + 1]) * 0.5;
+		fresh.y = (cand.leftY[j + 1] + cand.rightY[j + 1]) * 0.5;
+		cand.idL = this.growIds(cand.idL, j + 1);
+		cand.idR = this.growIds(cand.idR, j + 1);
+		if (!this.candOk(reach, cand)) return false;
+		this.applySpace(reach, cand);
 		return true;
 	},
 
@@ -1286,22 +1341,21 @@ const SHORE = {
 			section.load = 0;
 			pair.samples[i] = section;
 		}
-		// closed-source ends share the loop seam: copy the last cross-section onto the
-		// first so the seam coincides instead of X-crossing where no pass can split it
-		if (from.closed) {
-			const k = pair.n - 1;
-			const gap = Math.hypot(
-				(pair.leftX[0] + pair.rightX[0] - pair.leftX[k] - pair.rightX[k]) * 0.5,
-				(pair.leftY[0] + pair.rightY[0] - pair.leftY[k] - pair.rightY[k]) * 0.5);
-			const width = Math.hypot(pair.leftX[0] - pair.rightX[0], pair.leftY[0] - pair.rightY[0]);
-			if (gap < width) {
-				pair.leftX[0] = pair.leftX[k];
-				pair.leftY[0] = pair.leftY[k];
-				pair.rightX[0] = pair.rightX[k];
-				pair.rightY[0] = pair.rightY[k];
-				pair.samples[0].x = pair.samples[k].x;
-				pair.samples[0].y = pair.samples[k].y;
-			}
+		// closed or adjacent ends share the loop seam: copy the last cross-section
+		// onto the first so the ends coincide instead of X-crossing where no pass
+		// can split it — adjacency is one resample step, never id or reach identity
+		const k = pair.n - 1;
+		const gap = Math.hypot(
+			(pair.leftX[0] + pair.rightX[0] - pair.leftX[k] - pair.rightX[k]) * 0.5,
+			(pair.leftY[0] + pair.rightY[0] - pair.leftY[k] - pair.rightY[k]) * 0.5);
+		const width = Math.hypot(pair.leftX[0] - pair.rightX[0], pair.leftY[0] - pair.rightY[0]);
+		if (gap < width && (from.closed || gap < spacing)) {
+			pair.leftX[0] = pair.leftX[k];
+			pair.leftY[0] = pair.leftY[k];
+			pair.rightX[0] = pair.rightX[k];
+			pair.rightY[0] = pair.rightY[k];
+			pair.samples[0].x = pair.samples[k].x;
+			pair.samples[0].y = pair.samples[k].y;
 		}
 		CURVE.measureSpacing(pair.samples);
 		return pair;

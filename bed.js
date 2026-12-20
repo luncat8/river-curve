@@ -123,6 +123,44 @@ const BED = {
 		return Int32Array.from(cells);
 	},
 
+	// two straight channels crossing at the map center: the plus-shape join scene
+	crossPaths(map) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const sx = nx >> 1;
+		const sy = ny >> 1;
+		const vertical = new Int32Array(ny);
+		for (let y = 0; y < ny; y++) vertical[y] = sx + y * nx;
+		const horizontal = new Int32Array(nx);
+		for (let x = 0; x < nx; x++) horizontal[x] = x + sy * nx;
+		return [vertical, horizontal];
+	},
+
+	// concentric circles one channel apart — a corridor width each, so the seeded
+	// rings touch along both banks and weld into one circular river
+	ringPaths(map) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const cx = (nx - 1) * 0.5;
+		const cy = (ny - 1) * 0.5;
+		const scale = Math.min(nx, ny) / 64;
+		const ring = (radius) => {
+			const steps = Math.max(32, Math.round(2 * Math.PI * radius));
+			const cells = [];
+			for (let k = 0; k < steps; k++) {
+				const a = 2 * Math.PI * k / steps;
+				const x = Math.round(cx + radius * Math.cos(a));
+				const y = Math.round(cy + radius * Math.sin(a));
+				const cell = x + y * nx;
+				if (cell !== cells[cells.length - 1]) cells.push(cell);
+			}
+			cells.push(cells[0]);
+			return Int32Array.from(cells);
+		};
+		const inner = Math.round(18 * scale);
+		return [ring(inner), ring(inner + 2)];
+	},
+
 	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
 	dig(map, path, halfBand) {
 		const nx = map.nx;
