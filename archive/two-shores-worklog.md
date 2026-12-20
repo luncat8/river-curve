@@ -159,3 +159,15 @@
 - validation: L0, L1 ×4, L2 fails=0 + dom_smoke, scans clean; repro: 3 of 3 seeded,
   all-pairs strict crossings 0 (mouth chords included), main n=109 span 1.11–6.21
   area 460 stable 8000 steps, dry loop area 0 → 37. next: rebuild faces only while dirty.
+
+15. 2026-12-18 sweep no longer skips id-shared pairs: user reported intersected shores
+- not merging; variant scan (seeds at central 2000..13906, +500 steps each) found the
+  class: welded ring×main edges share ids, bank motion drifts them apart, they then
+  strictly cross — findCrossing's id-equality skip hid them (4 at switch 8000, 5 at 13906).
+- fix (shores): drop the id-equality skip; adjacency is geometric — the t/u endpoint
+  margin already excludes pairs meeting at a shared node, which is what the plan means
+  by "skip segments sharing a node" (ids drift, positions do not lie).
+- validation: L0, L1 ×4, L2 fails=0 + dom_smoke, scans clean; variant scan now 0 strict
+  crossings at every switch time (seed and +500); @8000: sweep 7 ops in the first 100
+  steps then flat (no churn), weld 25, candFail 0, reaches 118/26 stable.
+  next: rebuild faces only while dirty.

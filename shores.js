@@ -773,8 +773,6 @@ const SHORE = {
 						const aB = this.sweepIdB[i];
 						const bA = this.sweepIdA[j];
 						const bB = this.sweepIdB[j];
-						// segments sharing a node are adjacent at a junction, never crossing
-						if (aA === bA || aA === bB || aB === bA || aB === bB) continue;
 						const ax = this.sweepX1[i];
 						const ay = this.sweepY1[i];
 						const px = this.sweepX2[i] - ax;
