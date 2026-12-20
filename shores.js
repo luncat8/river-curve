@@ -3,6 +3,7 @@
 
 const SHORE = {
 	current: null,
+	facesDirty: true,
 	// node ids are born once per geometry and retire only when a merge consumes them
 	nextId: 0,
 	// contact distance in cells: below it a node rests on a foreign edge instead of passing it
@@ -251,6 +252,7 @@ const SHORE = {
 	},
 
 	applyGeometry(reach, cand) {
+		this.facesDirty = true;
 		reach.leftX = cand.leftX;
 		reach.leftY = cand.leftY;
 		reach.rightX = cand.rightX;
@@ -960,7 +962,10 @@ const SHORE = {
 			if (!samples || samples.length < 2) continue;
 			RIVER.refresh(map, reach, reach.routeQ !== undefined);
 		}
-		SHOREFACES.extract(list, this.nextId, this.WELD);
+		if (this.facesDirty) {
+			SHOREFACES.extract(list, this.nextId, this.WELD);
+			this.facesDirty = false;
+		}
 		const flux = SHOREFACES.route(list, this.WELD);
 		out.faces = flux.faces;
 		out.junctionQ = flux.q;
@@ -1184,6 +1189,7 @@ const SHORE = {
 			const outPlus = s.dwL || 0;
 			const outMinus = s.dwR || 0;
 			if (!outPlus && !outMinus) continue;
+			this.facesDirty = true;
 			reach.leftX[i] -= s.nx * outMinus;
 			reach.leftY[i] -= s.ny * outMinus;
 			reach.rightX[i] += s.nx * outPlus;
@@ -1262,6 +1268,7 @@ const SHORE = {
 
 	seed(river, fraction) {
 		const source = river && river.reaches;
+		this.facesDirty = true;
 		if (!source || !source.length) {
 			this.current = null;
 			this.resetLedger();

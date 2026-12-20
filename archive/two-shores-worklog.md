@@ -186,3 +186,12 @@
 - validation: L0, L1 ×4, L2 fails=0 + dom_smoke; rings after 300 steps: 0 strict,
   n 454→96 (un-swept mouth contacts re-split each step), shared 89; cross shared 20,
   wet center. next: rebuild faces only while dirty.
+
+17. 2026-12-20 face extraction is now dirty-only
+- changed: shores.js invalidates cached face topology on scene replacement, committed bank
+  motion, and accepted topology geometry; SHORE.step extracts only after invalidation.
+- changed: shore_faces_dirty_test covers first extraction, clean reuse, and bank-motion rebuild.
+- decision: flow heads/Q are refreshed on every route; only topology and mouth geometry are
+  cached, since those are the expensive part that changes only with bank geometry.
+- validation: L0, L1 ×4, L2 27/27, including dom_smoke; diff --check clean.
+- next: profile long two-shores runs and reduce repeated topology churn around joined mouths.
