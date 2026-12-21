@@ -102,8 +102,15 @@ for (let r = 0; r < reaches.length; r++) {
 			(b.rightY[i] + b.rightY[i + 1]) * 0.5 - (b.leftY[i] + b.leftY[i + 1]) * 0.5);
 	}
 	if (!b.seam) {
-		push(2, n - 1, b.leftX[n - 1], b.leftY[n - 1], b.rightX[n - 1], b.rightY[n - 1], 1, 0);
-		push(3, 0, b.rightX[0], b.rightY[0], b.leftX[0], b.leftY[0], 1, 0);
+		// probe along the channel axis like render.shoreEdges: a fixed direction
+		// points into a vertical mouth and hides a chord the renderer draws
+		const s = b.samples;
+		const ex = s ? s[n - 1].x - s[n - 2].x : 0;
+		const ey = s ? s[n - 1].y - s[n - 2].y : 0;
+		push(2, n - 1, b.leftX[n - 1], b.leftY[n - 1], b.rightX[n - 1], b.rightY[n - 1], ex, ey);
+		const sx = s ? s[0].x - s[1].x : 0;
+		const sy = s ? s[0].y - s[1].y : 0;
+		push(3, 0, b.rightX[0], b.rightY[0], b.leftX[0], b.leftY[0], sx, sy);
 	}
 }
 

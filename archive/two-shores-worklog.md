@@ -304,3 +304,47 @@
   swing mouths into it; kEff=NaN persists at transient zero-span stations (bendCurvature clamps,
   local pause only).
 - next: none — meander investigation closed; deferred optimisation stays deferred.
+
+25. 2026-12-21 wrong merge shores: carried-snap refusal, right-angle weld guard, whole-pair knot pins
+- diagnosis: previous agent's "rings@3000=0 after relaxation" did not reproduce — measured 14
+  unmatched endpoints (first corruption at step 1907), cross 2, curved 2; their perf numbers
+  (3.04/2.93/1.05 ms/step) do not reproduce either — the relaxed base itself measures
+  4.20/4.68/1.56 on this machine. Chain: weld endpoint snap onto a foreign edge endpoint the mover
+  already carries (r1.s1 station 2 t=1.000) → self-loop of shared-id stations → spaceFold's
+  sharedNode blocks every drop → outline V/h/V flip pairs can't match (2 gaps per frozen jut);
+  moveBanks then sheared the free bank of half-anchored knots (per-side pinnedSide) around the
+  anchored copy into 2.0-2.9 rad juts that later welds shared and froze for good.
+- changed: shores.js — weld() refuses a snap whose mover already carries the target (geometric
+  0.25 floor away from the three neighbouring stations + snap-branch id check): 'carried'.
+  newKink()/kinkSide() beside bankReversed(): a weld whose snap folds its own bank past a right
+  angle is refused before applyWeld — the donated shared id would make the kink unfordable.
+  bankReversed() is now a right-angle test (dot < 0, squared zero-span guard); reversed() = section
+  hairpin (foldable > 2) OR bank past right angle. moveBanks skips the whole cross-section when
+  either bank's id is shared (was: per-side, skip only when both) — half anchoring let the free
+  bank shear around the pinned copy; candidateOk mirror and commitSim's dw booking follow the same
+  whole-pair rule (mirror must match commit exactly: a `||` moveBanks with an `&&` mirror
+  over-validates a motion the commit never makes).
+- changed: experiments/shore_join_audit.js — mouth chords probe along the channel axis
+  (s[n-1]-s[n-2] / s[0]-s[1]); hardcoded (1,0) misreported ring mouths as gaps. shore_spike_diag
+  flaps() detector wired into report().
+- validation: L0 on every edit; L2 29/29 (all experiments/*_test.js + dom_smoke +
+  weld_index_bench flag=0); audit progression TOL=0.12 — rings 500/1000/1500/2000/3000/5000 all 0
+  (base: 0/0/0/4/14/…), cross 500/3000 both 0, curved both 0, visible+raw crossings 0 at every
+  checkpoint; rejected=0 all scenes; ms/step rings 4.12, cross 4.15, curved 1.56 (base
+  4.20/4.68/1.56 — no regression); final PNGs visually continuous at rings 3000/5000 and cross 3000.
+- decisions: the kink guard belongs on the weld path only — putting it in validateCand made
+  evolveBanks reject (513 kink failures, cross window frozen at rejected=500/500) because a
+  junction legitimately wants turns at the threshold; evolve-side kinks stay unshared and the next
+  spacing pass folds them, so creation needs no guard. Right angle (π/2) is the bank line because
+  measured free stations never exceed 1.5 rad in any scene — every sharper turn was a shared-knot
+  shear artifact, and the outline probe slips under juts sharper than ~1.98 rad. Keep the relaxed
+  spacing gate (strict leaves permanent >hi edges).
+- pitfalls: both-or-nothing pinning boxes free neighbours into min<lo pairs the fold cannot drop —
+  rings spacing churn 0→487 ops/window (accepted: ms_step flat, the same split≈fold churn is
+  pre-existing in cross 2657 and curved 429 on the base); fold/split at one index alternating is
+  motion-vs-topology limit cycle, not a single bad pair; WELDCTX fmt hardcodes b.lx/b.ly so chains
+  disagree with dup coords (WELD line itself is trustworthy); hand-computed probe raycasts were
+  wrong twice — trust polyContains/DETAIL only; probe scripts live in /tmp, not the repo.
+- next: watch the rings spacing churn if ms_step ever regresses (candidate: relax whole-pair pinning
+  to a turn-aware rule); the audit's 0.2-offset section-secant probe could be re-derived from edge
+  normals if shared-knot juts ever return.

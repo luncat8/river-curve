@@ -737,13 +737,35 @@ const SHORE = {
 		}
 		const reachB = list[best.r];
 		const split = !best.endpoint;
+		const edgeIds = best.side === 0 ? reachB.idL : reachB.idR;
 		// a snap whose mover already shares the target id is topology-complete: re-applying
 		// it would spin the pass guard while ids and geometry stay put
-		if (!split) {
-			const edgeIds = best.side === 0 ? reachB.idL : reachB.idR;
-			if (edgeIds && ids[station] === edgeIds[best.t === 0 ? best.j : best.j + 1]) {
-				out.reason = 'unchanged';
+		if (!split && edgeIds && ids[station] === edgeIds[best.t === 0 ? best.j : best.j + 1]) {
+			out.reason = 'unchanged';
+			return out;
+		}
+		// a hit that lands on a station this bank already carries would twin it: the
+		// loop that forms is fenced by shared-id protection and no fold can heal it,
+		// so a seam run lying on its own foreign edge refuses — the contact stays
+		// geometric and the fold pass merges the redundancy instead
+		const floor = RIVER.SAMPLE_SPACING * 0.125;
+		for (let k = 0; k < reachA.n; k++) {
+			if (k >= station - 1 && k <= station + 1) continue;
+			const dx = xs[k] - best.x;
+			const dy = ys[k] - best.y;
+			if (dx * dx + dy * dy < floor * floor) {
+				out.reason = 'carried';
 				return out;
+			}
+		}
+		if (!split && edgeIds) {
+			const adopt = edgeIds[best.t === 0 ? best.j : best.j + 1];
+			for (let k = 0; k < reachA.n; k++) {
+				if (k === station) continue;
+				if (reachA.idL[k] === adopt || reachA.idR[k] === adopt) {
+					out.reason = 'carried';
+					return out;
+				}
 			}
 		}
 		const candA = this.cloneGeometry(reachA);
@@ -773,6 +795,13 @@ const SHORE = {
 			this.validateCand(reachB, candB || reachB, split);
 		if (reason) {
 			out.reason = 'rejected-' + reason;
+			return out;
+		}
+		// a snap that folds its own bank past the reversal threshold would freeze
+		// behind the shared id the weld donates — no fold may consume it later, so
+		// the contact stays unshared until the fold pass straightens the bank
+		if (this.newKink(reachA, candA) >= 0) {
+			out.reason = 'rejected-kink';
 			return out;
 		}
 		this.applyWeld(reachA, reachB, candA, candB, side, station, best, split);
@@ -871,9 +900,40 @@ const SHORE = {
 	},
 
 	// a reversal turn is a hairpin tip whose spans can sit inside the [min, max] band,
-	// so span tests alone never fold it away
+	// so span tests alone never fold it away — a bank hairpins on its own when a weld
+	// drags a corner out of the run and the section line never shows it
 	reversed(reach, k) {
-		return RIVER.foldable(reach.samples, k) > 2;
+		if (RIVER.foldable(reach.samples, k) > 2) return true;
+		return this.bankReversed(reach.leftX, reach.leftY, k) ||
+			this.bankReversed(reach.rightX, reach.rightY, k);
+	},
+
+	// a bank edge pair turning past a right angle: free banks never turn that far
+	// on their own (junction corners are shared knots), and the outline probe slips
+	// under anything sharper, so both the fold and the weld guard use this line
+	bankReversed(xs, ys, k) {
+		if (k <= 0 || k + 1 >= xs.length) return false;
+		const ax = xs[k] - xs[k - 1];
+		const ay = ys[k] - ys[k - 1];
+		const bx = xs[k + 1] - xs[k];
+		const by = ys[k + 1] - ys[k];
+		if ((ax * ax + ay * ay) < 1e-18 || (bx * bx + by * by) < 1e-18) return false;
+		return ax * bx + ay * by < 0;
+	},
+
+	// first station where the candidate folds a bank back and the original did not;
+	// index-aligned only, so it pairs with validateCand's non-split path
+	newKink(original, cand) {
+		const n = cand.leftX.length;
+		let k = this.kinkSide(original.leftX, original.leftY, cand.leftX, cand.leftY, n);
+		return k >= 0 ? k : this.kinkSide(original.rightX, original.rightY, cand.rightX, cand.rightY, n);
+	},
+
+	kinkSide(ox, oy, cx, cy, n) {
+		for (let k = 1; k + 1 < n; k++) {
+			if (this.bankReversed(cx, cy, k) && !this.bankReversed(ox, oy, k)) return k;
+		}
+		return -1;
 	},
 
 	bankSpan(xs, ys, i) {
@@ -1780,11 +1840,10 @@ const SHORE = {
 			const keepL = this.pinnedSide(reach, 0, i);
 			const keepR = this.pinnedSide(reach, 1, i);
 			// an anchored knot bank pair never moves, so it can never be the step's
-			// inversion: rejecting on it would deadlock every later step
-			if (keepL && keepR) continue;
-			const dwR = keepL ? 0 : sim.dwR[i];
-			const dwL = keepR ? 0 : sim.dwL[i];
-			let open = (dwL + dwR) * 0.5;
+			// inversion: rejecting on it would deadlock every later step. Exact
+			// mirror of moveBanks' whole-pair skip
+			if (keepL || keepR) continue;
+			let open = (sim.dwR[i] + sim.dwL[i]) * 0.5;
 			// mirror of moveBanks' width pull: the gate runs before applyWidth, so the
 			// sample already carries the pre-carve width the commit will subtract dw from
 			if (samples[i].w > 0) {
@@ -1794,8 +1853,8 @@ const SHORE = {
 			let lat = shift[i];
 			if (lat > cap) lat = cap;
 			else if (lat < -cap) lat = -cap;
-			const dl = keepL ? 0 : lat - open;
-			const dr = keepR ? 0 : lat + open;
+			const dl = lat - open;
+			const dr = lat + open;
 			let lx = reach.leftX[i] + nx * dl;
 			let ly = reach.leftY[i] + ny * dl;
 			let rx = reach.rightX[i] + nx * dr;
@@ -1803,7 +1862,7 @@ const SHORE = {
 			// mirror of squareBanks: ease the probed pair toward the live normal by
 			// this attempt's gain. A full snap can cut a nearby merged bank even when
 			// the erosion displacement has been reduced to almost zero.
-			if (!keepL && !keepR) {
+			{
 				const dx = rx - lx;
 				const dy = ry - ly;
 				const len = Math.hypot(dx, dy);
@@ -1929,10 +1988,12 @@ const SHORE = {
 			}
 			s.dnL = sim.dnL[i];
 			s.dnR = sim.dnR[i];
-			// a pinned knot bank books no displacement: width state must follow the
-			// anchored geometry instead of drifting away from it
-			s.dwL = this.pinnedSide(reach, 1, i) ? 0 : sim.dwL[i];
-			s.dwR = this.pinnedSide(reach, 0, i) ? 0 : sim.dwR[i];
+			// a pinned knot pair books no displacement: width state must follow the
+			// anchored geometry instead of drifting away from it. Either side pinned
+			// freezes the whole cross-section, matching moveBanks' pair skip
+			const frozen = this.pinnedSide(reach, 0, i) || this.pinnedSide(reach, 1, i);
+			s.dwL = frozen ? 0 : sim.dwL[i];
+			s.dwR = frozen ? 0 : sim.dwR[i];
 		}
 	},
 
@@ -1978,24 +2039,23 @@ const SHORE = {
 			else if (lat < -cap) lat = -cap;
 			if (Math.abs(open) < 1e-12 && !lat) continue;
 			// each knot bank stays anchored: the two reaches' copies of a shared id
-			// would otherwise drift apart and re-cross (or re-weld) every step
+			// would otherwise drift apart and re-cross (or re-weld) every step. Half
+			// anchoring is worse than either extreme — the free bank shears around
+			// the pinned copy into a jut whose ends are both shared, and no fold may
+			// consume it, so one shared id freezes the whole pair
 			const keepL = this.pinnedSide(reach, 0, i);
 			const keepR = this.pinnedSide(reach, 1, i);
-			if (keepL && keepR) continue;
+			if (keepL || keepR) continue;
 			this.facesDirty = true;
 			this.edgeGrid.dirty = true;
-			if (!keepL) {
-				const dl = lat - open;
-				reach.leftX[i] += s.nx * dl;
-				reach.leftY[i] += s.ny * dl;
-				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dl) * Math.hypot(s.nx, s.ny));
-			}
-			if (!keepR) {
-				const dr = lat + open;
-				reach.rightX[i] += s.nx * dr;
-				reach.rightY[i] += s.ny * dr;
-				this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dr) * Math.hypot(s.nx, s.ny));
-			}
+			const dl = lat - open;
+			reach.leftX[i] += s.nx * dl;
+			reach.leftY[i] += s.ny * dl;
+			this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dl) * Math.hypot(s.nx, s.ny));
+			const dr = lat + open;
+			reach.rightX[i] += s.nx * dr;
+			reach.rightY[i] += s.ny * dr;
+			this.weldStepMax = Math.max(this.weldStepMax, Math.abs(dr) * Math.hypot(s.nx, s.ny));
 			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
 		}

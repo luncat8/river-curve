@@ -34,9 +34,35 @@ let stepNo = 0;
 let known = new Set();
 const key = (f) => f.r + '.' + f.side + '.' + f.i + '.' + f.j;
 let catching = false;
+// bank-only hairpin: a turn the section line never takes, so reversed() misses it
+function flaps() {
+	const list = SHORE.current ? SHORE.current.reaches : [];
+	const found = [];
+	for (let r = 0; r < list.length; r++) {
+		const b = list[r];
+		if (!b.idL || b.n < 3) continue;
+		for (const side of [0, 1]) {
+			const xs = side === 0 ? b.leftX : b.rightX;
+			const ys = side === 0 ? b.leftY : b.rightY;
+			for (let k = 1; k + 1 < b.n; k++) {
+				const ax = xs[k] - xs[k - 1];
+				const ay = ys[k] - ys[k - 1];
+				const bx = xs[k + 1] - xs[k];
+				const by = ys[k + 1] - ys[k];
+				const la = Math.hypot(ax, ay);
+				const lb = Math.hypot(bx, by);
+				if (la < 1e-9 || lb < 1e-9) continue;
+				const cos = (ax * bx + ay * by) / (la * lb);
+				if (cos > 0) continue;
+				found.push({ r, side, i: k, j: k, d: Math.acos(Math.max(-1, Math.min(1, cos))), x: xs[k], y: ys[k] });
+			}
+		}
+	}
+	return found;
+}
 const report = (op, args) => {
 	if (catching) return;
-	const now = dups();
+	const now = dups().concat(flaps());
 	const fresh = now.filter(f => !known.has(key(f)));
 	if (!fresh.length) return;
 	catching = true;
@@ -75,27 +101,28 @@ SHORE.weld = function (reachIndex, side, station, tolerance) {
 	return r;
 };
 const origApply = SHORE.applyWeld;
-SHORE.applyWeld = function (reachA, reachB, candA, candB, sideA, station, moved, best, split) {
+SHORE.applyWeld = function (reachA, reachB, candA, candB, sideA, station, best, split) {
 	const r = origApply.apply(this, arguments);
 	if (weldCtx.before && process.env.WELDCTX) {
 		const ctx = weldCtx.before;
 		const list = this.current.reaches;
 		const ra = list.indexOf(reachA);
+		const rb = list.indexOf(reachB);
 		const b = ctx.snap[ra];
 		if (b && b.n <= reachA.n + 2) {
-			const lo = Math.max(0, Math.min(ctx.station, moved, best.j) - 3);
-			const hi = Math.min(reachA.n, Math.max(ctx.station, moved, best.j) + 5);
+			const lo = Math.max(0, Math.min(ctx.station, best.j) - 3);
+			const hi = Math.min(reachA.n, Math.max(ctx.station, best.j) + 6);
 			const fmt = (xs, ys, n) => {
 				const out = [];
 				for (let k = lo; k < Math.min(n, hi); k++) out.push(k + ':(' + xs[k].toFixed(2) + ',' + ys[k].toFixed(2) + ')');
 				return out.join(' ');
 			};
-			console.log('WELD step=' + stepNo + ' rA=' + ra + ' same=' + (reachA === reachB) +
-				' side=' + sideA + ' station=' + ctx.station + ' moved=' + moved +
-				' best.j=' + best.j + ' t=' + best.t.toFixed(2) + ' split=' + split +
+			console.log('WELD step=' + stepNo + ' rA=' + ra + ' rB=' + rb +
+				' side=' + sideA + ' station=' + ctx.station +
+				' best.j=' + best.j + ' t=' + best.t.toFixed(3) + ' split=' + !!split +
 				' hit=(' + best.x.toFixed(2) + ',' + best.y.toFixed(2) + ')');
-			console.log('  before ' + fmt(b.lx, b.ly, b.n));
-			console.log('  after  ' + fmt(reachA.leftX, reachA.leftY, reachA.n));
+			console.log('  A before ' + fmt(b.lx, b.ly, b.n));
+			console.log('  A after  ' + fmt(reachA.leftX, reachA.leftY, reachA.n));
 		}
 	}
 	return r;
