@@ -847,17 +847,16 @@ const SHORE = {
 		if (!reach.idL || !reach.idR || !reach.samples || reach.n < 3) return 0;
 		const lo = RIVER.SAMPLE_SPACING * 0.5;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
-		const floor = this.halfFloor();
 		const cap = reach.n * 4 + 64;
 		let ops = 0;
 		let i = 0;
 		while (i + 1 < reach.n && ops < cap) {
 			const l = this.bankSpan(reach.leftX, reach.leftY, i);
 			const r = this.bankSpan(reach.rightX, reach.rightY, i);
-			// a split of a sheared pair would push the short bank under the fold floor
-			// and set split and fold chasing each other every pass; skip until the fold
-			// side evens the pair
-			if (Math.max(l, r) > hi && Math.min(l, r) >= 2 * floor) {
+			// The split clamps each bank's half-span above the fold floor, so even a
+			// sheared pair is safe to refine here: the follow-up fold cannot immediately
+			// undo the split. Allowing this also lets folds heal weld-placed sub-lo edges.
+			if (Math.max(l, r) > hi) {
 				// both edges the split creates are stepped over: they may split only next pass
 				if (this.spaceSplit(reach, i)) ops++;
 				i += 2;
