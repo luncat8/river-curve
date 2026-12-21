@@ -83,13 +83,26 @@ for (let r = 0; r < reaches.length; r++) {
 	const b = reaches[r];
 	const n = b.n;
 	if (n < 2) continue;
+	// dry side on the edge's own normal — mirror of render.shoreEdge: the
+	// cross-section secant points across a curling bank's own water
 	const push = (side, i, ax, ay, bx, by, ux, uy) => {
-		const len = Math.hypot(ux, uy);
 		let visible = true;
-		if (len > 1e-12) {
-			const px = (ax + bx) * 0.5 + (ux / len) * 0.2;
-			const py = (ay + by) * 0.5 + (uy / len) * 0.2;
-			visible = open(px, py);
+		const dx = bx - ax;
+		const dy = by - ay;
+		const elen = Math.hypot(dx, dy);
+		if (elen > 1e-12) {
+			const mx = (ax + bx) * 0.5;
+			const my = (ay + by) * 0.5;
+			const nx = -dy / elen * 0.2;
+			const ny = dx / elen * 0.2;
+			const inA = inside(reaches[r], mx + nx, my + ny);
+			const inB = inside(reaches[r], mx - nx, my - ny);
+			if (inA && inB) visible = false;
+			else if (inA !== inB) visible = open(mx + (inA ? -nx : nx), my + (inA ? -ny : ny));
+			else {
+				const len = Math.hypot(ux, uy);
+				if (len > 1e-12) visible = open(mx + (ux / len) * 0.2, my + (uy / len) * 0.2);
+			}
 		}
 		edges.push({ r, side, i, ax, ay, bx, by, visible });
 	};

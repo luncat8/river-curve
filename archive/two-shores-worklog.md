@@ -348,3 +348,31 @@
 - next: watch the rings spacing churn if ms_step ever regresses (candidate: relax whole-pair pinning
   to a turn-aware rule); the audit's 0.2-offset section-secant probe could be re-derived from edge
   normals if shared-knot juts ever return.
+
+## 26. default@10000 acceptance: self-approach buffer + validation grid + station cap
+- changed: shores.js — segmentCrosses(eps): proximity violation iff gap in [WELD*0.5, eps),
+  shared-coincident-endpoint pairs (weld nodes) exempt, exact test unchanged; SELF_EPS=0.4 on
+  candidateOk/spacingOk/reroutePinch/elasticBanks, crosses() default back to exact (commit/seed/tests
+  keep the historical contract, seed commits at eps 0). validation grid: buildValidGrid/validCell/
+  validRange/gridPairs with prefix sums — crosses/firstCrossing walk midpoint cells (cell=2*SAMPLE,
+  query bbox+maxLen+eps) instead of O(n^2) pairs; pairs joined by <0.5*SAMPLE boundary path
+  (micro-edges, join stubs) run exact only. spaceReach: split gate min>=2*floor, fold min<lo,
+  CAP_N=150 folds the longest pair when n runs away.
+- changed: render.js shoreEdge dual-normal probe (mid +/- 0.2 * edge normal, 4 call sites pass r);
+  experiments/shore_join_audit.js mirrors it.
+- validation: L0 every edit; L2 29/29; grid-vs-brute equivalence 39 checks 0 bad (4 scenes +
+  synthetics); audit default 5000/10000/15000 = 0/0/0 (base: 6@10000), rings/cross/curved
+  500/3000 all 0; profile default 15000: ms/step 1.16 -> plateau 3-7 (win29 3.1), n pinned 150,
+  rejected 0 all windows (base: 41.6@win19 climbing, n->290); 4 renders visually continuous.
+- decisions: the buffer owns only the dead zone [0.25, 0.4) — deeper pairs belong to the pinch
+  machinery, blocking them froze shore_pinch outright; short-boundary-path pairs are local squiggles
+  the outline crosses continuously (the cross scene's 0.036 join stubs froze 600/600 steps without
+  the exemption); spacing must use the same buffer as evolution — OP_EPS let spacing create a
+  0.3998 neck that candidateOk then refused in every inheriting candidate (pinch scene last window
+  640/640 rejected, eroded 0); CAP_N bounds the squareBanks split-parity net that ran n 59 -> 290.
+- pitfalls: env-guard bisection must patch the candidateOk mirror AND commit together — NO_SQ's
+  freeze was a mirror mismatch, not evidence squaring is needed; /tmp snapshots restored over newer
+  work twice (grid lost twice) — snapshot forward only; a zero-filled Int32 head makes empty grid
+  cells walk edge 0 forever (use -1); crosses() must stay exact by default — tests encode it.
+- next: churn still oscillates with squareBanks' along-arc slide (split~fold 50-1500 ops/window,
+  win23 spike 6.7 ms/step) — candidate: span-neutral squaring or turn-aware pinning.

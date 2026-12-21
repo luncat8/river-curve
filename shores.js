@@ -8,6 +8,14 @@ const SHORE = {
 	nextId: 0,
 	// contact distance in cells: below it a node rests on a foreign edge instead of passing it
 	WELD: 0.5,
+	// non-adjacent edges of one corridor polygon may not come closer than this:
+	// below it the outline probe cannot tell the dry side from across the gap
+	SELF_EPS: 0.4,
+	// station ceiling per reach: the shear cycle nets splits over folds, so
+	// without a bound n grows through the whole run (59 -> 290 measured) and
+	// the O(n) checks scale with it. Above this, spaceReach folds the longest
+	// pair first
+	CAP_N: 150,
 	// weld-scan farness slack: a station whose nearest edge lies beyond WELD + slack is
 	// marked far and skipped until cumulative bank motion could close the gap (the scan
 	// uses true point-to-segment distances without changing contact snapping)
@@ -76,12 +84,68 @@ const SHORE = {
 		return i < bank.n ? bank.leftY[i] : bank.rightY[2 * bank.n - 1 - i];
 	},
 
-	segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy) {
+	segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy, eps = 0) {
 		const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 		const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
 		const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
 		const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
-		return abC * abD < -1e-12 && cdA * cdB < -1e-12;
+		if (abC * abD < -1e-12 && cdA * cdB < -1e-12) return true;
+		if (!(eps > 0)) return false;
+		// a pair meeting at a coincident endpoint is a shared weld node, not an
+		// approach: the weld machinery sections the outline there (audits read
+		// clean through those joins), and the exact test above still catches a
+		// true crossing through the node. Neck pairs of independent chains never
+		// share a vertex, so they stay guarded
+		const nodeTol = 1e-6;
+		if ((Math.abs(ax - cx) < nodeTol && Math.abs(ay - cy) < nodeTol) ||
+			(Math.abs(ax - dx) < nodeTol && Math.abs(ay - dy) < nodeTol) ||
+			(Math.abs(bx - cx) < nodeTol && Math.abs(by - cy) < nodeTol) ||
+			(Math.abs(bx - dx) < nodeTol && Math.abs(by - dy) < nodeTol)) return false;
+		// near-touch counts as contact for the candidate gate: a hairpin whose
+		// legs close below the outline probe's reach curls into a loop whose
+		// outer arc needs three stations per inner one — a shear the paired
+		// sections can never sample (churn) and whose coincident arms break the
+		// outline (unmatched endpoints). Exact callers keep eps = 0
+		const minx1 = ax < bx ? ax : bx;
+		const maxx1 = ax > bx ? ax : bx;
+		const miny1 = ay < by ? ay : by;
+		const maxy1 = ay > by ? ay : by;
+		const minx2 = cx < dx ? cx : dx;
+		const maxx2 = cx > dx ? cx : dx;
+		const miny2 = cy < dy ? cy : dy;
+		const maxy2 = cy > dy ? cy : dy;
+		const gapX = (minx1 > minx2 ? minx1 : minx2) - (maxx1 < maxx2 ? maxx1 : maxx2);
+		if (gapX > eps) return false;
+		const gapY = (miny1 > miny2 ? miny1 : miny2) - (maxy1 < maxy2 ? maxy1 : maxy2);
+		if (gapY > eps) return false;
+		// the buffer owns only the dead zone above the pinch range: pairs
+		// closer than WELD*0.5 are pinches, and the pinch machinery (weld,
+		// reroute) owns those — blocking them here froze the pinch scenes
+		// outright, while leaving 0.25-0.4 unguarded lets necks close where
+		// neither the probes nor the pinch detectors can see them
+		const gap = this.segGap(ax, ay, bx, by, cx, cy, dx, dy);
+		return gap < eps && gap >= this.WELD * 0.5;
+	},
+
+	// non-crossing segment distance: the closest of the four endpoint legs
+	segGap(ax, ay, bx, by, cx, cy, dx, dy) {
+		return Math.min(
+			this.ptSeg(ax, ay, cx, cy, dx, dy),
+			this.ptSeg(bx, by, cx, cy, dx, dy),
+			this.ptSeg(cx, cy, ax, ay, bx, by),
+			this.ptSeg(dx, dy, ax, ay, bx, by));
+	},
+
+	ptSeg(px, py, ax, ay, bx, by) {
+		const dx = bx - ax;
+		const dy = by - ay;
+		const len2 = dx * dx + dy * dy;
+		let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+		if (t < 0) t = 0;
+		else if (t > 1) t = 1;
+		const ex = px - (ax + dx * t);
+		const ey = py - (ay + dy * t);
+		return Math.sqrt(ex * ex + ey * ey);
 	},
 
 	crossesSeam(bank) {
@@ -106,26 +170,138 @@ const SHORE = {
 		return false;
 	},
 
-	crosses(bank) {
-		if (bank.seam) return this.crossesSeam(bank);
+	// validation grid scratch for crosses/firstCrossing: one midpoint cell list
+	// over the polygon's loop edges, rebuilt per call. candidateOk runs the scan
+	// dozens of times per step and the raw pair count is quadratic in n — that
+	// product (retries x n²) is what made long default-scene runs decay to
+	// 40+ ms/step while a grid walk stays linear
+	validGrid: { head: new Int32Array(0), next: new Int32Array(0), prefix: new Float64Array(0), minX: 0, minY: 0, cell: 4, gw: 0, gh: 0, maxLen: 0 },
+
+	buildValidGrid(bank) {
 		const count = 2 * bank.n;
+		const G = this.validGrid;
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		let maxLen = 0;
+		if (G.prefix.length < count + 1) G.prefix = new Float64Array(count + 2);
+		G.prefix[0] = 0;
+		for (let i = 0; i < count; i++) {
+			const x = this.loopX(bank, i);
+			const y = this.loopY(bank, i);
+			if (x < minX) minX = x;
+			if (x > maxX) maxX = x;
+			if (y < minY) minY = y;
+			if (y > maxY) maxY = y;
+			const j = (i + 1) % count;
+			const dx = this.loopX(bank, j) - x;
+			const dy = this.loopY(bank, j) - y;
+			const len = Math.sqrt(dx * dx + dy * dy);
+			if (len > maxLen) maxLen = len;
+			G.prefix[i + 1] = G.prefix[i] + len;
+		}
+		const cell = RIVER.SAMPLE_SPACING * 2;
+		const gw = Math.max(1, Math.floor((maxX - minX) / cell) + 1);
+		const gh = Math.max(1, Math.floor((maxY - minY) / cell) + 1);
+		const cells = gw * gh;
+		if (G.head.length < cells) G.head = new Int32Array(cells);
+		if (G.next.length < count) G.next = new Int32Array(count * 2);
+		// -1 terminates the walks: 0 is a valid edge id, a zero-filled head
+		// would chain empty cells into edge 0's self-loop
+		G.head.fill(-1, 0, cells);
+		G.minX = minX;
+		G.minY = minY;
+		G.cell = cell;
+		G.gw = gw;
+		G.gh = gh;
+		G.maxLen = maxLen;
+		for (let i = 0; i < count; i++) {
+			const i1 = (i + 1) % count;
+			const mx = (this.loopX(bank, i) + this.loopX(bank, i1)) * 0.5;
+			const my = (this.loopY(bank, i) + this.loopY(bank, i1)) * 0.5;
+			const c = this.validCell(mx, my);
+			G.next[i] = G.head[c];
+			G.head[c] = i;
+		}
+		return G;
+	},
+
+	validCell(x, y) {
+		const G = this.validGrid;
+		let cx = Math.floor((x - G.minX) / G.cell);
+		let cy = Math.floor((y - G.minY) / G.cell);
+		if (cx < 0) cx = 0;
+		else if (cx >= G.gw) cx = G.gw - 1;
+		if (cy < 0) cy = 0;
+		else if (cy >= G.gh) cy = G.gh - 1;
+		return cy * G.gw + cx;
+	},
+
+	// cell range covering (x, y) bbox grown by margin; results in validX0..validY1
+	validRange(G, minX, minY, maxX, maxY, margin) {
+		let x0 = Math.floor((minX - margin - G.minX) / G.cell);
+		let x1 = Math.floor((maxX + margin - G.minX) / G.cell);
+		let y0 = Math.floor((minY - margin - G.minY) / G.cell);
+		let y1 = Math.floor((maxY + margin - G.minY) / G.cell);
+		if (x0 < 0) x0 = 0;
+		if (y0 < 0) y0 = 0;
+		if (x1 >= G.gw) x1 = G.gw - 1;
+		if (y1 >= G.gh) y1 = G.gh - 1;
+		this.validX0 = x0;
+		this.validX1 = x1;
+		this.validY0 = y0;
+		this.validY1 = y1;
+	},
+
+	// walk every vertex-disjoint edge pair the brute scan would test, through the
+	// grid: pairs (i, j) with j > i, skipping j === i + 1 and the start chord's
+	// (0, count - 1) — identical coverage to the i/(i + 2) double loop
+	gridPairs(bank, eps, onPair) {
+		const count = 2 * bank.n;
+		const G = this.buildValidGrid(bank);
+		const margin = G.maxLen + eps;
+		const total = G.prefix[count];
+		// pairs joined by a short boundary hop (a micro-edge or a join stub
+		// between them) are local squiggles the outline crosses continuously —
+		// the exact test still applies, only the wide proximity buffer does not.
+		// Necks and hairpins separate along a long boundary path on both sides
+		// and stay guarded
+		const pathTol = RIVER.SAMPLE_SPACING * 0.5;
 		for (let i = 0; i < count; i++) {
 			const i1 = (i + 1) % count;
 			const ax = this.loopX(bank, i);
 			const ay = this.loopY(bank, i);
 			const bx = this.loopX(bank, i1);
 			const by = this.loopY(bank, i1);
-			for (let j = i + 2; j < count; j++) {
-				if (i === 0 && j === count - 1) continue;
-				const j1 = (j + 1) % count;
-				const cx = this.loopX(bank, j);
-				const cy = this.loopY(bank, j);
-				const dx = this.loopX(bank, j1);
-				const dy = this.loopY(bank, j1);
-				if (this.segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy)) return true;
+			this.validRange(G,
+				ax < bx ? ax : bx, ay < by ? ay : by,
+				ax > bx ? ax : bx, ay > by ? ay : by, margin);
+			for (let gy = this.validY0; gy <= this.validY1; gy++) {
+				// walk each cell of the range: head indices are per-cell
+				for (let gx = this.validX0; gx <= this.validX1; gx++) {
+					for (let j = G.head[gy * G.gw + gx]; j >= 0; j = G.next[j]) {
+						if (j <= i) continue;
+						if (j === i + 1) continue;
+						if (i === 0 && j === count - 1) continue;
+						const j1 = (j + 1) % count;
+						const fwd = G.prefix[j] - G.prefix[i + 1];
+						const bwd = total - G.prefix[j + 1] + G.prefix[i];
+						const pairEps = (fwd < bwd ? fwd : bwd) < pathTol ? 0 : eps;
+						if (onPair(ax, ay, bx, by,
+							this.loopX(bank, j), this.loopY(bank, j),
+							this.loopX(bank, j1), this.loopY(bank, j1), i, j, pairEps)) return true;
+					}
+				}
 			}
 		}
 		return false;
+	},
+
+	crosses(bank, eps = 0) {
+		if (bank.seam) return this.crossesSeam(bank);
+		return this.gridPairs(bank, eps, (ax, ay, bx, by, cx, cy, dx, dy, i, j, pairEps) =>
+			this.segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy, pairEps));
 	},
 
 	// first strict bank-edge intersection, reported in paired station coordinates so
@@ -161,21 +337,23 @@ const SHORE = {
 			if (i < count - 1) return { side: 1, at: count - 2 - i };
 			return { side: -1, at: 0 };
 		};
-		for (let i = 0; i < count; i++) {
-			const i1 = (i + 1) % count;
-			for (let j = i + 2; j < count; j++) {
-				if (i === 0 && j === count - 1) continue;
-				const j1 = (j + 1) % count;
-				if (!this.segmentCrosses(this.loopX(bank, i), this.loopY(bank, i),
-					this.loopX(bank, i1), this.loopY(bank, i1),
-					this.loopX(bank, j), this.loopY(bank, j),
-					this.loopX(bank, j1), this.loopY(bank, j1))) continue;
-				const a = edge(i);
-				const b = edge(j);
-				return { sideA: a.side, edgeA: a.at, sideB: b.side, edgeB: b.at };
-			}
-		}
-		return null;
+		// the grid walk yields i ascending like the brute scan: finish the first
+		// i that carries a hit (its smallest j wins) and stop at the next i
+		let hitI = -1;
+		let hitJ = -1;
+		this.gridPairs(bank, this.SELF_EPS, (ax, ay, bx, by, cx, cy, dx, dy, i, j, pairEps) => {
+			if (hitI >= 0 && i > hitI) return true;
+			if (!this.segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy, pairEps)) return false;
+			if (hitI < 0) {
+				hitI = i;
+				hitJ = j;
+			} else if (j < hitJ) hitJ = j;
+			return false;
+		});
+		if (hitI < 0) return null;
+		const a = edge(hitI);
+		const b = edge(hitJ);
+		return { sideA: a.side, edgeA: a.at, sideB: b.side, edgeB: b.at };
 	},
 
 	projectContact(px, py, ax, ay, bx, by, tolerance, out) {
@@ -202,10 +380,10 @@ const SHORE = {
 		return true;
 	},
 
-	commit(candidate) {
+	commit(candidate, eps = 0) {
 		if (!candidate || !candidate.reaches) return false;
 		for (let i = 0; i < candidate.reaches.length; i++) {
-			if (this.crosses(candidate.reaches[i])) return false;
+			if (this.crosses(candidate.reaches[i], eps)) return false;
 		}
 		this.current = candidate;
 		this.weldMove = this.weldSlack;
@@ -584,7 +762,9 @@ const SHORE = {
 	validateCand(original, cand, split) {
 		const grew = cand.leftX.length - original.n;
 		if (cand.leftX.length !== cand.rightX.length || grew !== (split ? 1 : 0)) return 'structure';
-		if (this.crosses(cand)) return 'crossing';
+		// the self-approach buffer guards the evolution gate; crosses() itself
+		// keeps the historical exact contract for commit, seed and tests
+		if (this.crosses(cand, this.SELF_EPS)) return 'crossing';
 		if (this.pinched(cand) && !this.pinched(original)) return 'pinch';
 		const last = cand.leftX.length - 1;
 		const oLast = original.n - 1;
@@ -876,16 +1056,45 @@ const SHORE = {
 		if (!reach.idL || !reach.idR || !reach.samples || reach.n < 3) return 0;
 		const lo = RIVER.SAMPLE_SPACING * 0.5;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		const floor = this.halfFloor();
 		const cap = reach.n * 4 + 64;
 		let ops = 0;
 		let i = 0;
 		while (i + 1 < reach.n && ops < cap) {
+			// squareBanks' rotation slides the two banks in opposite along-arc
+			// directions every accepted step: the stretch side splits, the
+			// squeeze side folds, and splits win the parity — n climbed 59 ->
+			// 290 by step 15000 and every O(n) check paid for it. Fold the
+			// longest pair while the count runs away; it is >= 2*lo by the
+			// trigger (or skipped), so its halves stay above lo and this never
+			// starts a fold-undo chase
+			if (reach.n > this.CAP_N) {
+				let bi = -1;
+				let bmax = -1;
+				for (let k = 0; k + 1 < reach.n; k++) {
+					const m = Math.max(this.bankSpan(reach.leftX, reach.leftY, k),
+						this.bankSpan(reach.rightX, reach.rightY, k));
+					if (m > bmax) {
+						bmax = m;
+						bi = k;
+					}
+				}
+				if (bi >= 0 && bmax >= 2 * lo && this.spaceFold(reach, bi)) {
+					ops++;
+					if (bi < i) i--;
+					continue;
+				}
+			}
 			const l = this.bankSpan(reach.leftX, reach.leftY, i);
 			const r = this.bankSpan(reach.rightX, reach.rightY, i);
-			// The split clamps each bank's half-span above the fold floor, so even a
-			// sheared pair is safe to refine here: the follow-up fold cannot immediately
-			// undo the split. Allowing this also lets folds heal weld-placed sub-lo edges.
-			if (Math.max(l, r) > hi) {
+			// a split of a sheared pair would push the short bank under the fold floor
+			// and set split and fold chasing each other every pass — the half-floor
+			// clamp cannot lift halves of a span below 2*floor back to the floor, and
+			// the default scene measured that chase at 13610 ops/window (41 ms/step
+			// and climbing). Skip until the fold side evens the pair: folds double the
+			// short span each pass, so a sheared pair converges to split-safe instead
+			// of oscillating, and a collapsed pair still reaches the fold below
+			if (Math.max(l, r) > hi && Math.min(l, r) >= 2 * floor) {
 				// both edges the split creates are stepped over: they may split only next pass
 				if (this.spaceSplit(reach, i)) ops++;
 				i += 2;
@@ -971,7 +1180,13 @@ const SHORE = {
 
 	spacingOk(original, cand) {
 		if (!this.candOk(original, cand)) return false;
-		return !this.crosses(cand) && (!this.pinched(cand) || this.pinched(original));
+		// the same buffer as evolution: spacing must not create a pair inside
+		// [WELD*0.5, SELF_EPS) either — candidateOk would then refuse every
+		// later step that inherits it and the reach freezes with no way back
+		// (the pinch test's 0.3998 neck). Folds whose chord lands in the
+		// buffer fail here and retry next pass; CAP_N keeps the station count
+		// bounded regardless
+		return !this.crosses(cand, this.SELF_EPS) && (!this.pinched(cand) || this.pinched(original));
 	},
 
 	applySpace(reach, cand) {
@@ -1652,7 +1867,7 @@ const SHORE = {
 		for (let attempt = 0; attempt < 4; attempt++) {
 			for (const s of samples) s.w = width;
 			const pair = this.expandCurve(recovered, RIVER.SAMPLE_SPACING);
-			if (pair && !this.pinched(pair) && !this.crosses(pair)) {
+			if (pair && !this.pinched(pair) && !this.crosses(pair, this.SELF_EPS)) {
 				for (const s of pair.samples) s.load = load / pair.n;
 				this.current.reaches[0] = pair;
 				this.facesDirty = true;
@@ -2212,7 +2427,7 @@ const SHORE = {
 			reach.rightX[i] += dx;
 			reach.rightY[i] += dy;
 		}
-		if (moved && this.crosses(reach)) {
+		if (moved && this.crosses(reach, this.SELF_EPS)) {
 			for (let i = 1; i < n - 1; i++) {
 				samples[i].x = snap[i];
 				samples[i].y = snap[n + i];
@@ -2344,8 +2559,13 @@ const SHORE = {
 		this.spacingPass();
 		this.sweepPass();
 		this.current = prev;
-		while (!this.commit(candidate)) {
-			const bad = candidate.reaches.findIndex(rr => this.crosses(rr));
+		// seed commits at eps 0: raw offsets of short or sharply bent source
+		// curves can sit inside the self-approach buffer before refinement has
+		// opened them, and the strict check would splice whole corridors that
+		// never truly cross. The evolve loop enforces the buffer from the first
+		// step on
+		while (!this.commit(candidate, 0)) {
+			const bad = candidate.reaches.findIndex(rr => this.crosses(rr, 0));
 			if (bad < 0) break;
 			candidate.reaches.splice(bad, 1);
 		}

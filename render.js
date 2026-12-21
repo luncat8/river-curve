@@ -858,12 +858,35 @@ const RENDER = {
 		return true;
 	},
 
-	// one boundary edge: probe the dry side, keep the edge only when no corridor covers it
-	shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by, ux, uy) {
-		const len = Math.sqrt(ux * ux + uy * uy);
-		if (len > 1e-12) {
-			const px = (ax + bx) * 0.5 + (ux / len) * 0.2;
-			const py = (ay + by) * 0.5 + (uy / len) * 0.2;
+	// one boundary edge: probe the dry side, keep the edge only when no corridor covers it.
+	// The dry side is found on the edge's own normal, not by pointing away from the other
+	// bank: a bank that curls back over itself (meander omega) aims that cross-section
+	// secant across its own water and the edge vanishes from the outline
+	shoreEdge(ctx, fit, reaches, count, r, ax, ay, bx, by, ux, uy) {
+		const dx = bx - ax;
+		const dy = by - ay;
+		const elen = Math.sqrt(dx * dx + dy * dy);
+		if (elen > 1e-12) {
+			const mx = (ax + bx) * 0.5;
+			const my = (ay + by) * 0.5;
+			const nx = -dy / elen * 0.2;
+			const ny = dx / elen * 0.2;
+			const inA = this.shoreInside(reaches[r], mx + nx, my + ny);
+			const inB = this.shoreInside(reaches[r], mx - nx, my - ny);
+			let px;
+			let py;
+			if (inA && inB) return;
+			if (inA !== inB) {
+				px = mx + (inA ? -nx : nx);
+				py = my + (inA ? -ny : ny);
+			} else {
+				// both probes overshot a corridor thinner than the probe: fall back
+				// to the cross-section secant the outline historically used
+				const len = Math.sqrt(ux * ux + uy * uy);
+				if (len <= 1e-12) return;
+				px = mx + (ux / len) * 0.2;
+				py = my + (uy / len) * 0.2;
+			}
 			if (!this.shoreOpen(reaches, count, px, py)) return;
 		}
 		ctx.moveTo(fit.x + ax * fit.scale, fit.y + ay * fit.scale);
@@ -882,7 +905,7 @@ const RENDER = {
 				const ay = bank.leftY[i];
 				const bx = bank.leftX[i + 1];
 				const by = bank.leftY[i + 1];
-				this.shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by,
+				this.shoreEdge(ctx, fit, reaches, count, r, ax, ay, bx, by,
 					(ax + bx) * 0.5 - (bank.rightX[i] + bank.rightX[i + 1]) * 0.5,
 					(ay + by) * 0.5 - (bank.rightY[i] + bank.rightY[i + 1]) * 0.5);
 			}
@@ -891,11 +914,11 @@ const RENDER = {
 			const s = bank.samples;
 			const ex = s ? s[n - 1].x - s[n - 2].x : 0;
 			const ey = s ? s[n - 1].y - s[n - 2].y : 0;
-			this.shoreEdge(ctx, fit, reaches, count,
+			this.shoreEdge(ctx, fit, reaches, count, r,
 				bank.leftX[n - 1], bank.leftY[n - 1], bank.rightX[n - 1], bank.rightY[n - 1], ex, ey);
 			const sx = s ? s[0].x - s[1].x : 0;
 			const sy = s ? s[0].y - s[1].y : 0;
-			this.shoreEdge(ctx, fit, reaches, count,
+			this.shoreEdge(ctx, fit, reaches, count, r,
 				bank.rightX[0], bank.rightY[0], bank.leftX[0], bank.leftY[0], sx, sy);
 		}
 		if (chain === 1 || chain === -1) {
@@ -904,7 +927,7 @@ const RENDER = {
 				const ay = bank.rightY[i];
 				const bx = bank.rightX[i + 1];
 				const by = bank.rightY[i + 1];
-				this.shoreEdge(ctx, fit, reaches, count, ax, ay, bx, by,
+				this.shoreEdge(ctx, fit, reaches, count, r, ax, ay, bx, by,
 					(ax + bx) * 0.5 - (bank.leftX[i] + bank.leftX[i + 1]) * 0.5,
 					(ay + by) * 0.5 - (bank.leftY[i] + bank.leftY[i + 1]) * 0.5);
 			}
