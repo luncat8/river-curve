@@ -65,6 +65,8 @@ const SHORE = {
 	sim: { mat: null, dep: null, dwL: null, dwR: null, dnL: null, dnR: null },
 	shadow: null,
 	candGeom: null,
+	bankScale: null,
+	candidateFailure: { reason: '', station: -1, crossing: null },
 
 	loopX(bank, i) {
 		return i < bank.n ? bank.leftX[i] : bank.rightX[2 * bank.n - 1 - i];
@@ -74,7 +76,38 @@ const SHORE = {
 		return i < bank.n ? bank.leftY[i] : bank.rightY[2 * bank.n - 1 - i];
 	},
 
+	segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy) {
+		const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+		const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+		const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+		const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+		return abC * abD < -1e-12 && cdA * cdB < -1e-12;
+	},
+
+	crossesSeam(bank) {
+		const n = bank.n;
+		for (let side = 0; side < 2; side++) {
+			const xs = side === 0 ? bank.leftX : bank.rightX;
+			const ys = side === 0 ? bank.leftY : bank.rightY;
+			for (let i = 0; i < n - 1; i++) {
+				for (let j = i + 2; j < n - 1; j++) {
+					if (i === 0 && j === n - 2) continue;
+					if (this.segmentCrosses(xs[i], ys[i], xs[i + 1], ys[i + 1],
+						xs[j], ys[j], xs[j + 1], ys[j + 1])) return true;
+				}
+			}
+		}
+		for (let i = 0; i < n - 1; i++) {
+			for (let j = 0; j < n - 1; j++) {
+				if (this.segmentCrosses(bank.leftX[i], bank.leftY[i], bank.leftX[i + 1], bank.leftY[i + 1],
+					bank.rightX[j], bank.rightY[j], bank.rightX[j + 1], bank.rightY[j + 1])) return true;
+			}
+		}
+		return false;
+	},
+
 	crosses(bank) {
+		if (bank.seam) return this.crossesSeam(bank);
 		const count = 2 * bank.n;
 		for (let i = 0; i < count; i++) {
 			const i1 = (i + 1) % count;
@@ -89,14 +122,60 @@ const SHORE = {
 				const cy = this.loopY(bank, j);
 				const dx = this.loopX(bank, j1);
 				const dy = this.loopY(bank, j1);
-				const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-				const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
-				const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
-				const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
-				if (abC * abD < -1e-12 && cdA * cdB < -1e-12) return true;
+				if (this.segmentCrosses(ax, ay, bx, by, cx, cy, dx, dy)) return true;
 			}
 		}
 		return false;
+	},
+
+	// first strict bank-edge intersection, reported in paired station coordinates so
+	// an evolution retry can damp only the local motion that creates the collision
+	firstCrossing(bank) {
+		const n = bank.n;
+		if (bank.seam) {
+			for (let side = 0; side < 2; side++) {
+				const xs = side === 0 ? bank.leftX : bank.rightX;
+				const ys = side === 0 ? bank.leftY : bank.rightY;
+				for (let i = 0; i < n - 1; i++) {
+					for (let j = i + 2; j < n - 1; j++) {
+						if (i === 0 && j === n - 2) continue;
+					if (this.segmentCrosses(xs[i], ys[i], xs[i + 1], ys[i + 1],
+						xs[j], ys[j], xs[j + 1], ys[j + 1]))
+							return { sideA: side, edgeA: i, sideB: side, edgeB: j };
+					}
+				}
+			}
+			for (let i = 0; i < n - 1; i++) {
+				for (let j = 0; j < n - 1; j++) {
+					if (this.segmentCrosses(bank.leftX[i], bank.leftY[i], bank.leftX[i + 1], bank.leftY[i + 1],
+						bank.rightX[j], bank.rightY[j], bank.rightX[j + 1], bank.rightY[j + 1]))
+						return { sideA: 0, edgeA: i, sideB: 1, edgeB: j };
+				}
+			}
+			return null;
+		}
+		const count = 2 * n;
+		const edge = (i) => {
+			if (i < n - 1) return { side: 0, at: i };
+			if (i === n - 1) return { side: -1, at: n - 1 };
+			if (i < count - 1) return { side: 1, at: count - 2 - i };
+			return { side: -1, at: 0 };
+		};
+		for (let i = 0; i < count; i++) {
+			const i1 = (i + 1) % count;
+			for (let j = i + 2; j < count; j++) {
+				if (i === 0 && j === count - 1) continue;
+				const j1 = (j + 1) % count;
+				if (!this.segmentCrosses(this.loopX(bank, i), this.loopY(bank, i),
+					this.loopX(bank, i1), this.loopY(bank, i1),
+					this.loopX(bank, j), this.loopY(bank, j),
+					this.loopX(bank, j1), this.loopY(bank, j1))) continue;
+				const a = edge(i);
+				const b = edge(j);
+				return { sideA: a.side, edgeA: a.at, sideB: b.side, edgeB: b.at };
+			}
+		}
+		return null;
 	},
 
 	projectContact(px, py, ax, ay, bx, by, tolerance, out) {
@@ -456,6 +535,9 @@ const SHORE = {
 			leftY: Float64Array.from(reach.leftY),
 			rightX: Float64Array.from(reach.rightX),
 			rightY: Float64Array.from(reach.rightY),
+			idL: Int32Array.from(reach.idL),
+			idR: Int32Array.from(reach.idR),
+			seam: !!reach.seam,
 			n: reach.n,
 		};
 	},
@@ -674,7 +756,15 @@ const SHORE = {
 		}
 		const candA = this.cloneGeometry(reachA);
 		const candB = same ? candA : (split ? this.cloneGeometry(reachB) : null);
-		if (split) this.insertStation(candB, best.side, best.j, best.t, best.x, best.y);
+		if (split) {
+			this.insertStation(candB, best.side, best.j, best.t, best.x, best.y);
+			candB.idL = this.growIds(candB.idL, best.j + 1);
+			candB.idR = this.growIds(candB.idR, best.j + 1);
+			// This node only becomes shared if the weld commits; keep it explicitly
+			// unpinned while validating the candidate's newly inserted cross-section.
+			candB.idL[best.j + 1] = -1;
+			candB.idR[best.j + 1] = -1;
+		}
 		const moved = same && split && station >= best.j + 1 ? station + 1 : station;
 		const cx = side === 0 ? candA.leftX : candA.rightX;
 		const cy = side === 0 ? candA.leftY : candA.rightY;
@@ -817,6 +907,7 @@ const SHORE = {
 			idL: Int32Array.from(reach.idL),
 			idR: Int32Array.from(reach.idR),
 			samples: reach.samples.slice(),
+			seam: !!reach.seam,
 			n: reach.n,
 		};
 	},
@@ -1075,8 +1166,9 @@ const SHORE = {
 					count++;
 				}
 			}
-			// mouth chords join the polygon: a cross-reach contact through a mouth is
-			// invisible unless the sweep scans them like any other edge
+			// closed source seams have no source/outlet chord; their two bank chains
+			// are separate cycles and the duplicated endpoint carries the closure
+			if (reach.seam) continue;
 			this.sweepX1[count] = reach.rightX[0];
 			this.sweepY1[count] = reach.rightY[0];
 			this.sweepX2[count] = reach.leftX[0];
@@ -1469,13 +1561,21 @@ const SHORE = {
 		return out;
 	},
 
-	pinched(reach, floor = this.WELD * 0.5) {
+	pinchIndex(reach, floor = this.WELD * 0.5) {
 		for (let i = 1; i < reach.n - 1; i++) {
 			const dx = reach.rightX[i] - reach.leftX[i];
 			const dy = reach.rightY[i] - reach.leftY[i];
-			if (dx * dx + dy * dy < floor * floor) return true;
+			if (dx * dx + dy * dy >= floor * floor) continue;
+			// a zero-width section at a welded bank is a valid contact, not a collapsed
+			// reach; keep the dry bank history and let the shared node own the junction
+			if (this.pinnedSide(reach, 0, i) || this.pinnedSide(reach, 1, i)) continue;
+			return i;
 		}
-		return false;
+		return -1;
+	},
+
+	pinched(reach, floor = this.WELD * 0.5) {
+		return this.pinchIndex(reach, floor) >= 0;
 	},
 
 	// An isolated blocked channel can avulse without deleting another reach's junction.
@@ -1528,6 +1628,11 @@ const SHORE = {
 		return sim;
 	},
 
+	ensureBankScale(n) {
+		if (!this.bankScale || this.bankScale.length < n) this.bankScale = new Float64Array(n);
+		return this.bankScale;
+	},
+
 	// terrain shadow: heights and reserve swap to copies so a refused candidate never
 	// leaves a carve or fill behind on the real map
 	ensureShadow(map) {
@@ -1550,7 +1655,7 @@ const SHORE = {
 	// one erosion+deposition pass over the paired sections against whatever terrain is
 	// installed on the map: per-section amounts land in the sim scratch, never on the
 	// reach, so every gain attempt starts from identical inputs
-	simulate(map, reach, dnMax, step, opts, depositRate, gains, gain) {
+	simulate(map, reach, dnMax, step, opts, depositRate, gains, gain, bankScale) {
 		const samples = reach.samples;
 		const n = samples.length;
 		const sim = this.ensureSim(n);
@@ -1562,6 +1667,7 @@ const SHORE = {
 		sim.dnR.fill(0);
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
+			const localGain = gain * (bankScale ? bankScale[i] : 1);
 			const drives = WATER.erosionDrives(sample, i, samples, gains, step, WATER.driveOut);
 			let mat = 0;
 			for (let side = 0; side < 2; side++) {
@@ -1573,7 +1679,7 @@ const SHORE = {
 				const p = WATER.proposeSection(map, fp, sample.wl, sample.kappa, sample.speed, dnMax, step,
 					opts.validate, sample, drive, drives.referenceCost);
 				if (!(p.dn > 0)) continue;
-				const dn = p.dn * gain;
+				const dn = p.dn * localGain;
 				const carved = WATER.carveSection(map, fp, sample.wl, dn);
 				mat += carved.material;
 				// only the visible cut widens the corridor; a virtual carve under the waterline does not
@@ -1593,6 +1699,7 @@ const SHORE = {
 		}
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
+			const localGain = gain * (bankScale ? bankScale[i] : 1);
 			const pick = WATER.innerFootprints(sample, WATER.branch);
 			const weights = WATER.branchWeights;
 			const total = WATER.depositIntent(sample, i, samples, step, depositRate, WATER.intentOut).total;
@@ -1601,7 +1708,7 @@ const SHORE = {
 				let shrinkR = 0;
 				for (let b = 0; b < 2; b++) {
 					const fp = pick[b];
-					const budget = total * weights[b] * gain;
+					const budget = total * weights[b] * localGain;
 					if (!fp || !(budget > 0)) continue;
 					const res = WATER.depositResult;
 					res.spent = 0;
@@ -1638,6 +1745,9 @@ const SHORE = {
 			};
 		}
 		c.n = n;
+		c.idL = reach.idL;
+		c.idR = reach.idR;
+		c.seam = !!reach.seam;
 		c.leftX.set(reach.leftX.subarray(0, n));
 		c.leftY.set(reach.leftY.subarray(0, n));
 		c.rightX.set(reach.rightX.subarray(0, n));
@@ -1645,14 +1755,19 @@ const SHORE = {
 		return c;
 	},
 
-	// reach gate: the exact mirror of the bank probe plus the strict geometry checks
-	// it skips (crossings, self-crossings, width and face bounds). gain carries the
-	// probed step scale so the endpoint re-orthogonalization bakes the identical swing
-	// the commit will take — the gate must validate the state the hook will see.
-	// The candidate retreats each bank by its own side's cut/fill; an inverted
-	// cross-section, a crossing or lost coverage rejects the whole gain
-	candidateOk(reach, gain) {
+	// reach gate: mirror the bank probe, including its global and local scales, then
+	// apply the same strict geometry checks as the commit. A failure records its local
+	// cause so evolveBanks can damp only that neighborhood before halving the gain.
+	candidateOk(reach, gain, bankScale) {
 		const n = reach.n;
+		const failure = this.candidateFailure;
+		failure.reason = '';
+		failure.station = -1;
+		failure.crossing = null;
+		if (!bankScale) {
+			bankScale = this.ensureBankScale(n);
+			bankScale.fill(1, 0, n);
+		}
 		if (!this.anyDelta(n)) return true;
 		const cand = this.candidateFor(reach);
 		const sim = this.sim;
@@ -1668,6 +1783,7 @@ const SHORE = {
 		const cap = WATER.MIGRATION_CAP;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
+			const localGain = gain * bankScale[i];
 			const nx = s.nx;
 			const ny = s.ny;
 			const keepL = this.pinnedSide(reach, 0, i);
@@ -1687,22 +1803,42 @@ const SHORE = {
 			let ly = reach.leftY[i] + ny * dl;
 			let rx = reach.rightX[i] + nx * dr;
 			let ry = reach.rightY[i] + ny * dr;
-			// mirror of squareBanks: rotate the probed pair to the live normal at its
-			// own length around the probed midpoint (the commit's post-move s.x)
+			// mirror of squareBanks: ease the probed pair toward the live normal by
+			// this attempt's gain. A full snap can cut a nearby merged bank even when
+			// the erosion displacement has been reduced to almost zero.
 			if (!keepL && !keepR) {
-				const len = Math.hypot(rx - lx, ry - ly);
+				const dx = rx - lx;
+				const dy = ry - ly;
+				const len = Math.hypot(dx, dy);
 				if (len > 0) {
-					const half = len * 0.5;
-					const mx = (lx + rx) * 0.5;
-					const my = (ly + ry) * 0.5;
-					lx = mx - nx * half;
-					ly = my - ny * half;
-					rx = mx + nx * half;
-					ry = my + ny * half;
+					const theta = Math.atan2(dx * ny - dy * nx, dx * nx + dy * ny);
+					const swing = theta * localGain;
+					if (Math.abs(swing) > 1e-12) {
+						const cos = Math.cos(swing);
+						const sin = Math.sin(swing);
+						const ux = (dx * cos - dy * sin) / len;
+						const uy = (dx * sin + dy * cos) / len;
+						const half = len * 0.5;
+						const mx = (lx + rx) * 0.5;
+						const my = (ly + ry) * 0.5;
+						lx = mx - ux * half;
+						ly = my - uy * half;
+						rx = mx + ux * half;
+						ry = my + uy * half;
+					}
 				}
 			}
-			// pair inversion: the cross-section must not pass through itself along its normal
-			if ((rx - lx) * nx + (ry - ly) * ny < 0) return false;
+			// pair inversion: reject a new or worsening reversal, but do not freeze a
+			// merged reach forever when its anchored junction already carries one;
+			// validateCand likewise permits a pinch already present before this attempt.
+			const widthN = (rx - lx) * nx + (ry - ly) * ny;
+			const oldWidthN = (reach.rightX[i] - reach.leftX[i]) * nx +
+				(reach.rightY[i] - reach.leftY[i]) * ny;
+			if (widthN < 0 && widthN < oldWidthN - 1e-12) {
+				failure.reason = 'inversion';
+				failure.station = i;
+				return false;
+			}
 			cand.leftX[i] = lx;
 			cand.leftY[i] = ly;
 			cand.rightX[i] = rx;
@@ -1712,15 +1848,18 @@ const SHORE = {
 		// this gain around its own midpoint, so the probe must bake the identical swing
 		// or the gate validates a state the hook never sees — the one-sided drift that
 		// cut a ring seam when the rotation ran full-gain outside any transaction
-		if (gain > 0) {
+		if (gain > 0 && !reach.seam) {
 			for (const i of [0, n - 1]) {
+				// squareEnds skips a mouth with either bank pinned; probing a swing there
+				// invents a crossing the commit will never make, freezing merged reaches.
+				if (this.pinnedSide(reach, 0, i) || this.pinnedSide(reach, 1, i)) continue;
 				const dx = reach.rightX[i] - reach.leftX[i];
 				const dy = reach.rightY[i] - reach.leftY[i];
 				const len = Math.hypot(dx, dy);
 				if (!(len > 0)) continue;
 				const s = samples[i];
 				const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
-				const swing = theta * gain;
+				const swing = theta * gain * bankScale[i];
 				if (Math.abs(swing) < 1e-12) continue;
 				const cos = Math.cos(swing);
 				const sin = Math.sin(swing);
@@ -1735,7 +1874,41 @@ const SHORE = {
 				cand.rightY[i] = cy + uy * half;
 			}
 		}
-		return this.validateCand(reach, cand, false) === '';
+		const reason = this.validateCand(reach, cand, false);
+		if (!reason) return true;
+		failure.reason = reason;
+		if (reason === 'crossing') failure.crossing = this.firstCrossing(cand);
+		else if (reason === 'pinch') failure.station = this.pinchIndex(cand);
+		return false;
+	},
+
+	// a near-contact blocks only the local bank transaction, not the whole reach;
+	// the two-station halo covers both passes of migration smoothing
+	dampenCandidate(reach, bankScale) {
+		const failure = this.candidateFailure;
+		let changed = false;
+		const damp = (station) => {
+			for (let i = station - 2; i <= station + 2; i++) {
+				if (i < 0 || i >= reach.n || !(bankScale[i] > 0)) continue;
+				bankScale[i] = 0;
+				changed = true;
+			}
+		};
+		if (failure.reason === 'inversion' || failure.reason === 'pinch') {
+			if (failure.station >= 0) damp(failure.station);
+		} else if (failure.reason === 'crossing' && failure.crossing) {
+			const hit = failure.crossing;
+			const dampEdge = (side, edge) => {
+				if (side < 0) damp(edge === 0 ? 0 : reach.n - 1);
+				else {
+					damp(edge);
+					damp(edge + 1);
+				}
+			};
+			dampEdge(hit.sideA, hit.edgeA);
+			dampEdge(hit.sideB, hit.edgeB);
+		}
+		return changed;
 	},
 
 	commitSim(reach, out) {
@@ -1818,12 +1991,11 @@ const SHORE = {
 		}
 	},
 
-	// re-orthogonalize each cross-section to the live normal at the pair's own length:
-	// migration rotates the line but both bank moves run along the station's own
-	// normal, so the pair keeps its seed direction and shears away from n — near 90°
-	// the projection inverts and the transaction gate would refuse every step; rotating
-	// back around the midpoint preserves the corridor width exactly
-	squareBanks(reach) {
+	// ease each cross-section toward the live normal at the pair's own length:
+	// bank motion preserves the seed direction and can shear away from n — near 90°
+	// the projection inverts. The attempted gain is part of the transaction, so a
+	// collision-limited step also limits this relaxation instead of freezing the reach.
+	squareBanks(reach, gain = 1, bankScale) {
 		const samples = reach.samples;
 		const n = reach.n;
 		let moved = false;
@@ -1839,15 +2011,21 @@ const SHORE = {
 			const dy = reach.rightY[i] - reach.leftY[i];
 			const len = Math.hypot(dx, dy);
 			if (!(len > 0)) continue;
+			const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
+			const swing = theta * gain * (bankScale ? bankScale[i] : 1);
+			if (Math.abs(swing) < 1e-12) continue;
+			const cos = Math.cos(swing);
+			const sin = Math.sin(swing);
+			const ux = (dx * cos - dy * sin) / len;
+			const uy = (dx * sin + dy * cos) / len;
 			const half = len * 0.5;
-			// rotate in place around the pair's own midpoint: interior mids equal s.x,
-			// an endpoint may have been slid by weld snapping and stays where it is
+			// rotate around the pair midpoint; interior mids equal s.x
 			const cx = (reach.leftX[i] + reach.rightX[i]) * 0.5;
 			const cy = (reach.leftY[i] + reach.rightY[i]) * 0.5;
-			const lx = cx - s.nx * half;
-			const ly = cy - s.ny * half;
-			const rx = cx + s.nx * half;
-			const ry = cy + s.ny * half;
+			const lx = cx - ux * half;
+			const ly = cy - uy * half;
+			const rx = cx + ux * half;
+			const ry = cy + uy * half;
 			const md = Math.max(Math.hypot(lx - reach.leftX[i], ly - reach.leftY[i]),
 				Math.hypot(rx - reach.rightX[i], ry - reach.rightY[i]));
 			if (!md) continue;
@@ -1872,11 +2050,11 @@ const SHORE = {
 	// shrink the swing whenever it would cut nearby geometry (a ring seam), where a
 	// full-gain rotation would bake the cut unvalidated. Midpoint stays put: source
 	// and exit coverage is anchor position, not corner orientation
-	squareEnds(reach, gain) {
+	squareEnds(reach, gain, bankScale) {
 		if (!(gain > 0)) return;
 		const samples = reach.samples;
 		const n = reach.n;
-		if (n < 3) return;
+		if (n < 3 || reach.seam) return;
 		let moved = false;
 		let far = 0;
 		for (const i of [0, n - 1]) {
@@ -1890,7 +2068,7 @@ const SHORE = {
 			if (!(len > 0)) continue;
 			const half = len * 0.5;
 			const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
-			const swing = theta * gain;
+			const swing = theta * gain * (bankScale ? bankScale[i] : 1);
 			if (Math.abs(swing) < 1e-12) continue;
 			const cos = Math.cos(swing);
 			const sin = Math.sin(swing);
@@ -1990,7 +2168,7 @@ const SHORE = {
 	},
 
 	// transactional bank evolution: probe each halved gain against the terrain shadow,
-	// then commit carve, fill, width and bank motion together at the accepted factor
+	// damping only a local collision neighborhood before rejecting the whole reach.
 	evolveBanks(map, reach, step, opts, out) {
 		const samples = reach.samples;
 		const n = samples.length;
@@ -2004,17 +2182,27 @@ const SHORE = {
 		const shadow = this.ensureShadow(map);
 		const realHeights = map.heights;
 		const realReserve = map.reserve;
+		const bankScale = this.ensureBankScale(n);
+		// Several contacts can enter the same proposed move; leave a probe after
+		// the last local damp so every zeroed neighborhood is actually tested.
+		const localRetries = 32;
 		let gain = 0;
 		for (let attempt = 0; attempt < WATER.RETRIES; attempt++) {
-			shadow.heights.set(realHeights);
-			shadow.reserve.set(realReserve);
-			map.heights = shadow.heights;
-			map.reserve = shadow.reserve;
-			this.simulate(map, reach, dnMax, step, opts, depositRate, gains, 1 / (1 << attempt));
-			if (this.candidateOk(reach, 1 / (1 << attempt))) {
-				gain = 1 / (1 << attempt);
-				break;
+			const trialGain = 1 / (1 << attempt);
+			bankScale.fill(1, 0, n);
+			for (let localAttempt = 0; localAttempt <= localRetries; localAttempt++) {
+				shadow.heights.set(realHeights);
+				shadow.reserve.set(realReserve);
+				map.heights = shadow.heights;
+				map.reserve = shadow.reserve;
+				this.simulate(map, reach, dnMax, step, opts, depositRate, gains, trialGain, bankScale);
+				if (this.candidateOk(reach, trialGain, bankScale)) {
+					gain = trialGain;
+					break;
+				}
+				if (localAttempt === localRetries || !this.dampenCandidate(reach, bankScale)) break;
 			}
+			if (gain) break;
 		}
 		map.heights = realHeights;
 		map.reserve = realReserve;
@@ -2031,13 +2219,14 @@ const SHORE = {
 			return;
 		}
 		// the deterministic commit pass on the real terrain reproduces the validated amounts
-		this.simulate(map, reach, dnMax, step, opts, depositRate, gains, gain);
+		this.simulate(map, reach, dnMax, step, opts, depositRate, gains, gain, bankScale);
+		if (!this.anyDelta(n)) return;
 		this.commitSim(reach, out);
 		WATER.applyWidth(reach);
 		LAW.updateReach(reach);
 		this.moveBanks(reach);
-		this.squareBanks(reach);
-		this.squareEnds(reach, gain);
+		this.squareBanks(reach, gain, bankScale);
+		this.squareEnds(reach, gain, bankScale);
 		this.elasticBanks(reach);
 	},
 
@@ -2123,6 +2312,7 @@ const SHORE = {
 		pair.discharge = from.discharge === undefined ? RIVER.DISCHARGE : from.discharge;
 		pair.roughness = from.roughness === undefined ? RIVER.ROUGHNESS : from.roughness;
 		pair.closed = false;
+		pair.seam = false;
 		pair.qSeeded = false;
 		pair.idL = new Int32Array(pair.n);
 		pair.idR = new Int32Array(pair.n);
@@ -2151,6 +2341,9 @@ const SHORE = {
 			(pair.leftY[0] + pair.rightY[0] - pair.leftY[k] - pair.rightY[k]) * 0.5);
 		const width = Math.hypot(pair.leftX[0] - pair.rightX[0], pair.leftY[0] - pair.rightY[0]);
 		if (gap < width && (from.closed || gap < spacing)) {
+			pair.seam = true;
+			pair.idL[k] = pair.idL[0];
+			pair.idR[k] = pair.idR[0];
 			pair.leftX[0] = pair.leftX[k];
 			pair.leftY[0] = pair.leftY[k];
 			pair.rightX[0] = pair.rightX[k];

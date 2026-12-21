@@ -63,7 +63,7 @@ function sharedAcross() {
 	return shared;
 }
 
-// all-pairs strict scan over every bank edge, mouth chords included (diag8 classifier)
+// all-pairs strict scan over bank edges; only open reaches have physical mouth chords
 function strictCrossings() {
 	const reaches = SHORE.current.reaches;
 	const segs = (reach) => {
@@ -72,9 +72,11 @@ function strictCrossings() {
 			out.push([reach.leftX[i], reach.leftY[i], reach.leftX[i + 1], reach.leftY[i + 1]]);
 			out.push([reach.rightX[i], reach.rightY[i], reach.rightX[i + 1], reach.rightY[i + 1]]);
 		}
-		out.push([reach.leftX[0], reach.leftY[0], reach.rightX[0], reach.rightY[0]]);
-		out.push([reach.leftX[reach.n - 1], reach.leftY[reach.n - 1],
-			reach.rightX[reach.n - 1], reach.rightY[reach.n - 1]]);
+		if (!reach.seam) {
+			out.push([reach.leftX[0], reach.leftY[0], reach.rightX[0], reach.rightY[0]]);
+			out.push([reach.leftX[reach.n - 1], reach.leftY[reach.n - 1],
+				reach.rightX[reach.n - 1], reach.rightY[reach.n - 1]]);
+		}
 		return out;
 	};
 	const hit = (a, b) => {
@@ -102,7 +104,12 @@ function strictCrossings() {
 }
 
 function stepShore(map, steps) {
-	for (let k = 0; k < steps; k++) SHORE.step(map, 0.25, { recycle: false });
+	let rejected = 0;
+	for (let k = 0; k < steps; k++) {
+		SHORE.step(map, 0.25, { recycle: false });
+		rejected += SHORE.stepResult.rejected;
+	}
+	return rejected;
 }
 
 // scene A: two straight channels crossing — the sweep joins the four corners and wet
@@ -111,7 +118,7 @@ const cross = buildScene('cross');
 assert.equal(cross.river.reaches.length, 2, 'the cross scene builds two centerlines');
 SHORE.seed(cross.river, 0);
 assert.equal(SHORE.current.reaches.length, 2, 'both cross corridors expand');
-stepShore(cross.map, 300);
+assert.equal(stepShore(cross.map, 300), 0, 'the cross keeps evolving after the merge');
 assert.ok(sharedAcross() >= 4, 'the crossing joins into four shared junction nodes');
 assert.equal(strictCrossings(), 0, 'no strict crossing survives in the cross scene');
 let wetCenter = false;
@@ -130,7 +137,7 @@ const rings = buildScene('rings');
 assert.equal(rings.river.reaches.length, 2, 'the rings scene builds two circles');
 SHORE.seed(rings.river, 0);
 assert.equal(SHORE.current.reaches.length, 2, 'both ring corridors expand');
-stepShore(rings.map, 300);
+assert.equal(stepShore(rings.map, 1200), 0, 'ring banks keep evolving through local contacts');
 assert.ok(sharedAcross() >= 1, 'the concentric rings weld into one system');
 assert.equal(strictCrossings(), 0, 'no strict crossing survives in the rings scene');
 for (const reach of SHORE.current.reaches) {

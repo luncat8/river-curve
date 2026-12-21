@@ -887,7 +887,7 @@ const RENDER = {
 					(ay + by) * 0.5 - (bank.rightY[i] + bank.rightY[i + 1]) * 0.5);
 			}
 		}
-		if (chain === -1) {
+		if (chain === -1 && !bank.seam) {
 			const s = bank.samples;
 			const ex = s ? s[n - 1].x - s[n - 2].x : 0;
 			const ey = s ? s[n - 1].y - s[n - 2].y : 0;

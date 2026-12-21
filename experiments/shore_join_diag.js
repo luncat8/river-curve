@@ -10,7 +10,7 @@ const STEPS = Number(process.argv[3]) || 300;
 const SAMPLES = 12;
 
 const tally = {
-	attempts: 0, inversion: 0, crossing: 0, other: 0,
+	attempts: 0, inversion: 0, crossing: 0, pinch: 0, other: 0,
 	mouthCross: 0, sharedCross: 0, freshId0: 0, freshIdOther: 0,
 	rcTrue: 0, rcFalse: 0, reland: 0, relandOk: 0, hits: 0,
 };
@@ -21,72 +21,68 @@ let stepNo = 0;
 let lastSample = '';
 const dumped = {};
 
-// re-derive the failure class after the real candidateOk refuses: the sim deltas and
-// the shared candidate scratch are still current, so the same checks classify the refusal
+// classify the actual gate result; candidateOk now receives its gain and local scale
+// explicitly, so rebuilding a different candidate here would corrupt the diagnosis.
 const realCandidateOk = SHORE.candidateOk;
-SHORE.candidateOk = function (reach) {
-	const ok = realCandidateOk.call(this, reach);
+SHORE.candidateOk = function (reach, gain, bankScale) {
+	const ok = realCandidateOk.call(this, reach, gain, bankScale);
 	if (ok) return ok;
 	tally.attempts++;
-	const n = reach.n;
-	const cand = this.candidateFor(reach);
-	const sim = this.sim;
-	let reason = 'inversion';
-	let at = -1;
-	for (let i = 1; i < n - 1; i++) {
-		const s = reach.samples[i];
-		const nx = s.nx;
-		const ny = s.ny;
-		const lx = reach.leftX[i] - nx * sim.dwR[i];
-		const ly = reach.leftY[i] - ny * sim.dwR[i];
-		const rx = reach.rightX[i] + nx * sim.dwL[i];
-		const ry = reach.rightY[i] + ny * sim.dwL[i];
-		if ((rx - lx) * nx + (ry - ly) * ny < 0) { reason = 'inversion'; at = i; break; }
-		cand.leftX[i] = lx;
-		cand.leftY[i] = ly;
-		cand.rightX[i] = rx;
-		cand.rightY[i] = ry;
-		reason = '';
-	}
+	const failure = this.candidateFailure;
+	const reason = failure.reason || 'other';
 	if (reason === 'inversion') tally.inversion++;
-	else {
-		reason = this.validateCand(reach, cand, false);
-		if (reason === 'crossing') tally.crossing++;
-		else tally.other++;
-	}
-	const r = SHORE.current.reaches.indexOf(reach);
+	else if (reason === 'crossing') tally.crossing++;
+	else if (reason === 'pinch') tally.pinch++;
+	else tally.other++;
+	const r = this.current.reaches.indexOf(reach);
 	if (!(r in firstFail)) firstFail[r] = stepNo;
-	const mouth = this.firstCrossingMouth(cand, reach);
-	if (reason === 'crossing') {
-		if (mouth.mouth) tally.mouthCross++;
-		if (mouth.shared) tally.sharedCross++;
+	const hit = failure.crossing;
+	const cand = this.candGeom;
+	const edgeMid = (side, edge) => {
+		if (side < 0) {
+			const i = edge === 0 ? 0 : cand.n - 1;
+			return { x: (cand.leftX[i] + cand.rightX[i]) * 0.5, y: (cand.leftY[i] + cand.rightY[i]) * 0.5 };
+		}
+		const xs = side === 0 ? cand.leftX : cand.rightX;
+		const ys = side === 0 ? cand.leftY : cand.rightY;
+		return { x: (xs[edge] + xs[edge + 1]) * 0.5, y: (ys[edge] + ys[edge + 1]) * 0.5 };
+	};
+	let x = -1;
+	let y = -1;
+	if (hit) {
+		const a = edgeMid(hit.sideA, hit.edgeA);
+		const b = edgeMid(hit.sideB, hit.edgeB);
+		x = (a.x + b.x) * 0.5;
+		y = (a.y + b.y) * 0.5;
+		if (hit.sideA < 0 || hit.sideB < 0) tally.mouthCross++;
+		const sharedEdge = (side, edge) => {
+			const stations = side < 0 ? [edge === 0 ? 0 : reach.n - 1] : [edge, edge + 1];
+			return stations.some((i) => i >= 0 && i < reach.n && this.sharedNode(reach, i));
+		};
+		if (sharedEdge(hit.sideA, hit.edgeA) || sharedEdge(hit.sideB, hit.edgeB)) tally.sharedCross++;
+	} else if (failure.station >= 0) {
+		const i = failure.station;
+		x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+		y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
 	}
-	// one sample per step and reach: the retry loop would otherwise fill the budget
-	// with halved-gain repeats of the same station
 	const slot = stepNo + ':' + r;
 	if (samplesLeft > 0 && slot !== lastSample) {
 		lastSample = slot;
 		samplesLeft--;
-		const i = at >= 0 ? at : -1;
-		const chord = i >= 0
-			? Math.hypot(reach.leftX[i] - reach.rightX[i], reach.leftY[i] - reach.rightY[i])
-			: -1;
-		const dw = i >= 0 ? sim.dwL[i] + sim.dwR[i] : -1;
+		const i = failure.station;
 		const s = i >= 0 ? reach.samples[i] : null;
+		const chord = s ? Math.hypot(reach.leftX[i] - reach.rightX[i], reach.leftY[i] - reach.rightY[i]) : -1;
 		const widthN = s ? (reach.rightX[i] - reach.leftX[i]) * s.nx +
 			(reach.rightY[i] - reach.leftY[i]) * s.ny : -1;
 		const shared = s ? (this.sharedNode(reach, i) ? 1 : 0) : 0;
-		const x = reason === 'inversion' && i >= 0 ? (reach.leftX[i] + reach.rightX[i]) * 0.5 : mouth.x;
-		const y = reason === 'inversion' && i >= 0 ? (reach.leftY[i] + reach.rightY[i]) * 0.5 : mouth.y;
 		console.log(
 			'fail step=' + stepNo + ' reach=' + r + ' reason=' + reason +
-			' i=' + i + ' chord=' + chord.toFixed(4) + ' widthN=' + widthN.toFixed(4) +
-			' n=' + (s ? s.nx.toFixed(3) + ',' + s.ny.toFixed(3) : '-') +
-			' dw=' + dw.toFixed(5) + ' shared=' + shared +
-			' mouth=' + (mouth.mouth ? 1 : 0) +
+			' gain=' + gain.toFixed(6) + ' i=' + i + ' chord=' + chord.toFixed(4) +
+			' widthN=' + widthN.toFixed(4) + ' shared=' + shared +
+			' crossing=' + (hit ? hit.sideA + ':' + hit.edgeA + 'x' + hit.sideB + ':' + hit.edgeB : '-') +
 			' x=' + x.toFixed(2) + ' y=' + y.toFixed(2)
 		);
-		if (reason === 'inversion' && !(r in dumped)) {
+		if (reason === 'inversion' && i >= 0 && !(r in dumped)) {
 			dumped[r] = 1;
 			for (let k = Math.max(1, i - 2); k <= Math.min(reach.n - 2, i + 2); k++) {
 				const t = reach.samples[k];
@@ -99,44 +95,9 @@ SHORE.candidateOk = function (reach) {
 				);
 			}
 		}
-		cells.add(Math.floor(x / 2) + '_' + Math.floor(y / 2));
+		if (Number.isFinite(x) && Number.isFinite(y)) cells.add(Math.floor(x / 2) + '_' + Math.floor(y / 2));
 	}
 	return ok;
-};
-
-// first strict self-crossing of the candidate loop: where it sits and whether it
-// involves a mouth chord or a shared junction station (geometry from cand, ids from reach)
-SHORE.firstCrossingMouth = function (cand, reach) {
-	const n = cand.n;
-	const count = 2 * n;
-	const station = (idx) => (idx < n ? idx : 2 * n - 1 - idx);
-	for (let i = 0; i < count; i++) {
-		const i1 = (i + 1) % count;
-		const ax = this.loopX(cand, i);
-		const ay = this.loopY(cand, i);
-		const bx = this.loopX(cand, i1);
-		const by = this.loopY(cand, i1);
-		for (let j = i + 2; j < count; j++) {
-			if (i === 0 && j === count - 1) continue;
-			const j1 = (j + 1) % count;
-			const cx = this.loopX(cand, j);
-			const cy = this.loopY(cand, j);
-			const dx = this.loopX(cand, j1);
-			const dy = this.loopY(cand, j1);
-			const abC = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-			const abD = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
-			const cdA = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
-			const cdB = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
-			if (!(abC * abD < -1e-12 && cdA * cdB < -1e-12)) continue;
-			const mouth = i === n - 1 || i === count - 1 || j === n - 1 || j === count - 1;
-			let shared = false;
-			for (const idx of [i, i1, j, j1]) {
-				if (this.sharedNode(reach, station(idx))) shared = true;
-			}
-			return { mouth, shared, x: (ax + cx) * 0.5, y: (ay + cy) * 0.5 };
-		}
-	}
-	return { mouth: false, shared: false, x: -1, y: -1 };
 };
 
 // a mouth split must leave the fresh station on real ids; zero means growIds' empty slot
@@ -258,8 +219,9 @@ console.log(
 	'scene=' + scene + ' steps=' + STEPS + ' rejected=' + rejected +
 	' attempts=' + tally.attempts +
 	' inversion=' + tally.inversion +
-	' crossing=' + tally.crossing +
-	' mouthCross=' + tally.mouthCross +
+		' crossing=' + tally.crossing +
+		' pinch=' + tally.pinch +
+		' mouthCross=' + tally.mouthCross +
 	' sharedCross=' + tally.sharedCross +
 	' other=' + tally.other +
 	' freshId0=' + tally.freshId0 +
