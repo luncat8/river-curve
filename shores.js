@@ -642,18 +642,13 @@ const SHORE = {
 
 	// the mover and the split station share one junction id; a snap instead adopts the
 	// endpoint's existing id, so cross-section corners and prior vertices keep their identity
-	applyWeld(reachA, reachB, candA, candB, side, station, moved, best, split) {
-		const same = reachA === reachB;
+	applyWeld(reachA, reachB, candA, candB, side, station, best, split) {
 		this.applyGeometry(reachA, candA);
-		let aL = Int32Array.from(reachA.idL);
-		let aR = Int32Array.from(reachA.idR);
-		if (same && split) {
-			aL = this.growIds(aL, best.j + 1);
-			aR = this.growIds(aR, best.j + 1);
-		}
+		const aL = Int32Array.from(reachA.idL);
+		const aR = Int32Array.from(reachA.idR);
 		let bL = null;
 		let bR = null;
-		if (!same && split) {
+		if (split) {
 			this.applyGeometry(reachB, candB);
 			bL = this.growIds(reachB.idL, best.j + 1);
 			bR = this.growIds(reachB.idR, best.j + 1);
@@ -661,29 +656,26 @@ const SHORE = {
 		const moverIds = side === 0 ? aL : aR;
 		if (split) {
 			const junction = this.nextId++;
-			const edgeL = same ? aL : bL;
-			const edgeR = same ? aR : bR;
-			(best.side === 0 ? edgeL : edgeR)[best.j + 1] = junction;
-			(best.side === 0 ? edgeR : edgeL)[best.j + 1] = this.nextId++;
+			(best.side === 0 ? bL : bR)[best.j + 1] = junction;
+			(best.side === 0 ? bR : bL)[best.j + 1] = this.nextId++;
 			const fresh = this.sectionLerp(reachB.samples[best.j], reachB.samples[best.j + 1], best.t);
 			fresh.x = (candB.leftX[best.j + 1] + candB.rightX[best.j + 1]) * 0.5;
 			fresh.y = (candB.leftY[best.j + 1] + candB.rightY[best.j + 1]) * 0.5;
 			reachB.samples.splice(best.j + 1, 0, fresh);
-			moverIds[moved] = junction;
+			moverIds[station] = junction;
 		} else {
-			const edgeIds = same ? (best.side === 0 ? aL : aR)
-				: (best.side === 0 ? reachB.idL : reachB.idR);
+			const edgeIds = best.side === 0 ? reachB.idL : reachB.idR;
 			moverIds[station] = edgeIds[best.t === 0 ? best.j : best.j + 1];
 		}
 		reachA.idL = aL;
 		reachA.idR = aR;
-		if (!same && split) {
+		if (split) {
 			reachB.idL = bL;
 			reachB.idR = bR;
 		}
-		const section = reachA.samples[moved];
-		section.x = (candA.leftX[moved] + candA.rightX[moved]) * 0.5;
-		section.y = (candA.leftY[moved] + candA.rightY[moved]) * 0.5;
+		const section = reachA.samples[station];
+		section.x = (candA.leftX[station] + candA.rightX[station]) * 0.5;
+		section.y = (candA.leftY[station] + candA.rightY[station]) * 0.5;
 	},
 
 	// transactional node-on-edge weld across the whole shore set: validate copied loops,
@@ -723,9 +715,10 @@ const SHORE = {
 		const best = this.best;
 		best.distSq = Infinity;
 		best.trueDistSq = Infinity;
-		// Opposite banks of one reach bound its through-flow, not a junction.
-		// Joining them at any station can seal the corridor.
-		this.scanEdges(reachA, reachIndex, side, station - 1, station, px, py, tol, best);
+		// Only foreign reaches are candidates: a reach never welds to itself. A split
+		// there would copy one junction into two indices of a single chain and pin the
+		// spike between them behind the shared id; opposite banks of one reach would
+		// seal the through-flow. Self-crossings belong to the sweep.
 		for (let r = 0; r < list.length; r++) {
 			if (r === reachIndex) continue;
 			this.scanEdges(list[r], r, 0, -1, -1, px, py, tol, best);
@@ -742,8 +735,7 @@ const SHORE = {
 			out.reason = 'no-contact';
 			return out;
 		}
-		const same = best.r === reachIndex;
-		const reachB = same ? reachA : list[best.r];
+		const reachB = list[best.r];
 		const split = !best.endpoint;
 		// a snap whose mover already shares the target id is topology-complete: re-applying
 		// it would spin the pass guard while ids and geometry stay put
@@ -755,7 +747,7 @@ const SHORE = {
 			}
 		}
 		const candA = this.cloneGeometry(reachA);
-		const candB = same ? candA : (split ? this.cloneGeometry(reachB) : null);
+		const candB = split ? this.cloneGeometry(reachB) : null;
 		if (split) {
 			this.insertStation(candB, best.side, best.j, best.t, best.x, best.y);
 			candB.idL = this.growIds(candB.idL, best.j + 1);
@@ -765,26 +757,25 @@ const SHORE = {
 			candB.idL[best.j + 1] = -1;
 			candB.idR[best.j + 1] = -1;
 		}
-		const moved = same && split && station >= best.j + 1 ? station + 1 : station;
 		const cx = side === 0 ? candA.leftX : candA.rightX;
 		const cy = side === 0 ? candA.leftY : candA.rightY;
-		cx[moved] = best.x;
-		cy[moved] = best.y;
+		cx[station] = best.x;
+		cy[station] = best.y;
 		// a mover or fresh station inside a neighbour's arc-grid floor would feed the
 		// normalizer noise tangents and freeze the reach at every gain
 		const bx = split ? (best.side === 0 ? candB.leftX : candB.rightX) : null;
 		const by = split ? (best.side === 0 ? candB.leftY : candB.rightY) : null;
-		if (this.tight(cx, cy, moved) || (split && this.tight(bx, by, best.j + 1))) {
+		if (this.tight(cx, cy, station) || (split && this.tight(bx, by, best.j + 1))) {
 			out.reason = 'tight';
 			return out;
 		}
-		const reason = this.validateCand(reachA, candA, same && split) ||
-			(same ? '' : this.validateCand(reachB, candB || reachB, split));
+		const reason = this.validateCand(reachA, candA, false) ||
+			this.validateCand(reachB, candB || reachB, split);
 		if (reason) {
 			out.reason = 'rejected-' + reason;
 			return out;
 		}
-		this.applyWeld(reachA, reachB, candA, candB, side, station, moved, best, split);
+		this.applyWeld(reachA, reachB, candA, candB, side, station, best, split);
 		this.weldMove = this.weldSlack;
 		out.applied = true;
 		out.reason = 'ok';
@@ -845,21 +836,32 @@ const SHORE = {
 		return total;
 	},
 
+	// the half-span a split must leave behind: the fold floor plus a margin, so FP
+	// noise on the measured half cannot land it back under the fold threshold and
+	// make fold undo the split next pass
+	halfFloor() {
+		return RIVER.SAMPLE_SPACING * 0.5 * 1.05;
+	},
+
 	spaceReach(reach) {
 		if (!reach.idL || !reach.idR || !reach.samples || reach.n < 3) return 0;
 		const lo = RIVER.SAMPLE_SPACING * 0.5;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
+		const floor = this.halfFloor();
 		const cap = reach.n * 4 + 64;
 		let ops = 0;
 		let i = 0;
 		while (i + 1 < reach.n && ops < cap) {
 			const l = this.bankSpan(reach.leftX, reach.leftY, i);
 			const r = this.bankSpan(reach.rightX, reach.rightY, i);
-			if (Math.max(l, r) > hi) {
+			// a split of a sheared pair would push the short bank under the fold floor
+			// and set split and fold chasing each other every pass; skip until the fold
+			// side evens the pair
+			if (Math.max(l, r) > hi && Math.min(l, r) >= 2 * floor) {
 				// both edges the split creates are stepped over: they may split only next pass
 				if (this.spaceSplit(reach, i)) ops++;
 				i += 2;
-			} else if (Math.min(l, r) < lo) {
+			} else if (Math.min(l, r) < lo || this.reversed(reach, i) || this.reversed(reach, i + 1)) {
 				// the cursor never moves backwards: a merge left behind by an earlier fold
 				// waits for the next pass, and edges this pass created stay behind it
 				if (this.spaceFold(reach, i)) ops++;
@@ -869,32 +871,14 @@ const SHORE = {
 		return ops;
 	},
 
-	bankSpan(xs, ys, i) {
-		return Math.hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]);
+	// a reversal turn is a hairpin tip whose spans can sit inside the [min, max] band,
+	// so span tests alone never fold it away
+	reversed(reach, k) {
+		return RIVER.foldable(reach.samples, k) > 2;
 	},
 
-	spacingMids: { x: 0, y: 0 },
-
-	// the same bounded four-point midpoint RIVER.splitSpan uses, applied to one bank:
-	// midpoint plus ((p_i - p_prev) + (p_next - p_i+1)) / 16, clamped to 0.2 x the span
-	// so a split never jumps off the bank
-	bankMid(xs, ys, i) {
-		const n = xs.length;
-		const ax = xs[i];
-		const ay = ys[i];
-		const sx = xs[i + 1] - ax;
-		const sy = ys[i + 1] - ay;
-		let ox = ((i > 0 ? ax - xs[i - 1] : sx) + (i + 2 < n ? xs[i + 1] - xs[i + 2] : -sx)) / 16;
-		let oy = ((i > 0 ? ay - ys[i - 1] : sy) + (i + 2 < n ? ys[i + 1] - ys[i + 2] : -sy)) / 16;
-		const limit = 0.2 * Math.hypot(sx, sy);
-		const off = Math.hypot(ox, oy);
-		if (off > limit) {
-			ox *= limit / off;
-			oy *= limit / off;
-		}
-		this.spacingMids.x = ax + sx * 0.5 + ox;
-		this.spacingMids.y = ay + sy * 0.5 + oy;
-		return this.spacingMids;
+	bankSpan(xs, ys, i) {
+		return Math.hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]);
 	},
 
 	// clone banks, ids and the section array for a validate-then-commit topology op
@@ -944,12 +928,22 @@ const SHORE = {
 		const b = cand.samples[i + 1];
 		const la = a.load;
 		const lb = b.load;
-		const l = this.bankMid(cand.leftX, cand.leftY, i);
-		const lx = l.x;
-		const ly = l.y;
-		const r = this.bankMid(cand.rightX, cand.rightY, i);
-		const rx = r.x;
-		const ry = r.y;
+		const bx = b.x - a.x;
+		const by = b.y - a.y;
+		const len2 = bx * bx + by * by;
+		RIVER.splitSpan(cand.samples, i);
+		// both banks insert at the new section's own parameter: inserting each bank at
+		// its independently curved midpoint tilts the cross-section, the squaring pass
+		// then straightens it by squeezing a neighbour span under the fold floor and
+		// the fold undoes this split. The clamp keeps both bank halves above that floor
+		const sec = cand.samples[i + 1];
+		const floor = this.halfFloor();
+		const minLen = Math.min(this.bankSpan(cand.leftX, cand.leftY, i),
+			this.bankSpan(cand.rightX, cand.rightY, i));
+		const tMin = minLen > 0 ? Math.min(0.5, floor / minLen) : 0;
+		const t = len2 > 0
+			? Math.min(1 - tMin, Math.max(tMin, ((sec.x - a.x) * bx + (sec.y - a.y) * by) / len2))
+			: 0.5;
 		const n = cand.n;
 		const leftX = new Float64Array(n + 1);
 		const leftY = new Float64Array(n + 1);
@@ -963,10 +957,10 @@ const SHORE = {
 		rightY.set(cand.rightY.subarray(0, i + 1));
 		rightX.set(cand.rightX.subarray(i + 1), i + 2);
 		rightY.set(cand.rightY.subarray(i + 1), i + 2);
-		leftX[i + 1] = lx;
-		leftY[i + 1] = ly;
-		rightX[i + 1] = rx;
-		rightY[i + 1] = ry;
+		leftX[i + 1] = cand.leftX[i] + (cand.leftX[i + 1] - cand.leftX[i]) * t;
+		leftY[i + 1] = cand.leftY[i] + (cand.leftY[i + 1] - cand.leftY[i]) * t;
+		rightX[i + 1] = cand.rightX[i] + (cand.rightX[i + 1] - cand.rightX[i]) * t;
+		rightY[i + 1] = cand.rightY[i] + (cand.rightY[i + 1] - cand.rightY[i]) * t;
 		cand.leftX = leftX;
 		cand.leftY = leftY;
 		cand.rightX = rightX;
@@ -975,7 +969,6 @@ const SHORE = {
 		cand.idR = this.growIds(cand.idR, i + 1);
 		cand.idL[i + 1] = this.nextId++;
 		cand.idR[i + 1] = this.nextId++;
-		RIVER.splitSpan(cand.samples, i);
 		cand.n = n + 1;
 		if (!this.spacingOk(reach, cand)) {
 			a.load = la;
@@ -1043,17 +1036,16 @@ const SHORE = {
 		cand.n = keep;
 	},
 
-	// fold one station of a short span away: never an endpoint or a shared junction node,
-	// never a merge whose chord would leave BOTH banks over the long bound (a fold and a
-	// split would then chase each other) — one compact bank is enough: a hairpin stretches
-	// its outer bank across the fold while the inner bank bunches, and folding the bunched
-	// station off the pinch lets the split pass chord the long outer side back next pass;
-	// when the survivors already share a node id the pair fuses instead — the surviving
-	// side labels and position carry the shared node
+	// fold one station of a short span away: never an endpoint or a shared junction node.
+	// A merge whose chord leaves both banks over the long bound is allowed: the split
+	// that chords it back clamps its halves above the fold floor, so the pair settles
+	// instead of chasing — and folding the non-shared neighbour is the only way to heal
+	// a sub-lo edge left beside a protected junction station. When the survivors already
+	// share a node id the pair fuses instead — the surviving side labels and position
+	// carry the shared node
 	spaceFold(reach, i) {
 		const n = reach.n;
 		if (n < 3 || i + 1 >= n) return false;
-		const hi = RIVER.SAMPLE_SPACING * 1.5;
 		let drop = -1;
 		let bestSpan = Infinity;
 		let bestTurn = Infinity;
@@ -1063,7 +1055,7 @@ const SHORE = {
 			if (turn < 0) continue;
 			const ml = this.spanAcross(reach.leftX, reach.leftY, k - 1, k + 1);
 			const mr = this.spanAcross(reach.rightX, reach.rightY, k - 1, k + 1);
-			if (!(ml >= 0) || !(mr >= 0) || (ml > hi && mr > hi)) continue;
+			if (!(ml >= 0) || !(mr >= 0)) continue;
 			const merged = ml > mr ? ml : mr;
 			if (merged < bestSpan - 1e-9 || (merged <= bestSpan + 1e-9 && turn < bestTurn)) {
 				drop = k;
@@ -1793,7 +1785,13 @@ const SHORE = {
 			if (keepL && keepR) continue;
 			const dwR = keepL ? 0 : sim.dwR[i];
 			const dwL = keepR ? 0 : sim.dwL[i];
-			const open = (dwL + dwR) * 0.5;
+			let open = (dwL + dwR) * 0.5;
+			// mirror of moveBanks' width pull: the gate runs before applyWidth, so the
+			// sample already carries the pre-carve width the commit will subtract dw from
+			if (samples[i].w > 0) {
+				const len = Math.hypot(reach.rightX[i] - reach.leftX[i], reach.rightY[i] - reach.leftY[i]);
+				open += (samples[i].w - len) * 0.25 * localGain;
+			}
 			let lat = shift[i];
 			if (lat > cap) lat = cap;
 			else if (lat < -cap) lat = -cap;
@@ -1946,7 +1944,7 @@ const SHORE = {
 	// moves by, shifts both banks laterally after the same 2 convex smoothing passes
 	// and step cap; the visible-volume dw booking alone is ~100x too small to migrate
 	// a corridor whose carves go mostly virtual; endpoints stay pinned for coverage
-	moveBanks(reach) {
+	moveBanks(reach, gain = 1, bankScale) {
 		const samples = reach.samples;
 		const n = reach.n;
 		if (n < 3) return;
@@ -1962,11 +1960,24 @@ const SHORE = {
 		const cap = WATER.MIGRATION_CAP;
 		for (let i = 1; i < n - 1; i++) {
 			const s = samples[i];
-			const open = ((s.dwL || 0) + (s.dwR || 0)) * 0.5;
+			const dw = (s.dwL || 0) + (s.dwR || 0);
+			let open = dw * 0.5;
+			// The shore lines are the wet edge, so their separation tracks the hydraulic
+			// width: on a merged water body the carve/deposit balance can report a sane
+			// width while the two banks drift apart or close over each other. The pull
+			// targets the pre-carve width — applyWidth already folded dw into s.w, and
+			// charging it twice would overshoot the identity sep == w that keeps the
+			// straight corridors exact. A dry corridor never moves.
+			if (s.w > 0) {
+				// scaled by the accepted gain and the local damp so the gate can still
+				// shrink or silence the pull where a near-inverted pair would worsen
+				const len = Math.hypot(reach.rightX[i] - reach.leftX[i], reach.rightY[i] - reach.leftY[i]);
+				open += (s.w - dw - len) * 0.25 * gain * (bankScale ? bankScale[i] : 1);
+			}
 			let lat = shift[i];
 			if (lat > cap) lat = cap;
 			else if (lat < -cap) lat = -cap;
-			if (!open && !lat) continue;
+			if (Math.abs(open) < 1e-12 && !lat) continue;
 			// each knot bank stays anchored: the two reaches' copies of a shared id
 			// would otherwise drift apart and re-cross (or re-weld) every step
 			const keepL = this.pinnedSide(reach, 0, i);
@@ -2224,7 +2235,7 @@ const SHORE = {
 		this.commitSim(reach, out);
 		WATER.applyWidth(reach);
 		LAW.updateReach(reach);
-		this.moveBanks(reach);
+		this.moveBanks(reach, gain, bankScale);
 		this.squareBanks(reach, gain, bankScale);
 		this.squareEnds(reach, gain, bankScale);
 		this.elasticBanks(reach);

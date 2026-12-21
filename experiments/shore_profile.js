@@ -107,9 +107,9 @@ function instrument() {
 	});
 	meter(SHORE, 'resolveCrossing', null, (r) => { if (r) win.cross++; });
 	meter(SHORE, 'applyWeld', null, (r, args) => {
-		if (args[8]) win.weldSplit++;
+		if (args[7]) win.weldSplit++;
 		else win.weldSnap++;
-		weldCells.add(cell(args[7].x, args[7].y));
+		weldCells.add(cell(args[6].x, args[6].y));
 	});
 	meter(SHORE, 'spaceSplit', null, (r) => { if (r) win.split++; });
 	meter(SHORE, 'spaceFold', null, (r) => { if (r) win.fold++; });
