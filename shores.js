@@ -470,6 +470,21 @@ const SHORE = {
 		if (this.sharedIds[id]++ === 0) this.sharedUsed.push(id);
 	},
 
+	// two junctions at one point are one junction: every occurrence of `from`
+	// becomes `to`, so a fold that merges coincident stations never orphans a node
+	remapId(from, to) {
+		if (from === to || from < 0) return;
+		const list = this.current ? this.current.reaches : [];
+		for (let r = 0; r < list.length; r++) {
+			const reach = list[r];
+			if (!reach.idL) continue;
+			for (let i = 0; i < reach.n; i++) {
+				if (reach.idL[i] === from) reach.idL[i] = to;
+				if (reach.idR[i] === from) reach.idR[i] = to;
+			}
+		}
+	},
+
 	// true when this bank's id exists somewhere besides its own station pair
 	pinnedSide(reach, side, i) {
 		if (!this.sharedIds || !reach.idL) return false;
@@ -918,9 +933,13 @@ const SHORE = {
 		const reachB = list[best.r];
 		const split = !best.endpoint;
 		const edgeIds = best.side === 0 ? reachB.idL : reachB.idR;
-		// a snap whose mover already shares the target id is topology-complete: re-applying
-		// it would spin the pass guard while ids and geometry stay put
-		if (!split && edgeIds && ids[station] === edgeIds[best.t === 0 ? best.j : best.j + 1]) {
+		// a snap whose mover already shares the target id is topology-complete: when
+		// geometry already sits on the contact point, re-applying it would spin the
+		// pass guard while ids and geometry stay put. But evolution slides welded
+		// pairs apart and no other pass puts them back — the seam opens into an
+		// outline gap — so a drifted pair falls through and re-applies the snap
+		if (!split && edgeIds && ids[station] === edgeIds[best.t === 0 ? best.j : best.j + 1] &&
+			Math.abs(px - best.x) < 1e-9 && Math.abs(py - best.y) < 1e-9) {
 			out.reason = 'unchanged';
 			return out;
 		}
@@ -1263,6 +1282,12 @@ const SHORE = {
 		return this.idShared(reach.idL[k], reach, 0, k) || this.idShared(reach.idR[k], reach, 1, k);
 	},
 
+	// one side of a station is a junction node when its id appears elsewhere
+	sideShared(reach, side, k) {
+		const ids = side === 0 ? reach.idL : reach.idR;
+		return this.idShared(ids[k], reach, side, k);
+	},
+
 	idShared(id, skipReach, skipSide, skipStation) {
 		const list = this.current ? this.current.reaches : [];
 		for (let r = 0; r < list.length; r++) {
@@ -1310,13 +1335,17 @@ const SHORE = {
 		cand.n = keep;
 	},
 
-	// fold one station of a short span away: never an endpoint or a shared junction node.
-	// A merge whose chord leaves both banks over the long bound is allowed: the split
-	// that chords it back clamps its halves above the fold floor, so the pair settles
-	// instead of chasing — and folding the non-shared neighbour is the only way to heal
-	// a sub-lo edge left beside a protected junction station. When the survivors already
-	// share a node id the pair fuses instead — the surviving side labels and position
-	// carry the shared node
+	// fold one station of a short span away: never an endpoint. A merge chord over
+	// the long bound is allowed — the split's half-floor clamp makes the follow-up
+	// split safe (no chase), and it lets folds heal weld-placed sub-lo edges beside
+	// a protected junction station (the non-shared neighbour is the only foldable
+	// side there). Junction ids never orphan and junctions never move: the
+	// survivor's side slides onto the dropped position and keeps the id — its own,
+	// the dropped one (adopted), or the merge of both when two junctions sit at one
+	// point (coincident same-side pairs, the fold-up of a crossing lens). When the
+	// survivors already share a node id and neither consumed station is a junction,
+	// the pair fuses instead — the surviving side labels and position carry the
+	// shared node
 	spaceFold(reach, i) {
 		const n = reach.n;
 		if (n < 3 || i + 1 >= n) return false;
@@ -1324,14 +1353,20 @@ const SHORE = {
 		let bestSpan = Infinity;
 		let bestTurn = Infinity;
 		for (let k = i; k <= i + 1; k++) {
-			if (this.sharedNode(reach, k)) continue;
 			const turn = RIVER.foldable(reach.samples, k);
 			if (turn < 0) continue;
 			const ml = this.spanAcross(reach.leftX, reach.leftY, k - 1, k + 1);
 			const mr = this.spanAcross(reach.rightX, reach.rightY, k - 1, k + 1);
 			if (!(ml >= 0) || !(mr >= 0)) continue;
+			const fuse = reach.idL[k - 1] === reach.idL[k + 1] || reach.idR[k - 1] === reach.idR[k + 1];
+			if (fuse) {
+				// the lobe fuses away with its far station — only as a fuse: a plain
+				// drop would leave the survivors' shared id on a self-loop edge
+				if (this.sharedNode(reach, k)) continue;
+				if (k + 1 >= n - 1) continue;
+				if (!this.fuseSafe(reach, k)) continue;
+			} else if (!this.dropSafe(reach, k, k === i ? i + 1 : i)) continue;
 			const merged = ml > mr ? ml : mr;
-			if (ml > RIVER.SAMPLE_SPACING * 1.5 || mr > RIVER.SAMPLE_SPACING * 1.5) continue;
 			if (merged < bestSpan - 1e-9 || (merged <= bestSpan + 1e-9 && turn < bestTurn)) {
 				drop = k;
 				bestSpan = merged;
@@ -1339,17 +1374,84 @@ const SHORE = {
 			}
 		}
 		if (drop < 0) return false;
+		const surv = drop === i ? i + 1 : i;
 		const fuse = reach.idL[drop - 1] === reach.idL[drop + 1] || reach.idR[drop - 1] === reach.idR[drop + 1];
-		if (fuse && drop + 1 >= n - 1) return false;
 		const cand = this.spaceClone(reach);
 		this.omitStation(cand, drop, fuse ? 2 : 1);
 		cand.samples.splice(drop, 1);
 		if (fuse) cand.samples.splice(drop, 1);
+		// junction ids survive the fold and the junction never moves: the survivor's
+		// side slides onto the dropped position and keeps the id — its own, the
+		// dropped one adopted over an unshared side, or the merge of both when the
+		// survivor's side is busy (two junctions at one point are one junction; the
+		// remap runs after commit so the folded reach keeps the merge)
+		const merges = [];
+		if (!fuse) {
+			const at = surv > drop ? surv - 1 : surv;
+			for (let s = 0; s < 2; s++) {
+				if (!this.sideShared(reach, s, drop)) continue;
+				const dropIds = s === 0 ? reach.idL : reach.idR;
+				const survIds = s === 0 ? reach.idL : reach.idR;
+				const xs = s === 0 ? cand.leftX : cand.rightX;
+				const ys = s === 0 ? cand.leftY : cand.rightY;
+				xs[at] = (s === 0 ? reach.leftX : reach.rightX)[drop];
+				ys[at] = (s === 0 ? reach.leftY : reach.rightY)[drop];
+				if (dropIds[drop] === survIds[surv]) continue;
+				if (this.sideShared(reach, s, surv)) {
+					merges.push([dropIds[drop], survIds[surv]]);
+				} else {
+					(s === 0 ? cand.idL : cand.idR)[at] = dropIds[drop];
+				}
+			}
+		}
 		if (!this.spacingOk(reach, cand)) return false;
 		// the load leaves with the consumed stations, split by arc ratio across the survivors
 		RIVER.dropStation(reach.samples, drop);
 		if (fuse) RIVER.dropStation(reach.samples, drop);
 		this.applySpace(reach, cand);
+		for (let m = 0; m < merges.length; m++) this.remapId(merges[m][0], merges[m][1]);
+		return true;
+	},
+
+	// a station may fold only with every junction id it carries still in play after:
+	// the survivor's side keeps the id — its own, the dropped one, or the merge of
+	// both when the two carry different junctions at one point — and slides onto the
+	// dropped position so the junction never moves and its welded partners stay
+	// coincident. Beyond WELD the slide would shear the section too far, and an
+	// endpoint survivor may never move or lose its corner id: those folds wait
+	dropSafe(reach, drop, surv) {
+		if (!this.sharedNode(reach, drop)) return true;
+		if (surv <= 0 || surv >= reach.n - 1) return false;
+		for (let s = 0; s < 2; s++) {
+			if (!this.sideShared(reach, s, drop)) continue;
+			const xs = s === 0 ? reach.leftX : reach.rightX;
+			const ys = s === 0 ? reach.leftY : reach.rightY;
+			if (Math.hypot(xs[drop] - xs[surv], ys[drop] - ys[surv]) > this.WELD) return false;
+		}
+		return true;
+	},
+
+	// a fuse consumes the dropped station and its far neighbour: every shared id
+	// they carry must already sit on a survivor within WELD, so the welded partner
+	// re-snaps instead of dangling. A blocked fuse just leaves the lobe for a
+	// later pass — adoption never rewrites a survivor the lobe needs
+	fuseSafe(reach, drop) {
+		for (let c = drop; c <= drop + 1; c++) {
+			if (!this.sharedNode(reach, c)) continue;
+			for (let s = 0; s < 2; s++) {
+				if (!this.sideShared(reach, s, c)) continue;
+				const ids = s === 0 ? reach.idL : reach.idR;
+				const xs = s === 0 ? reach.leftX : reach.rightX;
+				const ys = s === 0 ? reach.leftY : reach.rightY;
+				let ok = false;
+				for (let w = drop - 1; w <= drop + 2; w += 3) {
+					if (w < 0 || w >= reach.n) continue;
+					if (ids[w] !== ids[c]) continue;
+					if (Math.hypot(xs[c] - xs[w], ys[c] - ys[w]) <= this.WELD) { ok = true; break; }
+				}
+				if (!ok) return false;
+			}
+		}
 		return true;
 	},
 

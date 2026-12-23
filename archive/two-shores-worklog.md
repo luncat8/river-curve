@@ -376,3 +376,44 @@
   cells walk edge 0 forever (use -1); crosses() must stay exact by default — tests encode it.
 - next: churn still oscillates with squareBanks' along-arc slide (split~fold 50-1500 ops/window,
   win23 spike 6.7 ms/step) — candidate: span-neutral squaring or turn-aware pinning.
+
+## 27. junction-true folds: relaxed fold guard + adopt/merge/slide + welded-pair re-snap
+- changed: shores.js spaceFold — the both-long fold guard is gone (a merge chord over the
+  long bound is allowed: the split's half-floor clamp makes the follow-up split safe and it lets
+  folds heal weld-placed sub-lo edges beside a protected junction — the non-shared neighbour is
+  the only foldable side there). Junction ids never orphan and junctions never move: dropSafe
+  admits a shared station when its survivor is interior and within WELD; the survivor's side
+  slides onto the dropped position and keeps the id — its own (same-id), the dropped one adopted
+  over an unshared side, or the merge of both when the survivor side is busy (two junctions at
+  one point are one junction: remapId after commit). A fuse-conditioned pair only fuses (never a
+  plain drop — the survivors' shared id would land on a self-loop edge) and fuseSafe requires
+  every consumed shared id to sit on a survivor within WELD.
+- changed: shores.js weld — the 'unchanged' short-circuit only skips when geometry already sits
+  on the contact point; a drifted same-id pair falls through and re-applies the snap. Evolution
+  slides welded pairs apart and no other pass put them back (the seam opened into an outline
+  gap: cross@30000 nearest=0.288, cross@15000 nearest=0.366 — both welded pairs, not crossings).
+- changed: experiments/shore_geometry_test.js — junction fixtures to the new contract: adoption
+  within WELD, busy pairs merge, ids beyond WELD block the fold, the exit-eating fuse refused.
+- validation: L0 every edit; L2 6/6 shore tests pass (pinch final_window_eroded=1.2833);
+  audit TOL=0.12 all clean (0 unmatched, 0 visible, 0 raw): cross/rings/curved/default @15000,
+  cross/rings @30000 (base failed cross@30000 with 2 gaps), curved/default @30000, cross @50000;
+  solo profile 5000-step averages cross 2.770 / rings 6.310 / curved 1.758 ms/step (base
+  2.188/7.285/2.377 — rings −13%, curved −26%, cross +27% all in the merge window: win10
+  spacing=338 split=170 fold=168 at the crossing's junction formation, n stays bounded
+  137/153/95).
+- decisions: the fold contract is "the junction never moves" — any id handoff slides the
+  survivor's side onto the dropped position (exactly the weld's mover snap), so the outline
+  never opens at a fold regardless of distance ≤ WELD; the merge direction is drop's id →
+  survivor's id and runs after applySpace (the commit overwrites idL/idR). Adoption without the
+  slide is what made the earlier adoption variant fail: the welded partner stayed behind, the
+  weld's 'unchanged' guard never re-snapped it, and the audit saw a permanent 0.37 seam.
+- pitfalls: remapId before applySpace is silently lost; a fold of a fuse-conditioned pair via
+  plain drop leaves survivors' shared id on a self-loop edge (blocked); profile numbers taken
+  under parallel audit runs are CPU-contaminated (2-3x) — profile solo; the busy-pair merge can
+  grow one id to 3 occurrences until the partner reach's same-id fold consumes its duplicate —
+  benign, ids are topology not geometry.
+- next: rings ms_route grows with junction count (win10 676ms/500 — route cache + dirty flags
+  candidate, same for per-step junction-dip refresh); cross merge-window churn (split≈fold 1:1 at
+  the crossing) — watch if ms_step regresses (candidate: span-neutral squaring); smooth junction
+  rendering for merged shores (prototype/curve/soap-bubble-simulation is the reference for
+  blending the seam, not for topology) remains the visual follow-up.

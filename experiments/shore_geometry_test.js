@@ -260,13 +260,39 @@ assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
 	assert.equal(SHORE.spacingPass(), 1, 'the interior fold fires at the exit end');
 	assert.deepEqual([...end.leftY], [0, 2, 4.4], 'the pinned exit never moves');
 
-	// a station whose node id appears elsewhere is a junction node: the length pass skips it
+	// a junction station folds only while its shared id survives on the survivor: the
+	// id is adopted across the short edge (inside WELD) and re-welds to its partner
 	const junction = installReach(
 		identifiedReach([0, 0, 0, 0, 0], [0, 2, 2.4, 4, 6], [4, 4, 4, 4, 4], [0, 2, 2.4, 4, 6]));
-	junction.idL[1] = junction.idR[0];
-	junction.idR[2] = junction.idL[3];
-	assert.equal(SHORE.spacingPass(), 0, 'both fold candidates carry shared node ids');
-	assert.equal(junction.n, 5, 'no junction station is consumed');
+	const jl = junction.idR[0];
+	const jr = junction.idL[3];
+	junction.idL[1] = jl;
+	junction.idR[2] = jr;
+	assert.equal(SHORE.spacingPass(), 1, 'the short span folds; each junction id survives on its survivor');
+	assert.equal(junction.n, 4, 'one station is consumed');
+	assert.equal(junction.idL[1], jl, 'the first junction id stays put');
+	assert.equal(junction.idR[1], jr, 'the second junction id is adopted within WELD');
+	assert.equal(SHORE.spacingPass(), 0, 'the healed corridor is stable');
+
+	// two junctions at one point are one junction: a fold whose survivor side is
+	// busy merges the ids instead of orphaning either, and the junction stays put
+	const busy = installReach(
+		identifiedReach([0, 0, 0, 0, 0], [0, 2, 2.4, 4, 6], [4, 4, 4, 4, 4], [0, 2, 2.4, 4, 6]));
+	busy.idL[1] = busy.idR[0];
+	busy.idR[1] = busy.idL[4];
+	busy.idR[2] = busy.idL[3];
+	assert.equal(SHORE.spacingPass(), 1, 'the short span folds; the busy pair merges into one junction');
+	assert.equal(busy.n, 4, 'one station is consumed');
+	assert.equal(busy.idR[1], busy.idL[2], 'the two junction ids at one point become one');
+	assert.equal(SHORE.spacingPass(), 0, 'the merged corridor is stable');
+
+	// a junction id may not travel beyond WELD: the welded partner would dangle
+	const far = installReach(
+		identifiedReach([0, 0, 0, 0, 0], [0, 2, 2.7, 4, 6], [4, 4, 4, 4, 4], [0, 2, 2.7, 4, 6]));
+	far.idL[1] = far.idR[0];
+	far.idR[2] = far.idL[3];
+	assert.equal(SHORE.spacingPass(), 0, 'a shared id never moves beyond WELD');
+	assert.equal(far.n, 5, 'topology untouched');
 
 	// a fold whose survivors already share a node id fuses the pair instead: the survivor
 	// keeps the shared node's side labels and position, and the pooled load transfers once
@@ -282,9 +308,10 @@ assert.equal(SHORE.crosses(snapB), false, 'foreign loop stays crossing-free');
 	assert.ok(Math.abs(fuse.samples[1].load - 8) < 1e-9, 'both consumed loads pool at the survivor');
 	assert.equal(SHORE.spacingPass(), 0, 'the fused corridor is stable');
 
-	// a fuse that would consume the pinned exit is refused outright
+	// a fuse that would consume the pinned exit is refused outright — the short edge
+	// sits beyond WELD so its junction id may not move either, leaving no fold at all
 	const stuck = installReach(
-		identifiedReach([0, 0, 0, 0], [0, 1, 1.4, 1], [4, 4, 4, 4], [0, 1, 1.4, 1]));
+		identifiedReach([0, 0, 0, 0], [0, 1, 1.7, 1], [4, 4, 4, 4], [0, 1, 1.7, 1]));
 	stuck.idL[1] = stuck.idL[3];
 	assert.equal(SHORE.spacingPass(), 0, 'no fold may eat the pinned end');
 	assert.equal(stuck.n, 4, 'topology untouched');
