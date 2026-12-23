@@ -198,6 +198,23 @@ const MAP = {
 		return out;
 	},
 
+	// the reverse of carve: the subsurface refills first, the rest raises the visible surface
+	settle(map, i, amount) {
+		const out = map.measured;
+		out.visible = 0;
+		out.virtual = 0;
+		if (!(amount > 0)) return out;
+		const h = map.heights[i];
+		const r = map.reserve[i];
+		const room = map.depth - r;
+		const down = room <= 0 ? 0 : amount < room ? amount : room;
+		map.reserve[i] = r + down;
+		map.heights[i] = h + (amount - down);
+		out.virtual = map.reserve[i] - r;
+		out.visible = map.heights[i] - h;
+		return out;
+	},
+
 	// material still needed to raise the covered cell to the stored target height
 	fillCost(map, i, target, coverage) {
 		if (!(coverage > 0) || coverage > 1) return 0;

@@ -8,22 +8,22 @@ const MODE = {
 		{ id: 'two-shores', label: 'Two shores' },
 	],
 
-	select(id, river, fraction) {
+	select(id, map, river, fraction) {
 		for (const option of this.options) {
 			if (option.id !== id) continue;
 			this.active = id;
-			if (id === 'two-shores') SHORE.seed(river, fraction);
+			if (id === 'two-shores') TWOSHORES.seed(map, river, fraction);
 			return true;
 		}
 		return false;
 	},
 
-	refresh(river, fraction) {
-		if (this.active === 'two-shores') SHORE.seed(river, fraction);
+	refresh(map, river, fraction) {
+		if (this.active === 'two-shores') TWOSHORES.seed(map, river, fraction);
 	},
 
 	geometry() {
-		return this.active === 'two-shores' ? SHORE.current : null;
+		return this.active === 'two-shores' ? TWOSHORES.current : null;
 	},
 
 	stepping() {
@@ -36,7 +36,7 @@ const MODE = {
 			return true;
 		}
 		if (this.active === 'two-shores') {
-			SHORE.step(map, dt, options);
+			TWOSHORES.step(map, dt, options);
 			return true;
 		}
 		return false;
@@ -45,7 +45,7 @@ const MODE = {
 	note() {
 		if (this.active === 'central-line')
 			return 'Central-line solver active.';
-		return 'Two-shore bank curves are seeded and carry shared Q and sediment; banks erode and weld through the shared laws.';
+		return 'Shores are closed curves around the water. They erode, silt up, join and part; there is no centre line.';
 	},
 };
 

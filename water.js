@@ -1,4 +1,4 @@
-// owns: step pipeline and the validated cross-section shore step
+// owns: step pipeline and the validated cross-section bank step
 // edit for: step order, sediment transport, shore rates
 
 const WATER = {
@@ -196,7 +196,7 @@ const WATER = {
 	},
 
 	// One section's validated sweep: budget meets local material plus one flow-column
-	// resistance. No terrain changes here, so a transactional step can probe displacements first.
+	// resistance. No terrain changes here, so a step can probe displacements first.
 	proposeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
 		const out = WATER.result;
 		out.dn = 0;
@@ -253,8 +253,7 @@ const WATER = {
 	},
 
 	// shared per-section drive split: the straight exchange plus the curvature-scaled bend
-	// drive, capacity-limited against the section's suspended load; both the immediate and
-	// the transactional shore passes read the same math from here
+	// drive, capacity-limited against the section's suspended load
 	erosionDrives(sample, i, samples, gains, step, out) {
 		// A lagged bend cannot steer a locally straight section by itself.
 		const localTurn = Math.abs(sample.kappa);
@@ -414,8 +413,7 @@ const WATER = {
 	},
 
 	// shared settling intent: saturation plus the inner-bank bend response scale the
-	// discharge-aware deposition budget for one section; immediate and transactional
-	// passes read the same math from here
+	// discharge-aware deposition budget for one section
 	depositIntent(sample, i, samples, step, rate, out) {
 		const span = WATER.sectionLength(samples, i);
 		const saturation = LAW.saturation(sample.load, span, sample.q);
@@ -562,11 +560,8 @@ const WATER = {
 	CLOSED_KINK_GUARD: true,
 	CLOSED_KINK_SCALE: 1,
 	elasticScratch: null,
-	// the three weak forces applied to the midpoint line only: bilaplacian on curvature
-	// change, anti-kink past ~45°, tangential slide; endpoints and joints held, no remesh.
-	// elasticReach = this + remesh (the central step); the shore step calls this and then
-	// translates both banks by the same displacement so the corridor follows the line
-	elasticDisplace(reach) {
+	// bilaplacian on curvature change, anti-kink past ~45°, tangential slide; endpoints and joints held
+	elasticReach(reach) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 3) return reach;
@@ -620,11 +615,7 @@ const WATER = {
 			sample.x = RIVER.clamp(sample.x + dx, RIVER.MAP_NX - 1);
 			sample.y = RIVER.clamp(sample.y + dy, RIVER.MAP_NY - 1);
 		}
-		return reach;
-	},
-	elasticReach(reach) {
-		WATER.elasticDisplace(reach);
-		if (typeof RIVER !== 'undefined') RIVER.remesh(reach.samples);
+		RIVER.remesh(reach.samples);
 		return reach;
 	},
 

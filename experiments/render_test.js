@@ -208,55 +208,26 @@ assert.ok(RENDER.pointer.active, 'pointer becomes active');
 RENDER.clearPointer();
 assert.equal(RENDER.pointer.active, false, 'pointer clears');
 
-// union outline: two corridors crossing keep only dry-side edges — no outline segment
-// may sit inside either corridor, so overlapping reaches read as connected water
+// shores: one fill keeps an island dry, the outline leaves river mouths open
 {
-	const horizontal = {
-		n: 4,
-		leftX: Float64Array.from([0, 9, 11, 20]),
-		leftY: Float64Array.from([9, 9, 9, 9]),
-		rightX: Float64Array.from([0, 9, 11, 20]),
-		rightY: Float64Array.from([11, 11, 11, 11]),
-		samples: null,
+	const shore = {
+		x: [0, 20, 20, 0, 8, 8, 12, 12],
+		y: [0, 0, 20, 20, 8, 12, 12, 8],
+		next: [1, 2, 3, 0, 5, 6, 7, 4],
+		loops: [{ start: 0 }, { start: 4 }],
+		loopCount: 2,
+		isEdge: i => i === 2,
 	};
-	const vertical = {
-		n: 4,
-		leftX: Float64Array.from([9, 9, 9, 9]),
-		leftY: Float64Array.from([0, 9, 11, 20]),
-		rightX: Float64Array.from([11, 11, 11, 11]),
-		rightY: Float64Array.from([0, 9, 11, 20]),
-		samples: null,
-	};
-	const fit = { x: 0, y: 0, scale: 1 };
 	const opStart = calls.ops.length;
 	const fillsBefore = calls.fills;
-	RENDER.drawShores(ctx, { reaches: [horizontal, vertical] }, fit);
-	assert.equal(calls.fills - fillsBefore, 2, 'union fill covers each corridor once');
-	// the mask polygons also record move/line ops: restart at the last fill so only
-	// the outline stroke's segments are inspected
-	let outline = [];
-	let seg = null;
-	for (let i = opStart; i < calls.ops.length; i++) {
-		const o = calls.ops[i];
-		if (o.op === 'fill') {
-			outline = [];
-			seg = null;
-			continue;
-		}
-		if (o.op === 'stroke') break;
-		if (o.op === 'move') seg = [o.x, o.y];
-		else if (o.op === 'line' && seg) {
-			outline.push([seg[0], seg[1], o.x, o.y]);
-			seg = [o.x, o.y];
-		}
-	}
-	assert.equal(outline.length, 12, 'the plus outline is 12 boundary segments');
-	for (const [ax, ay, bx, by] of outline) {
-		const mx = (ax + bx) * 0.5;
-		const my = (ay + by) * 0.5;
-		const inH = mx > 0 && mx < 20 && my > 9 && my < 11;
-		const inV = mx > 9 && mx < 11 && my > 0 && my < 20;
-		assert.ok(!inH && !inV, `outline segment (${mx}, ${my}) stays outside the corridors`);
-	}
+	RENDER.drawShores(ctx, shore, { x: 0, y: 0, scale: 1 });
+	assert.equal(calls.fills - fillsBefore, 1, 'all water is one fill');
+	assert.equal(calls.ops.slice(opStart).filter(o => o.op === 'stroke').length, 1, 'all shores are one stroke');
+	const ops = calls.ops.slice(opStart);
+	const cut = ops.findIndex(o => o.op === 'fill');
+	assert.equal(ops.slice(0, cut).filter(o => o.op === 'line').length, 8, 'the fill closes every loop');
+	assert.equal(ops.slice(cut).filter(o => o.op === 'line').length, 7, 'the mouth is not stroked');
+	const first = ops.find(o => o.op === 'move');
+	assert.deepEqual([first.x, first.y], [0.5, 0.5], 'an integer coordinate is a cell centre');
 }
 console.log('render_fixtures=pass');

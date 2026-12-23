@@ -222,3 +222,15 @@ The single-cell band resolves the reported off-curve terrain edits, but its geom
 - **Shared junction knots must be pinned.** A welded id lives as one independent copy per reach; `moveBanks` advanced both, so the copies drifted apart every step, re-making mouth contacts and strict crossings (weld/sweep/spacing re-fired around joined mouths — worklog 16's `n 454→96` re-split). `buildShared` counts id occurrences once per step; `pinnedSide` then gates `moveBanks` displacement, the `candidateOk` probe (dw = 0 at pinned sides) and `commitSim`'s `s.dw` booking, so width state (`applyWidth` → `wExcess`, the only consumer) follows the anchored geometry instead of drifting away from it.
 - **Mouth reland rule**: a landed mouth node is absorbed when a real bank node sits within `RIVER.WELD` — paired with `candOk`, not `spacingOk` (a pre-existing own-loop crossing makes `spacingOk` refuse forever and deadlocks the mouth) — else fall through to the insert path with real fresh ids (the old `growIds` zero slot leaked id-0 stations whose garbage tangents froze rings at step 5).
 - **Distance-cached weld scanning**: preserve the original contact tolerance (endpoint snapping depends on it) and measure true point-to-segment distance separately. Accumulate the per-step maximum bank displacement, invalidate after topology or tolerance changes, and rescan before twice the accumulated travel consumes the slack. A 5000-step sequential comparison reduced cross from 1.54 to 1.03 ms/step, but rings rose from 2.31 to 2.43: only ~28% of rings stations were far enough to skip, versus ~92% of cross. Dense junctions need a different optimization; a no-op topology pass does not imply its nearby contacts can be skipped.
+
+## Two shores — what the closed-curve model taught
+
+Notes above on paired shores, medial grids, wet faces and transactional welds describe earlier implementations; the live design is `plan-two-shores.md`.
+
+- Left/right pairs were the root of wrong merges: per-reach polygons that share node ids are never one body of water. Old audits passed while 68 of 246 shore edges in `rings` ran through another reach's water. A test that checks ids cannot see this.
+- Width pressure must compare speed with the valley's own speed. Comparing water level with the ground beside the shore runs away into lakes.
+- A bank next to low ground costs nothing to cut, so any erosion rate that is linear in speed lets a lake dig itself. Grip must fall with v².
+- A shore held by a wall must not exchange sediment either: `rings` had moved 202 of 306 mass units of terrain that way with a perfect ledger.
+- Overflow aimed at the lowest shore nearby gets trapped in a pit. Flood the map backwards from its outlets and follow that order.
+- Storage in the level equation starves the tail of a growing river, which then closes. Keep it tiny and make the solve accurate.
+- Cholesky alone needs 26-39 iterations on long rivers; numbering cells in flow order plus an exact coarse solve needs 5-19.

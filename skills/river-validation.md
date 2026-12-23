@@ -12,13 +12,16 @@ Use small deterministic fixtures to separate geometry, hydraulics and mass befor
 ## Geometry and migration
 
 - Start with a 0/1/2-point curve, then a straight reach, a mirrored seeded bend, an unequal-bank-sampling fixture and an exact zero-contact fixture. Check finite normals/widths and `Q=0` behavior; zero separation is a topology state, not a positive-width guard.
-- Check mutually ordered fractional shore positions and fixed source/outlet coverage against the *previous committed* geometry, not the candidate's shortened ends. Reject/halve an invalid update without losing history. Keep arc spacing tied to arc length, not raw pair count.
 - Test a forced neck separately from an evolved one: aligned parallel/anti-parallel limbs, unrelated perpendicular pinch, and a bank-side swap. Assert surviving bank coverage, wet width, dry loop/water, Q/load and rollback, not just the splice return value.
 - Detrend a curve and measure downstream displacement from cross-correlation against a known moving sine; verify the sign. Measure wavelength from inflection spacing, and amplitude/sinuosity separately. A single coarse hump and static sinuosity do not prove migration or wavelength. Run a weak and a strong seed: a seed whose curvature does not dominate the grid zigzag collapses its bend run and looks frozen.
 - Before trusting a long run, run the small geometry/ledger fixtures it depends on; a green coupled run with a bounded residual can still hide a splice that dropped bank coverage or a moving-grid resample that is not flux-form. When a fixture fails, isolate the failing operator (resample, advect, junction transfer, shore step) rather than tuning constants.
-- For face extraction use the ring predecessor of a half-edge twin to keep the body on the left, reclaim labels after every rebuild, and test two bodies, a crossing lens, an island and repeated merge/split. Use paired shore samples at junction mouths; test that the chord equals paired width instead of a diagonal. After a rebuild, assert a conserved sum of per-face state (wall-length shares sum to the old totals) and that a new face gets brand-new initial state, not a normalized leftover.
-- For bank contact, verify the weld/sweep primitives on hand-built geometry separately: node lands on a foreign edge within the contact distance (split at the projection, or snap to a nearby endpoint), a crossing pair splits at the intersection parameter and merges the two new nodes, parallel edges fuse keeping the correct side labels, and a wall-to-wall or shared-node pair is skipped. Then test the full re-derivation on a merge that changes face count.
-- Every shore step that can reject must have a fixture where it does reject: assert the previous geometry, sediment and ledger are byte-identical after the rejected step (`rejected_steps` increments) and that an accepted half-retry scales per-section erosion/deposition by the accepted factor, not just the totals.
+
+## Shores
+
+- Test the property, not the bookkeeping: at the middle of every shore edge, a point just left has winding 1 (water) and a point just right has winding 0 (land). This one check catches wrong merges, inner walls, crossings and inverted loops (`assertShores` in `experiments/shore_world.js`).
+- Outflow against spring discharge, checked through the run, finds cut-off rivers that a mass ledger never sees.
+- Look at pictures at several ages: `node experiments/dump_shore_png.js <steps> <out.png> <scene>`. Lakes, wall hugging and dead arms pass every numeric check.
+- When a shore stands still or runs away, print each force per node; the sum hides which one is wrong.
 
 ## Ledger and flow
 

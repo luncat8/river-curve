@@ -304,7 +304,7 @@ function advance() {
 }
 
 function setSolverMode(id) {
-	if (!MODE.select(id, APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT)) return;
+	if (!MODE.select(id, APP.map, APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT)) return;
 	APP.lastTime = 0;
 	APP.accumulator = 0;
 	UI.setSegmentValue('solver-mode', MODE.active);
@@ -430,7 +430,7 @@ function buildWorld() {
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
-	MODE.refresh(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
+	MODE.refresh(APP.map, APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 }
 
 function digDrawnIntoSim(button) {

@@ -1,22 +1,9 @@
-// owns: scratch PNG dump of two-shore bank geometry for visual inspection
-// edit for: dump scenarios only
+// owns: scratch PNG dump of two-shores water and shores for visual inspection
+// edit for: dump scale and colours only
 const fs = require('node:fs');
 const zlib = require('node:zlib');
-const MAP = require('../map.js');
-const LAW = require('../law.js');
-const CURVE = require('../curve.js');
-global.MAP = MAP;
-global.LAW = LAW;
-global.CURVE = CURVE;
-const RIVER = require('../river.js');
-global.RIVER = RIVER;
-const BED = require('../bed.js');
-global.BED = BED;
-const WATER = require('../water.js');
-global.WATER = WATER;
-const SHOREFACES = require('../shore_faces.js');
-global.SHOREFACES = SHOREFACES;
-const SHORE = require('../shores.js');
+const { build, WORLD } = require('./shore_world.js');
+const { MAP, SHORE, SHOREFLOW, TWOSHORES } = WORLD;
 
 function crc32(buf) {
 	let c;
@@ -61,76 +48,47 @@ function writePNG(file, w, h, rgba) {
 	fs.writeFileSync(file, png);
 }
 
-const STEPS = Number(process.argv[2] || 15000);
+const STEPS = Number(process.argv[2] || 4000);
 const OUT = process.argv[3] || 'shore_cross.png';
 const SCENE = process.argv[4] || 'cross';
 
-const map = MAP.create(0.05, 64, 128);
-map.tilt = 0.2;
-MAP.generate(map, 7, SCENE === 'curved' || SCENE === 'default' ? 0.1 : 0);
-const paths = SCENE === 'rings' ? BED.ringPaths(map)
-	: SCENE === 'cross' ? BED.crossPaths(map)
-	: [BED.curvePath(map, 16, 120, 0.2)];
-for (const path of paths) BED.dig(map, path, RIVER.BAND);
-const reaches = [];
-for (const path of paths) {
-	const one = RIVER.create(map, path);
-	for (const reach of one.reaches) {
-		for (let i = 0; i < reach.samples.length; i++) {
-			const sample = reach.samples[i];
-			sample.w = 2; sample.wRef = 2; sample.wExcess = 0;
-		}
-		const last = reach.samples.length - 1;
-		if (reach.samples[0].wl <= reach.samples[last].wl) {
-			for (let i = 0; i < reach.samples.length; i++) {
-				const sample = reach.samples[i];
-				sample.q = reach.discharge; sample.qBase = reach.discharge; sample.qRef = reach.discharge;
-			}
-		}
-		RIVER.buildFootprints(map, reach);
-		reaches.push(reach);
-	}
-}
-const river = { reaches };
-SHORE.seed(river, LAW.SOURCE_SEDIMENT);
-for (let i = 0; i < STEPS; i++) SHORE.step(map, 0.25, {});
+const { map } = build(SCENE);
+const started = performance.now();
+for (let i = 0; i < STEPS; i++) TWOSHORES.step(map, 0.25, {});
+const ms = (performance.now() - started) / Math.max(1, STEPS);
 
 const scale = 8;
 const W = map.nx * scale;
 const H = map.ny * scale;
-const img = Buffer.alloc(W * H * 4);
-for (let i = 0; i < W * H; i++) { img[i*4]=11; img[i*4+1]=16; img[i*4+2]=20; img[i*4+3]=255; }
-for (let y = 0; y < map.ny; y++) for (let x = 0; x < map.nx; x++) {
-	const v = Math.max(0, Math.min(1, (map.heights[x + y*map.nx] + 0.2) / 0.55));
-	const g = 24 + v*36;
-	for (let dy=0; dy<scale; dy++) for (let dx=0; dx<scale; dx++) {
-		const p = ((y*scale+dy)*W + (x*scale+dx))*4;
-		img[p]=g; img[p+1]=g+4; img[p+2]=g+6;
+const img = Buffer.alloc(W * H * 4, 255);
+for (let py = 0; py < H; py++) {
+	for (let px = 0; px < W; px++) {
+		const v = Math.max(0, Math.min(1, (MAP.ground(map, ((px / scale) | 0) + ((py / scale) | 0) * map.nx) + 0.3) / 0.6));
+		const k = SHOREFLOW.cellAt(SHORE, (px + 0.5) / scale - 0.5, (py + 0.5) / scale - 0.5);
+		const f = k < 0 ? 0 : Math.min(1, SHOREFLOW.speed[k] / 0.3);
+		const p = (py * W + px) * 4;
+		img[p] = k < 0 ? 40 + v * 90 : 20 + f * 60;
+		img[p + 1] = k < 0 ? 40 + v * 80 : 60 + f * 130;
+		img[p + 2] = k < 0 ? 36 + v * 50 : 120 + f * 130;
 	}
 }
-const line = (x0,y0,x1,y1,r,g,b) => {
-	const n = Math.max(Math.abs(x1-x0),Math.abs(y1-y0))*2+1;
-	for (let i=0;i<=n;i++){
-		const t=i/n; const px=Math.round((x0+(x1-x0)*t)*scale); const py=Math.round((y0+(y1-y0)*t)*scale);
-		for (let oy=-1;oy<=1;oy++) for (let ox=-1;ox<=1;ox++){
-			const X=px+ox,Y=py+oy; if(X<0||Y<0||X>=W||Y>=H) continue;
-			const p=(Y*W+X)*4; img[p]=r; img[p+1]=g; img[p+2]=b;
+for (let i = 0; i < SHORE.size; i++) {
+	const j = SHORE.next[i];
+	if (j < 0) continue;
+	const edge = SHORE.isEdge(i);
+	const n = 24;
+	for (let s = 0; s <= n; s++) {
+		const px = Math.round((SHORE.x[i] + (SHORE.x[j] - SHORE.x[i]) * s / n + 0.5) * scale);
+		const py = Math.round((SHORE.y[i] + (SHORE.y[j] - SHORE.y[i]) * s / n + 0.5) * scale);
+		for (let o = 0; o < 4; o++) {
+			const X = px - (o & 1);
+			const Y = py - (o >> 1);
+			if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+			img.writeUInt32BE(edge ? 0xcc4444ff : 0xf4ecd0ff, (Y * W + X) * 4);
 		}
-	}
-};
-const rs = SHORE.current.reaches;
-const cols = [[120,200,255],[255,160,90],[120,255,160],[255,120,200],[220,220,120]];
-for (let r=0;r<rs.length;r++){
-	const b=rs[r]; const c=cols[r%cols.length];
-	for (let i=0;i<b.n-1;i++){
-		line(b.leftX[i],b.leftY[i],b.leftX[i+1],b.leftY[i+1],c[0],c[1],c[2]);
-		line(b.rightX[i],b.rightY[i],b.rightX[i+1],b.rightY[i+1],c[0],c[1],c[2]);
-	}
-	if (!b.seam){
-		line(b.leftX[b.n-1],b.leftY[b.n-1],b.rightX[b.n-1],b.rightY[b.n-1],c[0],c[1],c[2]);
-		line(b.rightX[0],b.rightY[0],b.leftX[0],b.leftY[0],c[0],c[1],c[2]);
 	}
 }
 writePNG(OUT, W, H, img);
-let totN=0; for (const b of rs) totN+=b.n;
-console.log('steps='+STEPS,'scene='+SCENE,'reaches='+rs.length,'totalStations='+totN,'out='+OUT);
+let nodes = 0;
+for (let k = 0; k < SHORE.loopCount; k++) nodes += SHORE.loops[k].n;
+console.log(`scene=${SCENE} steps=${STEPS} ms_step=${ms.toFixed(3)} loops=${SHORE.loopCount} nodes=${nodes} cells=${SHOREFLOW.n} width=${SHOREFLOW.meanWidth.toFixed(2)} iters=${SHOREFLOW.iterations} q_out=${SHOREFLOW.outflow.toFixed(4)}/${TWOSHORES.springQ} crossings=${SHORE.countCrossings()} joined=${SHORE.stats.joined} parted=${SHORE.stats.parted} crossed=${SHORE.stats.crossed} dropped=${SHORE.stats.dropped} residual=${TWOSHORES.residual(map).toExponential(1)}`);

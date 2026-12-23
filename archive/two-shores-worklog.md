@@ -417,3 +417,12 @@
   the crossing) — watch if ms_step regresses (candidate: span-neutral squaring); smooth junction
   rendering for merged shores (prototype/curve/soap-bubble-simulation is the reference for
   blending the seam, not for topology) remains the visual follow-up.
+
+## plan-two-shores — closed shores rewrite (2026-12-23)
+
+- changed: `shores.js` (rewrite) closed loops, contact, spacing; `shore_flow.js`, `shore_solver.js`, `shore_spill.js`, `two_shores.js` (feature) water, solver, overflow, forces; `render.js` one fill and one outline; `map.js` `settle`; `mode.js`, `main.js`, `index.html` wiring.
+- removed: `shore_faces.js`, 14 shore scripts in `experiments/`; `elasticDisplace` merged back into `elasticReach`.
+- validation: L2 24 scripts pass; 5 scenes at 5000/16000/30000 steps: crossings 0, |residual| <= 2e-10, outflow within 0.5% of Q; 20000-step run per scene never cut off. ms_step at 4000 solo: cross 2.3 -> 1.06, rings 5.5 -> 1.05, curved 1.2 -> 0.75. No browser in the sandbox: manual pass open.
+- decisions: no left/right, reach or junction objects, because every wrong merge came from pairing; water on a half-cell grid of exact coverage; forces `GRAVITY_RATE` 0.02, `GRADIENT_REACH` 8, `PRESSURE_RATE` 0.04 chosen by eye from three sets.
+- pitfalls: see `findings-pitfalls.md`, closed-curve section.
+- next: river views and hover readout for Two shores; meander amplitude in long runs.

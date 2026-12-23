@@ -57,8 +57,11 @@ getObj().data().action()
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
 	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.
-	shores.js  — owns explicit two-bank geometry, paired medial-arc resampling, node-id topology, transactional contact welds, the transactional bank evolution and the shore flow step. edit for shore sampling, weld transactions, bank displacement, endpoint snapping, length adaptation, crossing sweep and the shore step.
-	shore_faces.js — owns wet faces derived from shore node ids and the junction Q/load flux. edit for face extraction, mouth chords, head-difference routing.
+	shores.js  — owns shores as closed directed loops (water on the left): node pool, contour seed, contact/reconnect, crossing repair, spacing, loop cleanup. edit for contact rules, spacing band, seeding.
+	shore_solver.js — owns the linear solver for the water level (flow-ordered Cholesky, tile solve, conjugate gradients). edit for tolerance, preconditioner.
+	shore_flow.js — owns the water between the shores: exact wet areas, level equations, velocity, sediment and bend transport. edit for rasterization, flow law, transport.
+	shore_spill.js — owns overflow of fed water without a mouth. edit for overflow route and front speed.
+	two_shores.js — owns the two-shores step: springs, bank forces, terrain exchange, mass ledger. edit for what moves a shore and step order.
 	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
@@ -151,7 +154,8 @@ if user select or ask to stop: end the job with a next step suggestion (prompt t
 
 Central-line mode is live end to end on `index.html`: initial bed → reach seeding (`64×128` default / `128×256`, `Default | Curved | Wave`) → kinematic-wave `Q` propagation with anchored `slopeRef` width deltas → erosion/deposition with `Q / Q_ref`-scaled capacity and settling rate and closed sediment ledger → same-cell topology collapse, dual-end bridge docking, remnant reconnection/dedup/cap, and `Loops` tab (`Tight | Legacy | Off`) → 3-column studio UI with open left sidebar (19 river views incl. fixed `0–1–2` RGB balance factors, `Height | Total | Gradient | Plain` map views), always-visible colorbar + caption, IO bar (`Copy settings`, `Copy river`, `Paste`, `Screenshot`), `Draw` overlay + `Dig into sim`, and `Data` tab. Remaining open items and next track:
 
-- mode selector (`central-line`, `two shores`, `gas P1`, `water body`, `spline+contours`) and the next water mode (starting with `plan-two-shores.md`, or `plan-water-body.md` if chosen)
+- Two shores is live (`plan-two-shores.md`); open there: river views and hover readout, meander amplitude in long runs
+- further modes in the selector (`gas P1`, `water body`, `spline+contours`), next `plan-water-body.md` if chosen
 - full multi-node graph routing for live cross-bridges (currently `routeFlow` reads only the primary acyclic `dock.to` mouth)
 - multi-source add/remove/select (currently one source seeded at boot), erosion/deposition thresholds, tight-angle rule selector (`Sin law | Damp+cut`), and optional dynamic-bed E1
 
