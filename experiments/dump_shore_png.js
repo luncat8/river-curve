@@ -48,47 +48,59 @@ function writePNG(file, w, h, rgba) {
 	fs.writeFileSync(file, png);
 }
 
-const STEPS = Number(process.argv[2] || 4000);
+// usage: node dump_shore_png.js <steps[,steps...]> <out.png> <scene> — one panel per age
+const AGES = (process.argv[2] || '4000').split(',').map(Number);
 const OUT = process.argv[3] || 'shore_cross.png';
 const SCENE = process.argv[4] || 'cross';
+const SCALE = 5;
+const GAP = 6;
 
 const { map } = build(SCENE);
-const started = performance.now();
-for (let i = 0; i < STEPS; i++) TWOSHORES.step(map, 0.25, {});
-const ms = (performance.now() - started) / Math.max(1, STEPS);
+const W = map.nx * SCALE;
+const H = map.ny * SCALE;
+const FULL = AGES.length * (W + GAP) - GAP;
+const img = Buffer.alloc(FULL * H * 4, 255);
 
-const scale = 8;
-const W = map.nx * scale;
-const H = map.ny * scale;
-const img = Buffer.alloc(W * H * 4, 255);
-for (let py = 0; py < H; py++) {
-	for (let px = 0; px < W; px++) {
-		const v = Math.max(0, Math.min(1, (MAP.ground(map, ((px / scale) | 0) + ((py / scale) | 0) * map.nx) + 0.3) / 0.6));
-		const k = SHOREFLOW.cellAt(SHORE, (px + 0.5) / scale - 0.5, (py + 0.5) / scale - 0.5);
-		const f = k < 0 ? 0 : Math.min(1, SHOREFLOW.speed[k] / 0.3);
-		const p = (py * W + px) * 4;
-		img[p] = k < 0 ? 40 + v * 90 : 20 + f * 60;
-		img[p + 1] = k < 0 ? 40 + v * 80 : 60 + f * 130;
-		img[p + 2] = k < 0 ? 36 + v * 50 : 120 + f * 130;
+// land by stored height, an old bed without its subsurface bluish, water by sediment
+function paint(x0) {
+	for (let py = 0; py < H; py++) {
+		for (let px = 0; px < W; px++) {
+			const i = ((px / SCALE) | 0) + ((py / SCALE) | 0) * map.nx;
+			const v = Math.max(0, Math.min(1, map.heights[i] / 0.14 + 0.3));
+			const bare = 1 - map.reserve[i] / map.depth;
+			const k = SHOREFLOW.cellAt(SHORE, (px + 0.5) / SCALE - 0.5, (py + 0.5) / SCALE - 0.5);
+			const c = k < 0 ? 0 : SHOREFLOW.cell[k];
+			const f = k < 0 ? 0 : Math.min(1, SHOREFLOW.load[c] / (SHOREFLOW.area[c] * 0.25 * map.depth) / (TWOSHORES.perVolume * TWOSHORES.regime));
+			const p = (py * FULL + px + x0) * 4;
+			img[p] = k < 0 ? 30 + v * 150 - bare * 25 : 30 + f * 190;
+			img[p + 1] = k < 0 ? 34 + v * 120 : 110 + f * 40;
+			img[p + 2] = k < 0 ? 30 + v * 60 + bare * 30 : 210 - f * 140;
+		}
 	}
-}
-for (let i = 0; i < SHORE.size; i++) {
-	const j = SHORE.next[i];
-	if (j < 0) continue;
-	const edge = SHORE.isEdge(i);
-	const n = 24;
-	for (let s = 0; s <= n; s++) {
-		const px = Math.round((SHORE.x[i] + (SHORE.x[j] - SHORE.x[i]) * s / n + 0.5) * scale);
-		const py = Math.round((SHORE.y[i] + (SHORE.y[j] - SHORE.y[i]) * s / n + 0.5) * scale);
-		for (let o = 0; o < 4; o++) {
-			const X = px - (o & 1);
-			const Y = py - (o >> 1);
-			if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
-			img.writeUInt32BE(edge ? 0xcc4444ff : 0xf4ecd0ff, (Y * W + X) * 4);
+	for (let i = 0; i < SHORE.size; i++) {
+		const j = SHORE.next[i];
+		if (j < 0) continue;
+		for (let s = 0; s <= 16; s++) {
+			const px = Math.round((SHORE.x[i] + (SHORE.x[j] - SHORE.x[i]) * s / 16 + 0.5) * SCALE);
+			const py = Math.round((SHORE.y[i] + (SHORE.y[j] - SHORE.y[i]) * s / 16 + 0.5) * SCALE);
+			if (px >= 0 && py >= 0 && px < W && py < H) img.writeUInt32BE(SHORE.isEdge(i) ? 0xcc4444ff : 0xf4ecd0ff, (py * FULL + px + x0) * 4);
 		}
 	}
 }
-writePNG(OUT, W, H, img);
-let nodes = 0;
-for (let k = 0; k < SHORE.loopCount; k++) nodes += SHORE.loops[k].n;
-console.log(`scene=${SCENE} steps=${STEPS} ms_step=${ms.toFixed(3)} loops=${SHORE.loopCount} nodes=${nodes} cells=${SHOREFLOW.n} width=${SHOREFLOW.meanWidth.toFixed(2)} iters=${SHOREFLOW.iterations} q_out=${SHOREFLOW.outflow.toFixed(4)}/${TWOSHORES.springQ} crossings=${SHORE.countCrossings()} joined=${SHORE.stats.joined} parted=${SHORE.stats.parted} crossed=${SHORE.stats.crossed} dropped=${SHORE.stats.dropped} residual=${TWOSHORES.residual(map).toExponential(1)}`);
+
+let done = 0;
+AGES.forEach((steps, panel) => {
+	const started = performance.now();
+	const { eroded, deposited, exported } = TWOSHORES.ledger;
+	let lowest = Infinity;
+	const count = steps - done;
+	for (; done < steps; done++) {
+		TWOSHORES.step(map, 0.25, {});
+		lowest = Math.min(lowest, SHOREFLOW.outflow);
+	}
+	const ms = (performance.now() - started) / Math.max(1, count);
+	paint(panel * (W + GAP));
+	const L = TWOSHORES.ledger;
+	console.log(`scene=${SCENE} steps=${steps} ms_step=${ms.toFixed(2)} loops=${SHORE.loopCount} width=${SHOREFLOW.meanWidth.toFixed(2)} wet=${SHOREFLOW.wetArea.toFixed(0)} iters=${SHOREFLOW.iterations} q=${(SHOREFLOW.outflow / TWOSHORES.springQ).toFixed(3)} q_min=${(lowest / TWOSHORES.springQ).toFixed(3)} crossings=${SHORE.countCrossings()} joined=${SHORE.stats.joined} parted=${SHORE.stats.parted} eroded=${(L.eroded - eroded).toFixed(2)} deposited=${(L.deposited - deposited).toFixed(2)} exported=${(L.exported - exported).toFixed(2)} load=${SHOREFLOW.totalLoad().toFixed(2)} residual=${TWOSHORES.residual(map).toExponential(1)}`);
+});
+writePNG(OUT, FULL, H, img);

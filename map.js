@@ -198,15 +198,15 @@ const MAP = {
 		return out;
 	},
 
-	// the reverse of carve: the subsurface refills first, the rest raises the visible surface
-	settle(map, i, amount) {
+	// the reverse of carve: the subsurface refills first, up to under, the rest raises the visible surface
+	settle(map, i, amount, under) {
 		const out = map.measured;
 		out.visible = 0;
 		out.virtual = 0;
 		if (!(amount > 0)) return out;
 		const h = map.heights[i];
 		const r = map.reserve[i];
-		const room = map.depth - r;
+		const room = under === undefined ? map.depth - r : under;
 		const down = room <= 0 ? 0 : amount < room ? amount : room;
 		map.reserve[i] = r + down;
 		map.heights[i] = h + (amount - down);

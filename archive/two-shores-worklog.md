@@ -426,3 +426,11 @@
 - decisions: no left/right, reach or junction objects, because every wrong merge came from pairing; water on a half-cell grid of exact coverage; forces `GRAVITY_RATE` 0.02, `GRADIENT_REACH` 8, `PRESSURE_RATE` 0.04 chosen by eye from three sets.
 - pitfalls: see `findings-pitfalls.md`, closed-curve section.
 - next: river views and hover readout for Two shores; meander amplitude in long runs.
+
+## plan-two-shores — terrain erosion and downstream sediment (2026-12-23)
+
+- changed: `shore_land.js` (new) terrain exchange; `two_shores.js` cut and closing limited by land and sediment, arms part below a fifth of the weakest spring; `shore_flow.js` clears the raster rim; `shore_view.js` (new, from `render.js`) river views, hover, old-bed tint; `experiments/` scene `oxbow`, contracts, several ages per dump.
+- validation: L2 27 scripts pass; `stall_profile.js` (41390-step central-line diagnostic, no shore code) not finished in 600 s. 6 scenes to 30000 steps: crossings 0, |residual| <= 2e-11. Land +0.15: cells taken 115 -> 62. ms_step solo 64x128: cross 1.59, rings 1.15, curved 0.75, default 0.67, wave 0.56; 128x256: 5.10, 3.08, 2.31, 1.95, 1.48. No browser in the sandbox: manual pass open.
+- decisions: load stays in the water body; load per shore segment is experiment 1 of `plan-shore-experiments.md`. `DRYING` 0.02 and `HOLD_SHARE` 0.2 chosen on `oxbow`; faster settling of overload changed nothing and was dropped.
+- pitfalls: see `findings-pitfalls.md`, two-shores section.
+- next: user look; then experiment 5 or 2.

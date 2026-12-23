@@ -144,7 +144,7 @@ const RENDER = {
 		ctx.fillStyle = '#0b1014';
 		ctx.fillRect(0, 0, this.width, this.height);
 		const fit = this.fit(map);
-		this.drawMap(ctx, map, fit);
+		this.drawMap(ctx, map, fit, !!scene.shore);
 		if (this.layers.grid) this.drawGrid(ctx, fit);
 
 		const overlay = scene.overlay || null;
@@ -163,7 +163,7 @@ const RENDER = {
 		}
 
 		this.lastRange.valid = false;
-		if (scene.shore) this.drawShores(ctx, scene.shore, fit);
+		if (scene.shore) SHOREVIEW.draw(ctx, scene.shore, fit, this.riverView, this.rampFor(this.riverView), this.lastRange);
 		else if (river) {
 			if (hasOverlay) this.drawOverlay(ctx, river, overlay, scene, fit);
 			else this.drawRiver(ctx, river, fit);
@@ -178,11 +178,11 @@ const RENDER = {
 		if (typeof BALANCE !== 'undefined' && (this.layers.grid || hasOverlay || (river && river.pasted))) {
 			this.drawScaleBar(ctx, fit);
 		}
-		if (!scene.shore && typeof BALANCE !== 'undefined' && river && this.width >= 300) {
+		if (typeof BALANCE !== 'undefined' && river && this.width >= 300) {
 			this.drawLegend(ctx, scene);
 		}
-		if (!scene.shore && this.pointer.active && !this.hideTooltipOnce) {
-			const hover = this.findHover(scene, fit);
+		if (this.pointer.active && !this.hideTooltipOnce) {
+			const hover = scene.shore ? null : this.findHover(scene, fit);
 			if (hover) this.drawHoverHighlight(ctx, hover, scene, fit);
 			this.drawTooltip(ctx, scene, fit, hover);
 		}
@@ -240,7 +240,7 @@ const RENDER = {
 		out.distance = 0;
 		out.span = 0;
 		out.sample = null;
-		const reaches = scene.river && scene.river.reaches;
+		const reaches = !scene.shore && scene.river && scene.river.reaches;
 		if (!reaches) return out;
 		let best = PROBE_RADIUS * PROBE_RADIUS;
 		for (let r = 0; r < reaches.length; r++) {
@@ -378,6 +378,7 @@ const RENDER = {
 				this.tooltipRow('tilt', '±' + (map.tilt || 0).toFixed(2) + '  ' + (Math.atan(2 * (map.tilt || 0) / Math.max(1, map.ny - 1)) * 180 / Math.PI).toFixed(3) + '°');
 				this.tooltipRow('grad', p.gx.toFixed(4) + ', ' + p.gy.toFixed(4));
 				this.tooltipRow('|grad|', p.mag.toFixed(5) + '  ' + angle.toFixed(3) + '°');
+				if (scene.shore) SHOREVIEW.tooltip(this, map, wx, wy);
 			}
 			let s = p && p.sample ? p.sample : null;
 			let rIdx = p ? p.reachIndex : -1;
@@ -484,7 +485,7 @@ const RENDER = {
 		ctx.restore();
 	},
 
-	drawMap(ctx, map, fit) {
+	drawMap(ctx, map, fit, shores) {
 		const view = this.mapView;
 		if (view === 'plain') {
 			ctx.fillStyle = '#151c24';
@@ -512,6 +513,7 @@ const RENDER = {
 				const i = x + y * nx;
 				if (view === 'height') {
 					RENDER.rampColor(TERRAIN_RAMP, map.heights[i] / HEIGHT_VIEW_RANGE, RENDER.rgb);
+					if (shores) SHOREVIEW.tintBed(map, i, RENDER.rgb);
 				} else if (view === 'total') {
 					RENDER.rampColor(TERRAIN_RAMP, (map.groundAt(i) - totalBase) / totalRange, RENDER.rgb);
 				} else {
@@ -732,41 +734,6 @@ const RENDER = {
 				ctx.stroke();
 				ctx.restore();
 			}
-		}
-	},
-
-	// Shores are closed loops with islands wound the other way, so one path fills all water.
-	// A mouth on the map edge closes the water but is not a shore: it gets no line.
-	drawShores(ctx, shore, fit) {
-		ctx.save();
-		ctx.lineJoin = 'round';
-		ctx.fillStyle = 'rgba(65, 174, 157, 0.34)';
-		ctx.beginPath();
-		this.traceShores(ctx, shore, fit, false);
-		ctx.fill('evenodd');
-		ctx.strokeStyle = '#60d5c2';
-		ctx.lineWidth = 1.5;
-		ctx.beginPath();
-		this.traceShores(ctx, shore, fit, true);
-		ctx.stroke();
-		ctx.restore();
-	},
-
-	traceShores(ctx, shore, fit, skipMouths) {
-		const { x, y, next } = shore;
-		// node coordinates put a map cell's centre on the integer
-		const ox = fit.x + 0.5 * fit.scale;
-		const oy = fit.y + 0.5 * fit.scale;
-		for (let k = 0; k < shore.loopCount; k++) {
-			const start = shore.loops[k].start;
-			let i = start;
-			ctx.moveTo(ox + x[i] * fit.scale, oy + y[i] * fit.scale);
-			do {
-				const j = next[i];
-				if (skipMouths && shore.isEdge(i)) ctx.moveTo(ox + x[j] * fit.scale, oy + y[j] * fit.scale);
-				else ctx.lineTo(ox + x[j] * fit.scale, oy + y[j] * fit.scale);
-				i = j;
-			} while (i !== start);
 		}
 	},
 
@@ -1188,7 +1155,7 @@ const RENDER = {
 		const bm = BALANCE.MODES[view];
 		const overlay = scene && scene.overlay && scene.overlay.active ? scene.overlay : null;
 		const title = bm ? bm.label : (view === 'q' && overlay ? `Q (${overlay.law})` : (FALLBACK_TITLES[view] || view));
-		const desc = BALANCE.DESC[view] || '';
+		const desc = scene.shore ? SHOREVIEW.describe(view) : BALANCE.DESC[view] || '';
 		const ramp = this.rampFor(view);
 		const boxW = Math.min(206, this.width - 28);
 		const boxX = this.width - 14 - boxW;
@@ -1200,7 +1167,7 @@ const RENDER = {
 
 		ctx.save();
 		ctx.font = '11px system-ui, -apple-system, sans-serif';
-		const noteText = valid ? desc : `${desc} (No data yet.)`;
+		const noteText = valid || scene.shore ? desc : `${desc} (No data yet.)`;
 		const lines = noteText ? this.wrapLines(ctx, noteText, boxW - pad * 2) : [];
 		const lineH = 14;
 		const barBlockH = valid ? barH + 10 : 0;

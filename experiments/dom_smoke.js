@@ -31,6 +31,7 @@ function makeContext() {
 		lineTo() {},
 		arc() {},
 		fill() { calls.fills++; },
+		clip() {},
 		stroke() { calls.strokes++; },
 		setLineDash() {},
 		createImageData(width, height) {

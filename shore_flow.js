@@ -154,6 +154,8 @@ const SHOREFLOW = {
 				openN[c] = sn;
 				if (j > this.j0) openW[c] += openW[c - stride];
 			}
+			// the running sum ends here; its last fragment is not water
+			area[this.i1 + 1 + j * stride] = 0;
 		}
 		this.settle(map);
 	},
@@ -346,7 +348,7 @@ const SHOREFLOW = {
 				diag[u] += g;
 			}
 			if (!edge[c]) continue;
-			const out = MAP.ground(map, this.mapCell(map, c));
+			const out = SHORELAND.outletGround(map, this.mapCell(map, c));
 			// the map edge only drains
 			if (level[c] <= out) continue;
 			gEdge[k] = wx[k] * depth * edge[c] * this.EDGE_GAIN;
@@ -383,7 +385,7 @@ const SHOREFLOW = {
 				wy[u] += openN[c];
 			}
 			if (!gEdge[k]) continue;
-			const f = gEdge[k] * (level[c] - MAP.ground(map, this.mapCell(map, c)));
+			const f = gEdge[k] * (level[c] - SHORELAND.outletGround(map, this.mapCell(map, c)));
 			fEdge[k] = f > 0 ? f : 0;
 			this.outflow += fEdge[k];
 		}

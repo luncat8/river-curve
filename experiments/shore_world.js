@@ -5,19 +5,32 @@ const assert = require('node:assert/strict');
 
 const WORLD = {};
 for (const [name, file] of [['MAP', 'map'], ['LAW', 'law'], ['CURVE', 'curve'], ['BED', 'bed'], ['RIVER', 'river'],
-	['WATER', 'water'], ['SHORE', 'shores'], ['SHORESOLVER', 'shore_solver'], ['SHOREFLOW', 'shore_flow'], ['SHORESPILL', 'shore_spill'], ['TWOSHORES', 'two_shores']])
+	['WATER', 'water'], ['SHORE', 'shores'], ['SHORESOLVER', 'shore_solver'], ['SHOREFLOW', 'shore_flow'], ['SHORELAND', 'shore_land'], ['SHORESPILL', 'shore_spill'], ['TWOSHORES', 'two_shores']])
 	WORLD[name] = global[name] = require(`../${file}.js`);
 const { MAP, BED, RIVER, SHORE, TWOSHORES } = WORLD;
 
+// a river that has just cut off a bend: the straight way is open and the old loop still attached
+function oxbowPaths(map) {
+	const river = [];
+	for (let y = 12; y < map.ny; y++) river.push(24 + y * map.nx);
+	const loop = [];
+	for (let a = 0.3; a <= 2 * Math.PI - 0.3; a += 0.04) {
+		const cell = Math.round(37 - 13 * Math.cos(a)) + Math.round(62 - 13 * Math.sin(a)) * map.nx;
+		if (cell !== loop[loop.length - 1]) loop.push(cell);
+	}
+	return [Int32Array.from(river), Int32Array.from(loop)];
+}
+
 // mirrors buildWorld in main.js
 function build(scene, { nx = 64, ny = 128, fraction = 0 } = {}) {
-	const shaped = scene === 'cross' || scene === 'rings';
+	const shaped = scene === 'cross' || scene === 'rings' || scene === 'oxbow';
 	const map = MAP.create(0.05, nx, ny);
 	map.tilt = 0.2;
 	MAP.generate(map, 7, shaped || scene === 'wave' ? 0 : 0.1);
 	const sy = Math.round((ny - 1) * 0.2);
 	const paths = scene === 'rings' ? BED.ringPaths(map)
 		: scene === 'cross' ? BED.crossPaths(map)
+		: scene === 'oxbow' ? oxbowPaths(map)
 		: scene === 'curved' ? [BED.curvePath(map, 16 * nx / MAP.NX, 120 * ny / MAP.NY, 0.2)]
 		: scene === 'wave' ? [BED.curvePath(map, 0, 60, 0.08)]
 		: [BED.trace(map, nx >> 1, sy)];
@@ -28,7 +41,9 @@ function build(scene, { nx = 64, ny = 128, fraction = 0 } = {}) {
 	for (const path of paths) river.reaches.push(...RIVER.create(map, path).reaches);
 	RIVER.SEED_AMPLITUDE = seedAmplitude;
 	if (shaped) for (const reach of river.reaches) for (const sample of reach.samples) sample.w = sample.wRef = 2;
+	if (scene === 'oxbow') river.reaches[1].discharge = 0;
 	TWOSHORES.seed(map, river, fraction);
+	if (scene === 'oxbow') TWOSHORES.sources.pop();
 	return { map, river };
 }
 

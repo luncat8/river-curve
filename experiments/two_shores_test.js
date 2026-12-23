@@ -3,7 +3,7 @@
 
 const assert = require('node:assert/strict');
 const { WORLD, build, assertShores } = require('./shore_world.js');
-const { MAP, LAW, SHORE, SHOREFLOW, TWOSHORES } = WORLD;
+const { MAP, LAW, SHORE, SHOREFLOW, SHORELAND, TWOSHORES } = WORLD;
 
 const DT = 0.25;
 const STEPS = 2400;
@@ -86,5 +86,67 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 	for (let i = 0; i < SHORE.size; i++) if (SHORE.next[i] >= 0 && SHORE.isEdge(i)) mouth = true;
 	assert.ok(mouth, 'a fed ring spills downhill until it reaches the edge');
 	assert.ok(MAP.total(map) > 0);
+}
+
+// Land answers the river: the same bends eat less of a high bank, and what they leave is a
+// lower bed or a bar at the water, never the old land.
+{
+	const retreat = lift => {
+		const { map } = build('curved');
+		const wetAtSeed = SHORELAND.wet.slice();
+		for (let i = 0; i < map.heights.length; i++) if (!wetAtSeed[i]) map.heights[i] += lift;
+		TWOSHORES.ledger.terrain0 = MAP.total(map);
+		const before = map.heights.map((h, i) => h + map.reserve[i]);
+		for (let i = 0; i < 1500; i++) TWOSHORES.step(map, DT, {});
+		assert.ok(Math.abs(TWOSHORES.residual(map)) < 1e-7, 'the lifted land closes');
+		let taken = 0;
+		let left = 0;
+		let lowered = 0;
+		for (let i = 0; i < map.heights.length; i++) {
+			if (!wetAtSeed[i] && SHORELAND.wet[i] === 1) {
+				taken++;
+				if (map.heights[i] + map.reserve[i] < before[i] - 0.5 * map.depth) lowered++;
+			}
+			if (wetAtSeed[i] === 1 && !SHORELAND.wet[i] && map.reserve[i] > 0.5 * map.depth) left++;
+		}
+		assert.ok(lowered > 0.9 * taken, `taken land is cut down (${lowered} of ${taken})`);
+		assert.ok(left > 0, 'sediment rebuilds the ground the river left');
+		return taken;
+	};
+	const low = retreat(0);
+	const high = retreat(0.15);
+	console.log(`taken_low=${low} taken_high=${high}`);
+	assert.ok(high < 0.8 * low, `high land holds the river back (${high} against ${low})`);
+}
+
+// clear water leaves the spring and picks its sediment up on the way
+{
+	const { map } = build('wave');
+	for (let i = 0; i < 3000; i++) TWOSHORES.step(map, DT, {});
+	const carried = [0, 0];
+	const water = [0, 0];
+	for (let k = 0; k < SHOREFLOW.n; k++) {
+		const c = SHOREFLOW.cell[k];
+		const half = c / SHOREFLOW.stride < map.ny ? 0 : 1;
+		carried[half] += SHOREFLOW.load[c];
+		water[half] += SHOREFLOW.area[c];
+	}
+	assert.ok(carried[1] / water[1] > 1.3 * carried[0] / water[0], 'sediment travels down the river');
+	assert.ok(TWOSHORES.ledger.exported > 0, 'and leaves over the map edge');
+}
+
+// a cut-off bend is plugged at its necks first: the water between them stays as a lake
+{
+	const { map } = build('oxbow');
+	const wetAt = (x, y) => SHORELAND.wet[x + y * map.nx] > 0;
+	let lake = false;
+	for (let i = 0; i < 2000; i++) {
+		TWOSHORES.step(map, DT, {});
+		let water = 0;
+		for (let k = 0; k < SHORE.loopCount; k++) if (SHORE.loops[k].area > 0) water++;
+		if (water > 1 && wetAt(50, 62)) lake = true;
+	}
+	assert.ok(lake, 'the far side of the bend is still wet after both necks closed');
+	assert.ok(Math.abs(SHOREFLOW.outflow / TWOSHORES.springQ - 1) < 0.02, 'the river itself runs on');
 }
 console.log('two_shores=pass');

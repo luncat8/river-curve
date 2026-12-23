@@ -234,3 +234,8 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 - Overflow aimed at the lowest shore nearby gets trapped in a pit. Flood the map backwards from its outlets and follow that order.
 - Storage in the level equation starves the tail of a growing river, which then closes. Keep it tiny and make the solve accurate.
 - Cholesky alone needs 26-39 iterations on long rivers; numbering cells in flow order plus an exact coarse solve needs 5-19.
+- Terrain must follow the change of wet area per cell, not the force that moved the shore. Per-force bookkeeping leaves out rounding, remeshing and reconnection.
+- An area grid built by running sums leaves fragments one column past the last wet cell. Clear them, or mass is booked into cells no one owns: total load looked closed inside every function and still drifted by 5e-3.
+- Closing slow water at a fixed rate thins a dead arm evenly into a thread. Closing must wait for sediment, and the thread must part once it carries a minor share of the flow.
+- The tip of a narrow arm is always sharper than any kink limit. Rounding it in still water eats the arm from the end like a fuse.
+- To test a cutoff, start with the short way already open: a drawn neck is smoothed apart by the seed.

@@ -11,14 +11,17 @@
 // runs faster and cut and pressure reopen it; without Q nothing resists and the shores close.
 const TWOSHORES = {
 	current: null,
-	// share of the spring discharge that keeps a strait open
-	HOLD_SHARE: 0.02,
+	// share of the weakest spring that keeps a strait open: a sole channel carries far more,
+	// a silted side arm less
+	HOLD_SHARE: 0.2,
 	// water adjusts at once and a shore moves less than a tenth of a cell per step
 	FLOW_EVERY: 4,
 	// cells per time unit when the section runs far too fast
 	PRESSURE_RATE: 0.04,
 	// cells per time unit across the full valley slope
 	GRAVITY_RATE: 0.02,
+	// share of a closing force that works without sediment
+	DRYING: 0.02,
 	// wide enough to see the valley past the channel and its own bars
 	GRADIENT_REACH: 8,
 	// valley walls: a closed map side is not water
@@ -37,10 +40,13 @@ const TWOSHORES = {
 	depth: 0,
 	conveyance: 0,
 	springQ: 0,
+	weakestQ: 0,
 	tick: 0,
 	// speed the fall of the valley sustains at this depth
 	regime: 0,
 	slope: 0,
+	// the reach law gives capacity as mass per length at a discharge; per volume of water and speed it is this
+	perVolume: 0,
 	sources: [],
 	move: null,
 	water: null,
@@ -59,12 +65,14 @@ const TWOSHORES = {
 		SHORE.seed(map, river.reaches);
 		SHOREFLOW.reset(map);
 		SHORESPILL.reset(map);
+		SHORELAND.reset(map);
 		this.placeEnds(map, river);
 		this.readRiver(map);
 		SHOREFLOW.raster(SHORE, map);
 		this.locate(map);
 		// level and friction depend on each other: settle them before the first step
 		for (let k = 0; k < 12; k++) SHOREFLOW.solve(map, 1e5, this.sources, this.conveyance, this.depth, SHOREFLOW.SEED_ITERATIONS);
+		SHORELAND.exchange(map, null);
 		this.seedLoad(fraction);
 		SHORE.touch(this.held);
 		this.current = SHORE;
@@ -99,16 +107,19 @@ const TWOSHORES = {
 	readRiver(map) {
 		this.depth = map.depth;
 		this.springQ = 0;
+		this.weakestQ = Infinity;
 		let slope = 0;
 		for (const s of this.sources) {
 			s.q = s.reach.discharge > 0 ? s.reach.discharge : 0;
 			this.springQ += s.q;
+			if (s.q > 0) this.weakestQ = Math.min(this.weakestQ, s.q);
 			slope = Math.max(slope, (MAP.sampleGround(map, s.x, s.y) - MAP.sampleGround(map, s.tail.x, s.tail.y)) / s.length,
 				2 * map.tilt * (s.tail.y - s.y) / (map.ny - 1) / s.length);
 		}
 		this.conveyance = Math.pow(map.depth, 2 / 3) / this.river.reaches[0].roughness;
 		this.slope = Math.max(LAW.MIN_SLOPE, slope);
 		this.regime = this.conveyance * Math.sqrt(this.slope);
+		this.perVolume = LAW.SEDIMENT_CAPACITY / LAW.REF_DISCHARGE;
 	},
 
 	locate(map) {
@@ -122,10 +133,9 @@ const TWOSHORES = {
 		for (let k = 0; k < F.n; k++) F.load[F.cell[k]] = fraction * this.capacity(k);
 	},
 
-	// the reach law gives capacity as mass per length at a discharge; per volume of water that is speed alone
 	capacity(k) {
 		const F = SHOREFLOW;
-		return LAW.SEDIMENT_CAPACITY / LAW.REF_DISCHARGE * F.speed[k] * F.area[F.cell[k]] * F.H * F.H * this.depth;
+		return this.perVolume * F.speed[k] * F.area[F.cell[k]] * F.H * F.H * this.depth;
 	},
 
 	// ---- step
@@ -139,7 +149,7 @@ const TWOSHORES = {
 		S.measure();
 		if (this.tick++ % this.FLOW_EVERY === 0) this.flow(map, dt * this.FLOW_EVERY, options && options.recycle, out);
 		this.probe();
-		this.work(map, dt, out);
+		this.work(map, dt);
 		SHORESPILL.advance(this.move, this.depth, dt);
 		this.smoothMove();
 		this.shift();
@@ -159,6 +169,7 @@ const TWOSHORES = {
 		const F = SHOREFLOW;
 		this.readRiver(map);
 		F.raster(SHORE, map);
+		SHORELAND.exchange(map, out);
 		this.bury(map, out);
 		this.locate(map);
 		F.solve(map, dt, this.sources, this.conveyance, this.depth, F.STEP_ITERATIONS);
@@ -173,7 +184,7 @@ const TWOSHORES = {
 
 	held(p, gap) {
 		const k = SHOREFLOW.cellInside(SHORE, p);
-		return k >= 0 && SHOREFLOW.speed[k] * gap * TWOSHORES.depth > TWOSHORES.HOLD_SHARE * TWOSHORES.springQ;
+		return k >= 0 && SHOREFLOW.speed[k] * gap * TWOSHORES.depth > TWOSHORES.HOLD_SHARE * TWOSHORES.weakestQ;
 	},
 
 	// what a vanished pool carried stays where it dried
@@ -191,7 +202,7 @@ const TWOSHORES = {
 		for (const s of this.sources) {
 			s.load = 0;
 			if (recycle || s.k < 0) continue;
-			s.load = LAW.SOURCE_SEDIMENT * LAW.SEDIMENT_CAPACITY / LAW.REF_DISCHARGE * SHOREFLOW.speed[s.k] * s.q * dt;
+			s.load = LAW.SOURCE_SEDIMENT * this.perVolume * SHOREFLOW.speed[s.k] * s.q * dt;
 			L.input += s.load;
 		}
 		if (!recycle || !(L.pending > 0) || !(this.springQ > 0)) return;
@@ -246,7 +257,7 @@ const TWOSHORES = {
 
 	// ---- forces
 
-	work(map, dt, out) {
+	work(map, dt) {
 		const S = SHORE;
 		const F = SHOREFLOW;
 		for (let i = 0; i < S.size; i++) {
@@ -255,65 +266,57 @@ const TWOSHORES = {
 			if (k < 0 || !(S.span[i] > 0)) continue;
 			const press = F.speed[k] > 0 ? this.sideOfFlow(i, k) * F.bend[k] : 0;
 			const free = this.freedom(S.x[i], S.y[i]);
-			// a shore that cannot move exchanges nothing with the land behind it
-			const cut = this.walled(i) ? 0 : this.cut(map, i, k, press, free * dt, out);
-			this.move[i] = cut - this.silt(map, i, k, press, free * dt, out) + (this.pressure(k, dt) + this.gravity(map, i, dt)) * free;
+			const column = SHORELAND.column(map, i, F.level[F.cell[k]]);
+			const push = (this.pressure(k, dt) + this.gravity(map, i, dt)) * free;
+			const cut = this.walled(i) ? 0 : this.cut(i, k, press, column, free * dt);
+			this.move[i] = cut - this.silt(i, k, press, free * dt) + push * (push > 0 ? this.give(column) : this.build(k));
 		}
 	},
 
-	landCell(map, i, reach) {
-		const x = Math.round(SHORE.x[i] + SHORE.nx[i] * reach);
-		const y = Math.round(SHORE.y[i] + SHORE.ny[i] * reach);
-		return RIVER.clamp(x, map.nx - 1) + RIVER.clamp(y, map.ny - 1) * map.nx;
-	},
-
 	// drives are quoted per section of SAMPLE_SPACING; a node answers for its own span
-	cut(map, i, k, press, dt, out) {
-		const S = SHORE;
+	cut(i, k, press, column, dt) {
 		const F = SHOREFLOW;
 		const speed = F.speed[k];
-		const room = this.capacity(k) - F.load[F.cell[k]];
+		const cap = this.capacity(k);
+		const room = cap - F.load[F.cell[k]];
 		if (!(room > 0) || !(dt > 0)) return 0;
 		// a bank gives way to shear, which grows with v²: still water cuts nothing
 		const pull = speed / this.regime;
 		const grip = pull < 1 ? pull * pull : 1;
-		const saturation = 1 - room / this.capacity(k);
-		const share = S.span[i] / RIVER.SAMPLE_SPACING;
+		const saturation = 1 - room / cap;
+		const span = SHORE.span[i];
 		let drive = LAW.ERODE_RATE * speed * dt * LAW.balanceFactor(saturation) * 0.5;
 		if (press > 0) drive += LAW.erosionDrive(LAW.bendCurvature(press), speed, dt) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
-		drive = Math.min(drive * share * grip, room);
-		const cell = this.landCell(map, i, 0.25);
-		const wl = F.level[F.cell[k]];
-		const unit = S.span[i] * MAP.advanceCost(map, cell, wl, 1);
-		const dn = LAW.displacement(WATER.DN_MAX, drive, unit + S.span[i] * this.depth);
-		const r = MAP.carve(map, cell, wl, dn * unit, 1);
-		const mass = r.visible + r.virtual;
-		F.load[F.cell[k]] += mass;
-		out.eroded += mass;
-		return dn;
+		drive = Math.min(drive * grip * span / RIVER.SAMPLE_SPACING, room);
+		return LAW.displacement(WATER.DN_MAX, drive, span * (column + this.depth));
 	},
 
-	silt(map, i, k, press, dt, out) {
-		const S = SHORE;
+	// Settling goes with 1 / v and the load present, not with discharge: a slow arm fed at its neck
+	// by the main river closes there first.
+	silt(i, k, press, dt) {
+		const F = SHOREFLOW;
+		const load = F.load[F.cell[k]];
+		if (!(load > 0) || !(dt > 0)) return 0;
+		const span = SHORE.span[i];
+		const width = SHORE.gap[i] < SHORE.GAP_REACH ? SHORE.gap[i] : F.meanWidth;
+		const cap = this.capacity(k);
+		const bend = press < 0 ? LAW.bendResponse(press * width) : 0;
+		const factor = Math.max(LAW.depositionFactor(cap > 0 ? Math.min(1, load / cap) : 1), bend * bend * bend);
+		const budget = LAW.depositionBudget(load, F.speed[k], dt, LAW.DEPOSIT_RATE * factor * span / RIVER.SAMPLE_SPACING, LAW.MIN_SPEED);
+		return LAW.fillAdvance(WATER.DN_MAX, budget, span * this.depth * (1 + SHORELAND.BAR));
+	},
+
+	// Moving a bank takes work: high land slows the river down, an old bed lets it in.
+	give(column) {
+		return 1.5 * this.depth / (0.5 * this.depth + column);
+	},
+
+	// land grows out only as fast as there is sediment to build it; without any the water just dries
+	build(k) {
 		const F = SHOREFLOW;
 		const c = F.cell[k];
-		const load = F.load[c];
-		if (!(load > 0) || !(dt > 0)) return 0;
-		const width = S.gap[i] < S.GAP_REACH ? S.gap[i] : F.meanWidth;
-		const cap = this.capacity(k);
-		const saturation = cap > 0 ? Math.min(1, load / cap) : 1;
-		const bend = press < 0 ? LAW.bendResponse(press * width) : 0;
-		const factor = Math.max(LAW.depositionFactor(saturation), bend);
-		const rate = LAW.DEPOSIT_RATE * factor * LAW.flowScale(F.speed[k] * width * this.depth) * S.span[i] / RIVER.SAMPLE_SPACING;
-		const budget = LAW.depositionBudget(load, F.speed[k], dt, rate, LAW.MIN_SPEED);
-		const unit = S.span[i] * this.depth;
-		const dn = LAW.fillAdvance(WATER.DN_MAX, budget, unit);
-		if (!(dn > 0)) return 0;
-		const r = MAP.settle(map, this.landCell(map, i, -0.25), dn * unit);
-		const mass = r.visible + r.virtual;
-		F.load[c] -= mass;
-		out.deposited += mass;
-		return dn;
+		const full = this.perVolume * this.regime * F.area[c] * F.H * F.H * this.depth;
+		return this.DRYING + (1 - this.DRYING) * Math.min(1, 2 * F.load[c] / full);
 	},
 
 	pressure(k, dt) {
@@ -419,9 +422,17 @@ const TWOSHORES = {
 				dx += g * lx;
 				dy += g * ly;
 			}
-			const free = this.freedom(S.x[i], S.y[i]);
+			let free = this.freedom(S.x[i], S.y[i]);
+			// the blunt tip of a dead arm is all kink: still water must not be rounded away
+			if (dx * S.nx[i] + dy * S.ny[i] < 0) free *= this.stir(i);
 			this.nudge(i, dx * free, dy * free);
 		}
+	},
+
+	stir(i) {
+		const k = this.water[i];
+		if (k < 0) return 1;
+		return Math.min(1, this.DRYING + SHOREFLOW.speed[k] / this.regime);
 	},
 
 	// what the ledger cannot explain, as a share of everything it tracks

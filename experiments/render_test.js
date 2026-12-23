@@ -3,6 +3,9 @@
 
 const assert = require('node:assert/strict');
 const RENDER = require('../render.js');
+const { build, WORLD } = require('./shore_world.js');
+const SHOREVIEW = require('../shore_view.js');
+Object.assign(global, WORLD, { RENDER, SHOREVIEW });
 
 const close = (actual, expected, label) =>
 	assert.ok(Math.abs(actual - expected) < 1e-6, `${label || ''}: ${actual} != ${expected}`);
@@ -25,6 +28,7 @@ function makeContext() {
 		lineTo(x, y) { calls.lines++; calls.ops.push({ op: 'line', x, y }); },
 		closePath() { calls.ops.push({ op: 'close' }); },
 		fill() { calls.fills++; calls.ops.push({ op: 'fill' }); },
+		clip() { calls.ops.push({ op: 'clip' }); },
 		stroke() {
 			calls.strokes.push({ style: ctx.strokeStyle, width: ctx.lineWidth });
 			calls.ops.push({ op: 'stroke' });
@@ -220,7 +224,7 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 	};
 	const opStart = calls.ops.length;
 	const fillsBefore = calls.fills;
-	RENDER.drawShores(ctx, shore, { x: 0, y: 0, scale: 1 });
+	SHOREVIEW.draw(ctx, shore, { x: 0, y: 0, scale: 1 }, 'width', [], {});
 	assert.equal(calls.fills - fillsBefore, 1, 'all water is one fill');
 	assert.equal(calls.ops.slice(opStart).filter(o => o.op === 'stroke').length, 1, 'all shores are one stroke');
 	const ops = calls.ops.slice(opStart);
@@ -229,5 +233,35 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 	assert.equal(ops.slice(cut).filter(o => o.op === 'line').length, 7, 'the mouth is not stroked');
 	const first = ops.find(o => o.op === 'move');
 	assert.deepEqual([first.x, first.y], [0.5, 0.5], 'an integer coordinate is a cell centre');
+}
+
+// water between shores is coloured by its own numbers and stays inside the shore
+{
+	const { map } = build('cross');
+	for (let i = 0; i < 200; i++) WORLD.TWOSHORES.step(map, 0.25, {});
+	const scene = { map, river: { reaches: [{ samples }] }, shore: WORLD.SHORE };
+	const looks = new Set();
+	for (const view of ['speed', 'sediments', 'saturation', 'curvature', 'ka', 'slope']) {
+		RENDER.setRiverView(view);
+		const opStart = calls.ops.length;
+		RENDER.draw(scene);
+		assert.ok(calls.ops.slice(opStart).some(o => o.op === 'clip'), `${view} is clipped by the shores`);
+		assert.ok(RENDER.lastRange.valid && RENDER.lastRange.cmax > 0, `${view} has a scale`);
+		assert.ok(packedColors(SHOREVIEW.image).size > 5, `${view} varies along the water`);
+		looks.add(SHOREVIEW.image.data.join());
+	}
+	assert.equal(looks.size, 6, 'every view shows something else');
+	RENDER.setRiverView('bal_gain');
+	RENDER.draw(scene);
+	assert.equal(RENDER.lastRange.valid, false, 'a centre-line metric has no scale here');
+	RENDER.setRiverView('speed');
+	const F = WORLD.SHOREFLOW;
+	const c = F.cell[F.n >> 1];
+	const fit = RENDER.fit(map);
+	Object.assign(RENDER.pointer, { active: true, x: fit.x + ((c % F.stride) + 0.5) * F.H * fit.scale, y: fit.y + (((c / F.stride) | 0) + 0.5) * F.H * fit.scale });
+	RENDER.draw(scene);
+	const keys = RENDER.rows.slice(0, RENDER.rowCount).map(r => r.key);
+	assert.ok(keys.includes('v') && keys.includes('bed left') && !keys.includes('q'), `hover reads the water (${keys})`);
+	RENDER.clearPointer();
 }
 console.log('render_fixtures=pass');
