@@ -53,7 +53,17 @@
 
 ## Views
 
-Speed, sediment, saturation, bend and surface slope colour the water itself. The hover readout adds the water level and how much of the bed below is left. Views that need a centre line say so. The height view tints old beds dark blue.
+A view is drawn where the thing happens. What the water does fills the water: speed, sediment, width, bend, saturation, slope, discharge, and the balance of speed, load and widening pressure. What a bank feels is a coloured band along that bank: net cut or fill, bend erosion with and without the flow, inside-bend settling, blocked cut, pull downhill, height of the bank.
+
+Balance views keep the central-line meaning of the colours: 0 red = cuts, 1 green = balanced, 2 blue = builds. Gain, local term, elastic term and discharge difference exist only on a centre line, so they are not offered here; widening pressure, downhill pull and bank height exist only here.
+
+Colours must be calm:
+
+- A scale follows the river slowly. Its top is a multiple of the typical value, not the maximum, so one cell cannot recolour the river. Discharge and saturation have fixed scales.
+- Bend fades out in still water, and saturation is measured against a small minimum capacity: a ratio of two near-zero numbers is noise.
+- No rule may switch on a hairline difference. Which side of the flow a shore is on, which cell answers for it and how a thin rim cell counts all fade or need a clear margin.
+
+The hover readout adds the water level and how much of the bed below is left. The height view tints old beds dark blue.
 
 ## Mass
 
