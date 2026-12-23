@@ -133,7 +133,8 @@ const UI = {
 			btn.addEventListener('keydown', e => {
 				const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
 				if (!step) return;
-				const next = buttons[(idx + step + buttons.length) % buttons.length];
+				const shown = buttons.filter(b => b.style.display !== 'none');
+				const next = shown[(shown.indexOf(btn) + step + shown.length) % shown.length];
 				if (!next) return;
 				if (typeof e.preventDefault === 'function') e.preventDefault();
 				if (typeof next.focus === 'function') next.focus();
@@ -174,6 +175,15 @@ const UI = {
 
 		this.tabRoot = prevRoot;
 		this.current = prevCur;
+	},
+
+	// shows: which views the active mode offers; describe: its captions
+	setColorItems(shows, describe) {
+		for (const btn of this.cmodeButtons) {
+			const id = btn.dataset.cmode;
+			btn.style.display = shows(id) ? '' : 'none';
+			btn.title = describe(id);
+		}
 	},
 
 	setColorView(id) {

@@ -222,6 +222,12 @@ const SHOREFLOW = {
 			this.edge[base + i * step] += Math.min(hi, i + 1) - Math.max(lo, i);
 		}
 	},
+	// a thinner opening, in half-cells, fades out of the velocity instead of dropping out
+	MIN_OPEN: 0.3,
+	// a farther cell answers for a shore only when clearly fuller: rounding must not choose
+	FULLER: 0.02,
+	// at a quarter, four neighbours swap instead of mixing and leave a checkerboard
+	MIX: 0.2,
 	// bit per map side where a river leaves: top 1, right 2, bottom 4, left 8
 	openSides: 0,
 
@@ -390,8 +396,8 @@ const SHOREFLOW = {
 			this.outflow += fEdge[k];
 		}
 		for (let k = 0; k < n; k++) {
-			ux[k] = wx[k] > 0.05 ? ux[k] / (wx[k] * face) : 0;
-			uy[k] = wy[k] > 0.05 ? uy[k] / (wy[k] * face) : 0;
+			ux[k] /= Math.max(wx[k], this.MIN_OPEN) * face;
+			uy[k] /= Math.max(wy[k], this.MIN_OPEN) * face;
 			speed[k] = Math.sqrt(ux[k] * ux[k] + uy[k] * uy[k]);
 			const c = cell[k];
 			const last = this.speedAt[c];
@@ -427,16 +433,19 @@ const SHOREFLOW = {
 	},
 
 	blend(a, b) {
-		const { turn, turnW, pace, tmp, tmpW, tmpP } = this;
-		const dv = 0.24 * (tmp[b] - tmp[a]);
-		const dw = 0.24 * (tmpW[b] - tmpW[a]);
-		const dp = 0.24 * (tmpP[b] - tmpP[a]);
+		const { turn, turnW, pace, tmp, tmpW, tmpP, area, cell } = this;
+		const wetA = area[cell[a]];
+		const wetB = area[cell[b]];
+		const dv = this.MIX * (tmp[b] - tmp[a]);
+		const dw = this.MIX * (tmpW[b] - tmpW[a]);
+		// by water, so a sliver of a cell at the rim does not slow its full neighbour
+		const dp = this.MIX * Math.min(wetA, wetB) * (tmpP[b] - tmpP[a]);
 		turn[a] += dv;
 		turn[b] -= dv;
 		turnW[a] += dw;
 		turnW[b] -= dw;
-		pace[a] += dp;
-		pace[b] -= dp;
+		pace[a] += dp / wetA;
+		pace[b] -= dp / wetB;
 	},
 
 	// Eddies carry sediment across the stream lines, from the shore that is cut to the one that grows.
@@ -522,11 +531,11 @@ const SHOREFLOW = {
 	// the fullest wet cell in front of a shore node; slivers hold too little water to speak for it
 	cellInside(shore, i) {
 		let best = -1;
-		let most = 0;
+		let most = -this.FULLER;
 		// even the thinnest strait must answer: it may be all that carries the river
 		for (let d = Math.min(0.25, shore.gap[i] * 0.5); d < 1 && d <= shore.gap[i]; d += 0.35) {
 			const k = this.cellAt(shore, shore.x[i] - shore.nx[i] * d, shore.y[i] - shore.ny[i] * d);
-			if (k < 0 || this.area[this.cell[k]] <= most) continue;
+			if (k < 0 || this.area[this.cell[k]] <= most + this.FULLER) continue;
 			most = this.area[this.cell[k]];
 			best = k;
 		}

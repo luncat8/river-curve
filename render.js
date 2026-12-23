@@ -7,6 +7,7 @@ const RIVER_VIEWS = [
 	'ka', 'saturation', 'slope', 'q', 'dq',
 	'bal_net', 'bal_curv', 'bal_curv_raw', 'bal_speed', 'bal_sat',
 	'bal_bend_dep', 'bal_gain', 'bal_local', 'bal_cap', 'bal_elastic',
+	'bal_pressure', 'bal_gravity', 'bal_bank',
 ];
 const HEIGHT_VIEW_RANGE = 0.15;
 const GRADIENT_VIEW_RANGE = 0.004;
@@ -163,7 +164,7 @@ const RENDER = {
 		}
 
 		this.lastRange.valid = false;
-		if (scene.shore) SHOREVIEW.draw(ctx, scene.shore, fit, this.riverView, this.rampFor(this.riverView), this.lastRange);
+		if (scene.shore) SHOREVIEW.draw(ctx, map, scene.shore, fit, this.riverView, this.rampFor(this.riverView), this.lastRange);
 		else if (river) {
 			if (hasOverlay) this.drawOverlay(ctx, river, overlay, scene, fit);
 			else this.drawRiver(ctx, river, fit);
@@ -1155,7 +1156,7 @@ const RENDER = {
 		const bm = BALANCE.MODES[view];
 		const overlay = scene && scene.overlay && scene.overlay.active ? scene.overlay : null;
 		const title = bm ? bm.label : (view === 'q' && overlay ? `Q (${overlay.law})` : (FALLBACK_TITLES[view] || view));
-		const desc = scene.shore ? SHOREVIEW.describe(view) : BALANCE.DESC[view] || '';
+		const desc = scene.shore ? SHOREMETRICS.describe(view) : BALANCE.DESC[view] || '';
 		const ramp = this.rampFor(view);
 		const boxW = Math.min(206, this.width - 28);
 		const boxX = this.width - 14 - boxW;

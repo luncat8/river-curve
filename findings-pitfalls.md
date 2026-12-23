@@ -239,3 +239,8 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 - Closing slow water at a fixed rate thins a dead arm evenly into a thread. Closing must wait for sediment, and the thread must part once it carries a minor share of the flow.
 - The tip of a narrow arm is always sharper than any kink limit. Rounding it in still water eats the arm from the end like a fuse.
 - To test a cutoff, start with the short way already open: a drawn neck is smoothed apart by the seed.
+- Colours that blink are usually the model switching, not the drawing. Three hard switches did it: the side of the flow as a sign, the fullest of three cells picked on a rounding difference, and a velocity component dropped below an opening of 0.05. Each flipped 60-120 cells every 4 steps while the shore stood still. Use a fade or a margin.
+- Averaging over cells must weigh them by water. One sliver of a rim cell that got wet slowed its full neighbour by 20%.
+- Neighbour mixing with a factor near 0.25 keeps a checkerboard alive; 0.2 removes it.
+- Rounding makes a full cell's wet share wobble around 1. Taking that for new land dropped a pile of sediment into one cell: the saturation pops.
+- Measure flicker as colour change per step, as a mean and as a count of jumps. A picture of one step cannot show it.

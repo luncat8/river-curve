@@ -24,6 +24,8 @@ const TWOSHORES = {
 	DRYING: 0.02,
 	// wide enough to see the valley past the channel and its own bars
 	GRADIENT_REACH: 8,
+	// a shore within 20° of straight across the flow is only partly a side
+	SIDE_SHARPNESS: 3,
 	// valley walls: a closed map side is not water
 	WALL: 1,
 	ROUND: 0.06,
@@ -53,6 +55,7 @@ const TWOSHORES = {
 	tmpX: null,
 	tmpY: null,
 	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
+	force: { press: 0, column: 0, gravity: 0, push: 0, offered: 0, room: 0, cut: 0, inner: 0, silt: 0 },
 	stepResult: { eroded: 0, deposited: 0, exported: 0, recycled: 0, joined: 0, parted: 0, crossed: 0 },
 
 	// ---- seed
@@ -72,7 +75,7 @@ const TWOSHORES = {
 		this.locate(map);
 		// level and friction depend on each other: settle them before the first step
 		for (let k = 0; k < 12; k++) SHOREFLOW.solve(map, 1e5, this.sources, this.conveyance, this.depth, SHOREFLOW.SEED_ITERATIONS);
-		SHORELAND.exchange(map, null);
+		SHORELAND.exchange(map, 0, null);
 		this.seedLoad(fraction);
 		SHORE.touch(this.held);
 		this.current = SHORE;
@@ -135,7 +138,11 @@ const TWOSHORES = {
 
 	capacity(k) {
 		const F = SHOREFLOW;
-		return this.perVolume * F.speed[k] * F.area[F.cell[k]] * F.H * F.H * this.depth;
+		return this.fullLoad(F.speed[k], F.area[F.cell[k]] * F.H * F.H);
+	},
+
+	fullLoad(speed, area) {
+		return this.perVolume * speed * area * this.depth;
 	},
 
 	// ---- step
@@ -151,7 +158,7 @@ const TWOSHORES = {
 		this.probe();
 		this.work(map, dt);
 		SHORESPILL.advance(this.move, this.depth, dt);
-		this.smoothMove();
+		this.smooth(this.move);
 		this.shift();
 		this.round();
 		S.remesh();
@@ -169,7 +176,7 @@ const TWOSHORES = {
 		const F = SHOREFLOW;
 		this.readRiver(map);
 		F.raster(SHORE, map);
-		SHORELAND.exchange(map, out);
+		SHORELAND.exchange(map, dt, out);
 		this.bury(map, out);
 		this.locate(map);
 		F.solve(map, dt, this.sources, this.conveyance, this.depth, F.STEP_ITERATIONS);
@@ -223,10 +230,14 @@ const TWOSHORES = {
 		else this.ledger.exported += out.exported;
 	},
 
-	// +1 when the land lies to the right of the flow, which is where a left turn presses
+	// +1 when the land lies to the right of the flow, which is where a left turn presses.
+	// Behind or ahead of the flow there is no side: it fades through zero instead of flipping.
 	sideOfFlow(i, k) {
 		const F = SHOREFLOW;
-		return F.ux[k] * SHORE.ny[i] - F.uy[k] * SHORE.nx[i] < 0 ? 1 : -1;
+		const speed = F.speed[k];
+		if (!(speed > 0)) return 0;
+		const across = this.SIDE_SHARPNESS * (F.uy[k] * SHORE.nx[i] - F.ux[k] * SHORE.ny[i]) / speed;
+		return across > 1 ? 1 : across < -1 ? -1 : across;
 	},
 
 	probe() {
@@ -243,9 +254,10 @@ const TWOSHORES = {
 			if (S.next[i] < 0) continue;
 			shore += S.span[i];
 			const k = this.water[i];
-			if (k < 0 || !(F.speed[k] > 0)) continue;
-			F.turn[k] += this.sideOfFlow(i, k) * S.kappa[i] * S.span[i];
-			F.turnW[k] += S.span[i];
+			if (k < 0) continue;
+			const side = this.sideOfFlow(i, k);
+			F.turn[k] += side * S.kappa[i] * S.span[i];
+			F.turnW[k] += Math.abs(side) * S.span[i];
 		}
 		F.meanWidth = shore > 0 ? 2 * F.wetArea / shore : 1;
 	},
@@ -259,51 +271,75 @@ const TWOSHORES = {
 
 	work(map, dt) {
 		const S = SHORE;
-		const F = SHOREFLOW;
+		const f = this.force;
 		for (let i = 0; i < S.size; i++) {
 			this.move[i] = 0;
-			const k = this.water[i];
-			if (k < 0 || !(S.span[i] > 0)) continue;
-			const press = F.speed[k] > 0 ? this.sideOfFlow(i, k) * F.bend[k] : 0;
-			const free = this.freedom(S.x[i], S.y[i]);
-			const column = SHORELAND.column(map, i, F.level[F.cell[k]]);
-			const push = (this.pressure(k, dt) + this.gravity(map, i, dt)) * free;
-			const cut = this.walled(i) ? 0 : this.cut(i, k, press, column, free * dt);
-			this.move[i] = cut - this.silt(i, k, press, free * dt) + push * (push > 0 ? this.give(column) : this.build(k));
+			if (this.water[i] < 0 || !(S.span[i] > 0)) continue;
+			this.forces(map, i, dt);
+			this.move[i] = f.cut - f.silt + f.push;
 		}
 	},
 
-	// drives are quoted per section of SAMPLE_SPACING; a node answers for its own span
-	cut(i, k, press, column, dt) {
+	// What acts on one shore node beside water; the views read the same numbers.
+	// press > 0: outside of a bend; column: land in the way; offered: cut before the load limit.
+	forces(map, i, dt) {
 		const F = SHOREFLOW;
+		const f = this.force;
+		const k = this.water[i];
+		const free = this.freedom(SHORE.x[i], SHORE.y[i]);
+		f.press = this.sideOfFlow(i, k) * F.bend[k];
+		f.column = SHORELAND.column(map, i, F.level[F.cell[k]]);
+		f.gravity = this.gravity(map, i, dt);
+		const push = (this.pressure(k, dt) + f.gravity) * free;
+		f.push = push * (push > 0 ? this.give(f.column) : this.build(k));
+		f.offered = f.cut = 0;
+		if (!this.walled(i)) this.cut(i, k, free * dt);
+		this.silt(i, k, free * dt);
+	},
+
+	// drives are quoted per section of SAMPLE_SPACING; a node answers for its own span
+	cut(i, k, dt) {
+		const F = SHOREFLOW;
+		const f = this.force;
 		const speed = F.speed[k];
 		const cap = this.capacity(k);
-		const room = cap - F.load[F.cell[k]];
-		if (!(room > 0) || !(dt > 0)) return 0;
-		// a bank gives way to shear, which grows with v²: still water cuts nothing
-		const pull = speed / this.regime;
-		const grip = pull < 1 ? pull * pull : 1;
+		const room = Math.max(0, cap - F.load[F.cell[k]]);
+		f.room = room;
+		if (!(cap > 0) || !(dt > 0)) return;
 		const saturation = 1 - room / cap;
 		const span = SHORE.span[i];
 		let drive = LAW.ERODE_RATE * speed * dt * LAW.balanceFactor(saturation) * 0.5;
-		if (press > 0) drive += LAW.erosionDrive(LAW.bendCurvature(press), speed, dt) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
-		drive = Math.min(drive * grip * span / RIVER.SAMPLE_SPACING, room);
-		return LAW.displacement(WATER.DN_MAX, drive, span * (column + this.depth));
+		if (f.press > 0) drive += LAW.erosionDrive(LAW.bendCurvature(f.press), speed, dt) * (1 - saturation) * LAW.BEND_DRIVE_SCALE;
+		f.offered = drive * this.grip(speed) * span / RIVER.SAMPLE_SPACING;
+		f.cut = LAW.displacement(WATER.DN_MAX, Math.min(f.offered, room), span * (f.column + this.depth));
+	},
+
+	// a bank gives way to shear, which grows with v²: still water cuts nothing
+	grip(speed) {
+		const pull = speed / this.regime;
+		return pull < 1 ? pull * pull : 1;
 	},
 
 	// Settling goes with 1 / v and the load present, not with discharge: a slow arm fed at its neck
 	// by the main river closes there first.
-	silt(i, k, press, dt) {
+	silt(i, k, dt) {
 		const F = SHOREFLOW;
+		const f = this.force;
+		f.silt = 0;
+		f.inner = this.innerBend(i, f.press);
 		const load = F.load[F.cell[k]];
-		if (!(load > 0) || !(dt > 0)) return 0;
+		if (!(load > 0) || !(dt > 0)) return;
 		const span = SHORE.span[i];
-		const width = SHORE.gap[i] < SHORE.GAP_REACH ? SHORE.gap[i] : F.meanWidth;
 		const cap = this.capacity(k);
-		const bend = press < 0 ? LAW.bendResponse(press * width) : 0;
-		const factor = Math.max(LAW.depositionFactor(cap > 0 ? Math.min(1, load / cap) : 1), bend * bend * bend);
+		const factor = Math.max(LAW.depositionFactor(cap > 0 ? Math.min(1, load / cap) : 1), f.inner);
 		const budget = LAW.depositionBudget(load, F.speed[k], dt, LAW.DEPOSIT_RATE * factor * span / RIVER.SAMPLE_SPACING, LAW.MIN_SPEED);
-		return LAW.fillAdvance(WATER.DN_MAX, budget, span * this.depth * (1 + SHORELAND.BAR));
+		f.silt = LAW.fillAdvance(WATER.DN_MAX, budget, span * this.depth * (1 + SHORELAND.BAR));
+	},
+
+	innerBend(i, press) {
+		if (!(press < 0)) return 0;
+		const width = SHORE.gap[i] < SHORE.GAP_REACH ? SHORE.gap[i] : SHOREFLOW.meanWidth;
+		return LAW.bendResponse(press * width) ** 3;
 	},
 
 	// Moving a bank takes work: high land slows the river down, an old bed lets it in.
@@ -315,7 +351,7 @@ const TWOSHORES = {
 	build(k) {
 		const F = SHOREFLOW;
 		const c = F.cell[k];
-		const full = this.perVolume * this.regime * F.area[c] * F.H * F.H * this.depth;
+		const full = this.fullLoad(this.regime, F.area[c] * F.H * F.H);
 		return this.DRYING + (1 - this.DRYING) * Math.min(1, 2 * F.load[c] / full);
 	},
 
@@ -351,17 +387,18 @@ const TWOSHORES = {
 
 	// ---- motion
 
-	smoothMove() {
+	// values: one number per node
+	smooth(values) {
 		const S = SHORE;
-		const { move, tmpX } = this;
+		const { tmpX } = this;
 		for (let pass = 0; pass < this.SMOOTH_PASSES; pass++) {
 			for (let i = 0; i < S.size; i++) {
 				if (S.next[i] < 0) continue;
 				const a = S.isEdge(S.prev[i]) ? i : S.prev[i];
 				const b = S.isEdge(i) ? i : S.next[i];
-				tmpX[i] = 0.5 * move[i] + 0.25 * (move[a] + move[b]);
+				tmpX[i] = 0.5 * values[i] + 0.25 * (values[a] + values[b]);
 			}
-			for (let i = 0; i < S.size; i++) move[i] = tmpX[i];
+			for (let i = 0; i < S.size; i++) values[i] = tmpX[i];
 		}
 	},
 

@@ -52,6 +52,9 @@ const BALANCE_MODES = {
 	bal_local: { label: 'Local curvature share', cmin: 0, cmax: 1, ramp: BALANCE_RGB_01, ticks: ['0 curved', '0.5', '1 straight'], field: 'local', swatch: 'sw-rgb01' },
 	bal_cap: { label: 'Capacity clamp', cmin: 0, cmax: 1, ramp: BALANCE_RGB_01, ticks: ['0 open', '0.5', '1 blocked'], field: 'cap', swatch: 'sw-rgb01' },
 	bal_elastic: { label: 'Elastic activity', cmin: 0, cmax: 1, ramp: BALANCE_RGB_01, ticks: ['0 active', '0.5', '1 resting'], field: 'elastic', swatch: 'sw-rgb01' },
+	bal_pressure: { label: 'Width pressure', cmin: 0, cmax: 2, ramp: BALANCE_RGB_02, ticks: ['0 widens', '1 steady', '2 narrows'], field: 'pressure', swatch: 'sw-rgb02' },
+	bal_gravity: { label: 'Valley slope', cmin: 0, cmax: 2, ramp: BALANCE_RGB_02, ticks: ['0 advances', '1 level', '2 retreats'], field: 'gravity', swatch: 'sw-rgb02' },
+	bal_bank: { label: 'Land in the way', cmin: 0, cmax: 2, ramp: BALANCE_RGB_02, ticks: ['0 old bed', '1 flat land', '2 high bank'], field: 'bank', swatch: 'sw-rgb02' },
 };
 
 const BALANCE_DESC = {
@@ -74,6 +77,9 @@ const BALANCE_DESC = {
 	bal_local: 'Gate muting lagged erosion where the local bend straightens (1 − |κ| / (|κ| + 0.1·|κ_lag|)). 0 (red) = locally curved; 1 (green) = straight, lag tail muted.',
 	bal_cap: 'Reduction when erosion would exceed section capacity (cap · span · Q / Q_ref). 0 (red) = unconstrained; 1 (green) = blocked because the section is full.',
 	bal_elastic: 'Migration relaxation activity (1 − elasticActivity) from clean-water margin and v / (v + v_min). 0 (red) = active; 1 (green) = resting.',
+	bal_pressure: 'Speed of the section against the speed its valley sustains. 0 (red) = too fast, the shores move apart; 1 (green) = steady; 2 (blue) = too slow, they draw in.',
+	bal_gravity: 'Lean of the water on its lower shore. 0 (red) = the shore moves into lower land; 1 (green) = level ground; 2 (blue) = the shore leaves the higher side.',
+	bal_bank: 'Land a shore has to move to advance: its height above the water and the bed below. 0 (red) = an old bed, open to the river; 1 (green) = flat land; 2 (blue) = a high bank that holds.',
 };
 
 const BALANCE_LIST = [
@@ -85,17 +91,20 @@ const BALANCE_LIST = [
 	{ group: 'flow', id: 'saturation', label: 'Saturation', swatch: 'sw-turbo' },
 	{ group: 'flow', id: 'slope', label: 'Slope', swatch: 'sw-turbo' },
 	{ group: 'flow', id: 'q', label: 'Q (discharge)', swatch: 'sw-turbo' },
-	{ group: 'flow', id: 'dq', label: 'ΔQ (repo − draw)', swatch: 'sw-bluered' },
+	{ group: 'flow', id: 'dq', label: 'ΔQ (repo − draw)', swatch: 'sw-bluered', only: 'central-line' },
 	{ group: 'balance', id: 'bal_net', label: 'Net balance (0–2)', swatch: 'sw-rgb02' },
 	{ group: 'balance', id: 'bal_curv', label: 'Curvature κ_eff (0–1)', swatch: 'sw-rgb01' },
 	{ group: 'balance', id: 'bal_curv_raw', label: 'Curvature raw κ (0–1)', swatch: 'sw-rgb01' },
 	{ group: 'balance', id: 'bal_speed', label: 'Water speed (0–2)', swatch: 'sw-rgb02' },
 	{ group: 'balance', id: 'bal_sat', label: 'Dissolved mat (0–2)', swatch: 'sw-rgb02' },
 	{ group: 'balance', id: 'bal_bend_dep', label: 'Bend deposit r³ (1–2)', swatch: 'sw-rgb12' },
-	{ group: 'balance', id: 'bal_gain', label: 'Turn-run gain (0–1)', swatch: 'sw-rgb01' },
-	{ group: 'balance', id: 'bal_local', label: 'Local share (0–1)', swatch: 'sw-rgb01' },
+	{ group: 'balance', id: 'bal_gain', label: 'Turn-run gain (0–1)', swatch: 'sw-rgb01', only: 'central-line' },
+	{ group: 'balance', id: 'bal_local', label: 'Local share (0–1)', swatch: 'sw-rgb01', only: 'central-line' },
 	{ group: 'balance', id: 'bal_cap', label: 'Capacity clamp (0–1)', swatch: 'sw-rgb01' },
-	{ group: 'balance', id: 'bal_elastic', label: 'Elastic activity (0–1)', swatch: 'sw-rgb01' },
+	{ group: 'balance', id: 'bal_elastic', label: 'Elastic activity (0–1)', swatch: 'sw-rgb01', only: 'central-line' },
+	{ group: 'balance', id: 'bal_pressure', label: 'Width pressure (0–2)', swatch: 'sw-rgb02', only: 'two-shores' },
+	{ group: 'balance', id: 'bal_gravity', label: 'Valley slope (0–2)', swatch: 'sw-rgb02', only: 'two-shores' },
+	{ group: 'balance', id: 'bal_bank', label: 'Land in the way (0–2)', swatch: 'sw-rgb02', only: 'two-shores' },
 ];
 
 const BALANCE = {
@@ -111,6 +120,12 @@ const BALANCE = {
 	gains: null,
 	rgb: new Float32Array(3),
 	summaryOut: { min: 0, max: 0, erodePct: 0, depPct: 0, count: 0, vEq: null },
+
+	// a view that belongs to one solver mode says so in the list
+	offered(view, mode) {
+		for (const item of BALANCE_LIST) if (item.id === view) return !item.only || item.only === mode;
+		return false;
+	},
 
 	isBalance(mode) {
 		return !!BALANCE_MODES[mode];

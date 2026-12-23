@@ -156,7 +156,12 @@ function renderDataTab(force) {
 	const bm = BALANCE.MODES[view] || null;
 	let html = '';
 
-	if (river) {
+	const shores = !!MODE.geometry();
+	if (shores) {
+		html += '<div class="kv-grid">';
+		for (const [label, value] of SHOREMETRICS.stats(APP.map, view, fmt)) html += `<div><b>${label}</b>${value}</div>`;
+		html += '</div>';
+	} else if (river) {
 		const reaches = river.reaches || [];
 		const remnants = river.remnants || [];
 		let closed = 0;
@@ -187,7 +192,7 @@ function renderDataTab(force) {
 		html += '</div>';
 	}
 
-	if (bm) {
+	if (bm && !shores) {
 		const ov = APP.overlay && APP.overlay.active ? APP.overlay : null;
 		const sets = ov && ov.graph.edges.length
 			? ov.graph.edges.map(e => e.factors)
@@ -202,7 +207,7 @@ function renderDataTab(force) {
 		html += '<p class="note">Offline balance budgets E/D are pre-terrain (no heightmap bank-wall cap).</p>';
 	}
 
-	const ov = APP.overlay && APP.overlay.active ? APP.overlay : null;
+	const ov = !shores && APP.overlay && APP.overlay.active ? APP.overlay : null;
 	if (ov && ov.graph && ov.sol && typeof NETWORK !== 'undefined') {
 		const g = ov.graph;
 		const sol = ov.sol;
@@ -308,6 +313,7 @@ function setSolverMode(id) {
 	APP.lastTime = 0;
 	APP.accumulator = 0;
 	UI.setSegmentValue('solver-mode', MODE.active);
+	offerViews();
 	const note = UI.rows.get('mode-note');
 	if (note) note.textContent = MODE.note();
 	if (MODE.stepping()) startLoop();
@@ -316,6 +322,14 @@ function setSolverMode(id) {
 		APP.frameId = 0;
 	}
 	draw();
+}
+
+// views differ by mode; one the new mode cannot show gives way to the net balance
+function offerViews() {
+	const shores = MODE.active === 'two-shores';
+	UI.setColorItems(id => BALANCE.offered(id, MODE.active), id => shores ? SHOREMETRICS.describe(id) : BALANCE.DESC[id]);
+	if (!BALANCE.offered(RENDER.riverView, MODE.active)) RENDER.setRiverView('bal_net');
+	UI.setColorView(RENDER.riverView);
 }
 
 function mapSize() {
@@ -337,7 +351,7 @@ function setScene(id) {
 	const preset = APP.presets[id] || null;
 	if (preset && preset.view && typeof RENDER !== 'undefined') {
 		RENDER.setRiverView(preset.view);
-		if (typeof UI !== 'undefined') UI.setColorView(preset.view);
+		if (typeof UI !== 'undefined') offerViews();
 	}
 	if (preset && preset.banks && typeof RENDER !== 'undefined') {
 		RENDER.setLayer('banks', true);
@@ -538,7 +552,7 @@ function applyPastedText(text) {
 		UI.setSliderValue('brush-w', APP.brushW);
 	}
 	if (header.mapView && RENDER.setMapView(header.mapView)) UI.setSegmentValue('map-view', header.mapView);
-	if (header.riverView && RENDER.setRiverView(header.riverView)) UI.setColorView(header.riverView);
+	if (header.riverView && RENDER.setRiverView(header.riverView)) offerViews();
 
 	if (parsed.length) {
 		const pastedRiver = REPORT.toRiver(parsed, header, APP.depth, currentN(), currentQ());
@@ -1280,10 +1294,8 @@ function boot() {
 	RENDER.resize();
 	wire();
 	const preset = APP.presets[APP.sceneId] || null;
-	if (preset && preset.view) {
-		RENDER.setRiverView(preset.view);
-		UI.setColorView(preset.view);
-	}
+	if (preset && preset.view) RENDER.setRiverView(preset.view);
+	offerViews();
 	draw();
 	startLoop();
 }

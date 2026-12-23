@@ -1,5 +1,5 @@
-// owns: drawing of water between two shores — metric colours, outlines, hover rows, old-bed tint
-// edit for: which river views the shore mode offers, water opacity, bed tint, view captions
+// owns: drawing of water between two shores — coloured water, bank bands, outlines, hover rows, old-bed tint
+// edit for: water opacity, band width, bed tint, hover rows
 
 const SHOREVIEW = {
 	WATER_ALPHA: 225,
@@ -7,57 +7,34 @@ const SHOREVIEW = {
 	OUTLINE: '#60d5c2',
 	OLD_BED: [16, 40, 66],
 	OLD_BED_SHARE: 0.6,
-	// emptier half-cells hold too little water to set the scale
-	MIN_AREA: 0.5,
-	DESC: {
-		speed: 'Flow speed of the water between the shores.',
-		sediments: 'Suspended sediment per cell of water. It rises along cut banks and falls where bars grow.',
-		saturation: 'Suspended sediment against what the water can carry at its speed. At 1 it cannot cut any more.',
-		curvature: 'Bend the flow feels, carried downstream from the shores. Opposite colors mark left and right bends.',
-		ka: 'Bend the flow feels, regardless of the turn direction.',
-		slope: 'Slope of the water surface along the flow.',
-		bal_sat: 'Suspended sediment level (2 · sat). 0 (red) = clear water, 1 (green) = half of the capacity, 2 (blue) = full.',
-	},
+	// width of the coloured band along a bank, in cells
+	BAND: 0.8,
+	BAND_COLORS: 32,
+	// a bank this close to the pointer answers for it, in cells
+	NEAR_BANK: 1.5,
 
 	buffer: null,
 	bufferCtx: null,
 	image: null,
-
-	describe(view) {
-		return this.DESC[view] || 'Drawn along a centre line only: not available between two shores.';
-	},
-
-	value(view, k) {
-		const F = SHOREFLOW;
-		const c = F.cell[k];
-		if (view === 'speed') return F.speed[k];
-		if (view === 'sediments') return F.load[c] / (F.area[c] * F.H * F.H);
-		if (view === 'curvature') return F.bend[k];
-		if (view === 'ka') return Math.abs(F.bend[k]);
-		if (view === 'slope') return (F.speed[k] / TWOSHORES.conveyance) ** 2;
-		const capacity = TWOSHORES.capacity(k);
-		const share = capacity > 0 ? F.load[c] / capacity : 0;
-		return view === 'bal_sat' ? 2 * share : share;
-	},
+	tint: null,
 
 	// water keeps its look for any view it has no number for
-	draw(ctx, shore, fit, view, ramp, range) {
-		range.valid = !!this.DESC[view] && SHOREFLOW.n > 0;
-		if (range.valid) this.scale(view, range);
+	draw(ctx, map, shore, fit, view, ramp, range) {
+		range.valid = SHOREMETRICS.has(view);
+		if (range.valid) {
+			SHOREMETRICS.prepare(map, view);
+			SHOREMETRICS.scale(view, range);
+		}
 		ctx.save();
 		ctx.lineJoin = 'round';
 		ctx.beginPath();
 		this.trace(ctx, shore, fit, false);
-		if (range.valid) {
-			ctx.clip('evenodd');
-			this.paint(view, ramp, range);
-			const F = SHOREFLOW;
-			ctx.imageSmoothingEnabled = true;
-			ctx.drawImage(this.buffer, fit.x + (shore.x0 + 0.5) * fit.scale, fit.y + (shore.y0 + 0.5) * fit.scale,
-				F.gx * F.H * fit.scale, F.gy * F.H * fit.scale);
-		} else {
+		if (range.valid) ctx.clip('evenodd');
+		if (range.valid && SHOREMETRICS.WATER[view]) this.drawWater(ctx, shore, fit, view, ramp, range);
+		else {
 			ctx.fillStyle = this.PLAIN;
 			ctx.fill('evenodd');
+			if (range.valid) this.drawBanks(ctx, shore, fit, ramp, range);
 		}
 		ctx.restore();
 		ctx.strokeStyle = this.OUTLINE;
@@ -67,19 +44,42 @@ const SHOREVIEW = {
 		ctx.stroke();
 	},
 
-	scale(view, range) {
-		range.cmin = 0;
-		range.cmax = view === 'saturation' ? 1 : 2;
-		if (view === 'saturation' || view === 'bal_sat') return;
+	drawWater(ctx, shore, fit, view, ramp, range) {
 		const F = SHOREFLOW;
-		let top = 1e-9;
-		for (let k = 0; k < F.n; k++) {
-			if (F.area[F.cell[k]] < this.MIN_AREA) continue;
-			const v = Math.abs(this.value(view, k));
-			if (v > top) top = v;
+		this.paint(view, ramp, range);
+		ctx.imageSmoothingEnabled = true;
+		ctx.drawImage(this.buffer, fit.x + (shore.x0 + 0.5) * fit.scale, fit.y + (shore.y0 + 0.5) * fit.scale,
+			F.gx * F.H * fit.scale, F.gy * F.H * fit.scale);
+	},
+
+	// One path per colour; the clip keeps the inner half of the line, so each bank shows its own side.
+	drawBanks(ctx, shore, fit, ramp, range) {
+		const { x, y, next } = shore;
+		const { bank } = SHOREMETRICS;
+		const last = this.BAND_COLORS - 1;
+		if (!this.tint || this.tint.length < shore.size) this.tint = new Int16Array(shore.cap);
+		const { tint } = this;
+		for (let i = 0; i < shore.size; i++) {
+			tint[i] = -1;
+			if (next[i] < 0 || shore.isEdge(i)) continue;
+			const t = ((bank[i] + bank[next[i]]) * 0.5 - range.cmin) / (range.cmax - range.cmin);
+			tint[i] = Math.round(last * Math.max(0, Math.min(1, t)));
 		}
-		range.cmax = top;
-		if (view === 'curvature') range.cmin = -top;
+		const ox = fit.x + 0.5 * fit.scale;
+		const oy = fit.y + 0.5 * fit.scale;
+		ctx.lineWidth = Math.max(4, 2 * this.BAND * fit.scale);
+		ctx.lineCap = 'round';
+		for (let c = 0; c <= last; c++) {
+			RENDER.rampColor(ramp, c / last, RENDER.rgb);
+			ctx.strokeStyle = RENDER.rgbString();
+			ctx.beginPath();
+			for (let i = 0; i < shore.size; i++) {
+				if (tint[i] !== c) continue;
+				ctx.moveTo(ox + x[i] * fit.scale, oy + y[i] * fit.scale);
+				ctx.lineTo(ox + x[next[i]] * fit.scale, oy + y[next[i]] * fit.scale);
+			}
+			ctx.stroke();
+		}
 	},
 
 	// Dry half-cells beside the water take its colour, so the smoothed image has no pale rim
@@ -93,7 +93,7 @@ const SHOREVIEW = {
 		const rgb = RENDER.rgb;
 		const span = range.cmax - range.cmin;
 		for (let k = 0; k < n; k++) {
-			RENDER.rampColor(ramp, (this.value(view, k) - range.cmin) / span, rgb);
+			RENDER.rampColor(ramp, (SHOREMETRICS.value(view, k) - range.cmin) / span, rgb);
 			const x = cell[k] % stride;
 			const y = (cell[k] / stride) | 0;
 			for (let j = Math.max(0, y - 1); j <= y + 1 && j < gy; j++) {
@@ -148,18 +148,40 @@ const SHOREVIEW = {
 
 	tooltip(render, map, wx, wy) {
 		const F = SHOREFLOW;
+		const M = SHOREMETRICS;
 		const i = Math.min(map.nx - 1, wx | 0) + Math.min(map.ny - 1, wy | 0) * map.nx;
 		render.tooltipRow('bed left', (100 * map.reserve[i] / map.depth).toFixed(0) + '%');
 		const k = F.cellAt(SHORE, wx - 0.5, wy - 0.5);
-		if (k < 0) return;
-		const c = F.cell[k];
-		const capacity = TWOSHORES.capacity(k);
-		render.tooltipRow('v', F.speed[k].toFixed(3));
-		render.tooltipRow('load', this.value('sediments', k).toFixed(4));
-		render.tooltipRow('sat', (capacity > 0 ? F.load[c] / capacity : 0).toFixed(2));
-		render.tooltipRow('bend', F.bend[k].toFixed(3));
-		render.tooltipRow('slope', this.value('slope', k).toExponential(1));
-		render.tooltipRow('wl', F.level[c].toFixed(4));
+		if (k >= 0) {
+			render.tooltipRow('v', F.speed[k].toFixed(3));
+			render.tooltipRow('load', M.value('sediments', k).toFixed(4));
+			render.tooltipRow('sat', M.saturation(k).toFixed(2));
+			render.tooltipRow('bend', M.value('curvature', k).toFixed(3));
+			render.tooltipRow('slope', M.value('slope', k).toExponential(1));
+			render.tooltipRow('wl', F.level[F.cell[k]].toFixed(4));
+		}
+		this.bankRows(render, map, wx - 0.5, wy - 0.5);
+	},
+
+	// what moves the bank under the pointer, in cells per time unit: + takes land, − gives it back
+	bankRows(render, map, x, y) {
+		const S = SHORE;
+		let best = this.NEAR_BANK * this.NEAR_BANK;
+		let at = -1;
+		for (let i = 0; i < S.size; i++) {
+			if (S.next[i] < 0 || TWOSHORES.water[i] < 0 || !(S.span[i] > 0)) continue;
+			const d2 = (S.x[i] - x) ** 2 + (S.y[i] - y) ** 2;
+			if (d2 >= best) continue;
+			best = d2;
+			at = i;
+		}
+		if (at < 0) return;
+		const f = TWOSHORES.force;
+		TWOSHORES.forces(map, at, 1);
+		render.tooltipRow('bank cut', BALANCE.fmtSigned(f.cut), BALANCE.color(0));
+		render.tooltipRow('bank silt', BALANCE.fmtSigned(-f.silt), BALANCE.color(2));
+		render.tooltipRow('bank push', BALANCE.fmtSigned(f.push));
+		render.tooltipRow('land ahead', (f.column / map.depth).toFixed(2) + ' depths');
 	},
 };
 

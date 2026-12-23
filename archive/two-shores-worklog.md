@@ -434,3 +434,11 @@
 - decisions: load stays in the water body; load per shore segment is experiment 1 of `plan-shore-experiments.md`. `DRYING` 0.02 and `HOLD_SHARE` 0.2 chosen on `oxbow`; faster settling of overload changed nothing and was dropped.
 - pitfalls: see `findings-pitfalls.md`, two-shores section.
 - next: user look; then experiment 5 or 2.
+
+## plan-two-shores — calm colours and Balance views (2026-12-23)
+
+- changed: `shore_metrics.js` (new) view numbers, scales, captions; `shore_view.js` draws water or bank bands; `shore_land.js` spreads cut mass over nearby water; `shore_flow.js`, `two_shores.js` fades and margins instead of switches, mixing by water area; a river without discharge closes slower (18% -> 32% of its area left after 2000 steps), because piles of sediment no longer hurry it; `balance.js`, `ui.js`, `main.js` view list per mode.
+- validation: L2 27 scripts pass (`stall_profile.js` skipped: slow central-line diagnostic). 5 scenes, 1000 steps, cells jumping > 0.15 of the scale: curvature curved 1467 -> 0, default 1757 -> 0; q cross 11577 -> 0; saturation curved 268 -> 70. ms_step within 5% (rings 14%). 6 scenes to 30000 steps: crossings 0, |residual| <= 1.2e-11, outflow within 0.1% of Q. No browser in the sandbox: manual pass open.
+- decisions: views a centre line needs are hidden, not greyed out; bank forces are drawn on the bank.
+- pitfalls: see `findings-pitfalls.md`, two-shores section.
+- next: user look; then experiment 5 or 2.

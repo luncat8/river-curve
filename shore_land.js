@@ -11,14 +11,25 @@ const SHORELAND = {
 	AHEAD: 0.6,
 	// thinner dry shares are read as this much, so a crumb cannot stand for a cliff
 	MIN_DRY: 0.2,
-	// half-cells around a map cell whose water can fill it
+	// half-cells around a map cell whose water trades with it
 	RING: 1,
+	// wet shares closer than this are the same: the rasterizer sums rounding errors
+	SAME: 1e-6,
+	// share of the ground standing above its own water that wears off per time unit
+	WEAR: 0.02,
+	// share of the free carrying capacity the wear may use at once
+	WEAR_ROOM: 0.2,
+	// less load than this near a cell builds nothing
+	CRUMB: 1e-6,
 
 	// wet share of each map cell the terrain is settled for
 	wet: null,
 	// the map edge keeps the height it had, so bars at a mouth cannot lift the whole river
 	base: null,
 	near: new Int32Array(64),
+	nearCount: 0,
+	nearArea: 0,
+	nearLevel: 0,
 
 	reset(map) {
 		this.wet = new Float64Array(map.nx * map.ny);
@@ -33,80 +44,105 @@ const SHORELAND = {
 	},
 
 	// out: eroded and deposited mass is added to it; without out the bed is dug before the ledger starts
-	exchange(map, out) {
+	exchange(map, dt, out) {
 		const { area, stride } = SHOREFLOW;
-		const { wet } = this;
+		const { wet, SAME } = this;
 		for (let j = 0, i = 0; j < map.ny; j++) {
 			let c = 2 * j * stride;
 			for (let x = 0; x < map.nx; x++, i++, c += 2) {
-				const now = (area[c] + area[c + 1] + area[c + stride] + area[c + stride + 1]) * 0.25;
+				let now = (area[c] + area[c + 1] + area[c + stride] + area[c + stride + 1]) * 0.25;
+				if (now > 1 - SAME) now = 1;
 				const was = wet[i];
-				if (now === was) continue;
-				wet[i] = now;
+				if (now === 1 && was === 1) {
+					if (out) this.wear(map, i, c, dt, out);
+					continue;
+				}
+				if (Math.abs(now - was) < SAME && now > SAME) continue;
 				if (now > was) this.take(map, i, c, was, now, out);
 				else if (out) this.fill(map, i, c, was, now, out);
+				wet[i] = now;
 			}
 		}
 	},
 
 	take(map, i, c, was, now, out) {
-		const F = SHOREFLOW;
-		const { area, stride } = F;
-		if (!(was < 1)) return;
-		let to = c;
-		if (area[c + 1] > area[to]) to = c + 1;
-		if (area[c + stride] > area[to]) to = c + stride;
-		if (area[c + stride + 1] > area[to]) to = c + stride + 1;
+		if (!this.waterNear(c)) return;
 		const gone = (now - was) / (1 - was);
-		const ground = MAP.ground(map, i);
-		const head = Math.max(0, ground - F.level[to]);
+		const mass = this.lower(map, i, Math.max(0, MAP.ground(map, i) - this.nearLevel) * gone, gone);
+		if (!out) return;
+		this.spread(mass);
+		out.eroded += mass;
+	},
+
+	// The water level falls while a river works its valley down, and the bed follows it.
+	wear(map, i, c, dt, out) {
+		const { level, load, area, stride, H } = SHOREFLOW;
+		const over = MAP.ground(map, i) - level[c];
+		if (!(over > this.SAME) || !this.waterNear(c)) return;
+		const full = TWOSHORES.fullLoad(SHOREFLOW.speedAt[c], (area[c] + area[c + 1] + area[c + stride] + area[c + stride + 1]) * H * H);
+		const held = load[c] + load[c + 1] + load[c + stride] + load[c + stride + 1];
+		const mass = this.lower(map, i, Math.min(over * Math.min(1, this.WEAR * dt), Math.max(0, full - held) * this.WEAR_ROOM), 0);
+		this.spread(mass);
+		out.eroded += mass;
+	},
+
+	lower(map, i, height, gone) {
 		const h = map.heights[i];
 		const r = map.reserve[i];
-		map.heights[i] = h - head * gone;
+		map.heights[i] = h - height;
 		map.reserve[i] = r * (1 - gone);
-		if (!out) return;
-		const mass = h - map.heights[i] + r - map.reserve[i];
-		F.load[to] += mass;
-		out.eroded += mass;
+		return h - map.heights[i] + r - map.reserve[i];
+	},
+
+	// the water around takes it at one concentration, so a caving bank clouds the river, not one cell
+	spread(mass) {
+		const { load, area } = SHOREFLOW;
+		const { near } = this;
+		for (let k = 0; k < this.nearCount; k++) load[near[k]] += mass * area[near[k]] / this.nearArea;
 	},
 
 	// what the water left becomes land as far as its sediment reaches; the rest stays an old bed,
 	// lower and easier to take again
 	fill(map, i, c, was, now, out) {
+		if (!this.waterNear(c)) return;
 		const F = SHOREFLOW;
+		const { near, nearCount } = this;
 		const left = was - now;
-		const from = this.waterNear(c);
-		if (!from) return;
-		const { near } = this;
 		let load = 0;
-		let level = 0;
-		for (let k = 0; k < from; k++) {
-			load += F.load[near[k]];
-			level += F.level[near[k]];
-		}
-		if (!(load > 0)) return;
-		const under = Math.min(left * map.depth, (1 - now) * map.depth - map.reserve[i]);
-		const above = left * Math.max(0, level / from + this.BAR * map.depth - MAP.ground(map, i));
-		const want = Math.max(0, under) + above;
+		for (let k = 0; k < nearCount; k++) load += F.load[near[k]];
+		if (load < this.CRUMB) return;
+		const under = Math.max(0, Math.min(left * map.depth, (1 - now) * map.depth - map.reserve[i]));
+		const above = left * Math.max(0, this.nearLevel + this.BAR * map.depth - MAP.ground(map, i));
+		const want = under + above;
 		if (!(want > 0)) return;
-		const r = MAP.settle(map, i, Math.min(want, load), Math.max(0, under));
+		// the terrain rounds what it stores: never ask for the last crumb
+		const r = MAP.settle(map, i, Math.min(want, 0.99 * load), under);
 		const mass = r.visible + r.virtual;
 		const keep = 1 - mass / load;
-		for (let k = 0; k < from; k++) F.load[near[k]] *= keep;
+		for (let k = 0; k < nearCount; k++) F.load[near[k]] *= keep;
 		out.deposited += mass;
 	},
 
+	// gathers the half-cells of water in and around a map cell, their area and mean level
 	waterNear(c) {
-		const { pos, stride, size } = SHOREFLOW;
+		const { pos, stride, size, area, level } = SHOREFLOW;
 		const { near, RING } = this;
 		let n = 0;
+		let sum = 0;
+		let high = 0;
 		for (let dj = -RING; dj < 2 + RING; dj++) {
 			for (let di = -RING; di < 2 + RING; di++) {
 				const s = c + di + dj * stride;
-				if (s >= 0 && s < size && pos[s] >= 0) near[n++] = s;
+				if (s < 0 || s >= size || pos[s] < 0) continue;
+				near[n++] = s;
+				sum += area[s];
+				high += level[s] * area[s];
 			}
 		}
-		return n;
+		this.nearCount = n;
+		this.nearArea = sum;
+		this.nearLevel = sum > 0 ? high / sum : 0;
+		return sum > 0;
 	},
 
 	// land the shore has to move for one unit of area: its height above the water and the bed below

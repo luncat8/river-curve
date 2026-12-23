@@ -5,6 +5,9 @@ const assert = require('node:assert/strict');
 const { WORLD, build, assertShores } = require('./shore_world.js');
 const { MAP, LAW, SHORE, SHOREFLOW, SHORELAND, TWOSHORES } = WORLD;
 
+global.BALANCE = require('../balance.js');
+const SHOREMETRICS = require('../shore_metrics.js');
+
 const DT = 0.25;
 const STEPS = 2400;
 const shoelace = () => {
@@ -61,8 +64,9 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 {
 	const { map, river } = build('curved');
 	const full = SHOREFLOW.wetArea;
+	// the water soon runs clear, and clear water closes at the slowest rate
 	for (const reach of river.reaches) reach.discharge = 0;
-	for (let i = 0; i < 2000; i++) TWOSHORES.step(map, DT, {});
+	for (let i = 0; i < 4000; i++) TWOSHORES.step(map, DT, {});
 	assert.ok(SHOREFLOW.wetArea < 0.2 * full, `without discharge the shores close (${SHOREFLOW.wetArea} of ${full})`);
 	assert.ok(Math.abs(TWOSHORES.residual(map)) < 1e-7, 'drying keeps the mass');
 }
@@ -148,5 +152,48 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 	}
 	assert.ok(lake, 'the far side of the bend is still wet after both necks closed');
 	assert.ok(Math.abs(SHOREFLOW.outflow / TWOSHORES.springQ - 1) < 0.02, 'the river itself runs on');
+}
+
+// colours follow the river: no blink of the whole water, no cell that pops for a moment
+{
+	const range = { cmin: 0, cmax: 1, valid: false };
+	const colors = (map, view) => {
+		SHOREMETRICS.prepare(map, view);
+		SHOREMETRICS.scale(view, range);
+		const out = new Map();
+		for (let k = 0; k < SHOREFLOW.n; k++) {
+			const at = (SHOREMETRICS.value(view, k) - range.cmin) / (range.cmax - range.cmin);
+			out.set(SHOREFLOW.cell[k], Math.max(0, Math.min(1, at)));
+		}
+		return out;
+	};
+	for (const scene of ['curved', 'cross']) {
+		for (const view of ['saturation', 'curvature', 'q']) {
+			const { map } = build(scene);
+			for (let i = 0; i < 1500; i++) TWOSHORES.step(map, DT, {});
+			let last = colors(map, view);
+			let worst = 0;
+			let jumps = 0;
+			for (let i = 0; i < 400; i++) {
+				TWOSHORES.step(map, DT, {});
+				const now = colors(map, view);
+				let sum = 0;
+				let all = 0;
+				for (const [c, v] of now) {
+					const by = last.has(c) ? Math.abs(v - last.get(c)) : 0;
+					// by visible water: a sliver at the rim is not a pop
+					const wet = SHOREFLOW.area[c];
+					all += wet;
+					sum += by * wet;
+					if (by > 0.15) jumps += wet;
+				}
+				worst = Math.max(worst, sum / all);
+				last = now;
+			}
+			console.log(`scene=${scene} view=${view} worst_change=${worst.toFixed(4)} jumps=${jumps.toFixed(1)}`);
+			assert.ok(worst < 0.015, `${scene} ${view}: the whole river does not change colour in one step (${worst})`);
+			assert.ok(jumps < 60, `${scene} ${view}: cells do not pop (${jumps})`);
+		}
+	}
 }
 console.log('two_shores=pass');

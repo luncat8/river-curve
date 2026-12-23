@@ -107,9 +107,9 @@ function makeHarness() {
 const h = makeHarness();
 const { scope, canvas, document, window, calls, findBtn } = h;
 
-// 1. BALANCE module: 19 modes, RGB scale, evaluation and buffer reuse
-assert.equal(vm.runInContext('BALANCE.LIST.length', scope), 19, '19 river view modes registered');
-assert.equal(vm.runInContext('Object.keys(BALANCE.MODES).length', scope), 10, '10 balance factor modes');
+// 1. BALANCE module: 13 modes, RGB scale, evaluation and buffer reuse
+assert.equal(vm.runInContext('BALANCE.LIST.length', scope), 22, '22 river view modes registered');
+assert.equal(vm.runInContext('Object.keys(BALANCE.MODES).length', scope), 13, '13 balance factor modes');
 assert.equal(vm.runInContext('BALANCE.LIST.every(m => Boolean(BALANCE.DESC[m.id]))', scope), true, 'every mode has a caption');
 assert.equal(vm.runInContext('BALANCE.color(0)', scope), 'rgb(225,36,36)', '0 maps to red (erode)');
 assert.equal(vm.runInContext('BALANCE.color(1)', scope), 'rgb(24,170,62)', '1 maps to green (neutral)');
@@ -169,7 +169,7 @@ assert.ok(Math.abs(probeQ.sat3 - 1) < 1e-6 && Math.abs(probeQ.cap3 - 1) < 1e-6 &
 
 // 2. Color sidebar keyboard navigation + legend caption rendered
 const cmodes = vm.runInContext('UI.cmodeButtons', scope);
-assert.equal(cmodes.length, 19, 'all 19 color buttons visible in #cmodeList');
+assert.equal(cmodes.filter(b => b.style.display !== 'none').length, 19, 'the centre line offers its 19 views');
 cmodes[0].dispatch('keydown', { key: 'ArrowDown' });
 assert.equal(vm.runInContext('RENDER.riverView', scope), 'sediments', 'ArrowDown advances color mode');
 cmodes[1].dispatch('keydown', { key: 'ArrowUp' });

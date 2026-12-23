@@ -3,7 +3,10 @@
 const fs = require('node:fs');
 const zlib = require('node:zlib');
 const { build, WORLD } = require('./shore_world.js');
-const { MAP, SHORE, SHOREFLOW, TWOSHORES } = WORLD;
+const { SHORE, SHOREFLOW, TWOSHORES } = WORLD;
+global.BALANCE = require('../balance.js');
+const RENDER = require('../render.js');
+const SHOREMETRICS = require('../shore_metrics.js');
 
 function crc32(buf) {
 	let c;
@@ -48,10 +51,12 @@ function writePNG(file, w, h, rgba) {
 	fs.writeFileSync(file, png);
 }
 
-// usage: node dump_shore_png.js <steps[,steps...]> <out.png> <scene> — one panel per age
+// usage: node dump_shore_png.js <steps[,steps...]> <out.png> <scene> [river view] — one panel per age
 const AGES = (process.argv[2] || '4000').split(',').map(Number);
 const OUT = process.argv[3] || 'shore_cross.png';
 const SCENE = process.argv[4] || 'cross';
+const VIEW = process.argv[5] || 'saturation';
+const BAND = 0.8;
 const SCALE = 5;
 const GAP = 6;
 
@@ -61,20 +66,32 @@ const H = map.ny * SCALE;
 const FULL = AGES.length * (W + GAP) - GAP;
 const img = Buffer.alloc(FULL * H * 4, 255);
 
-// land by stored height, an old bed without its subsurface bluish, water by sediment
+// land by stored height, an old bed bluish, water or banks by the river view
 function paint(x0) {
+	const ramp = RENDER.rampFor(VIEW);
+	const range = {};
+	const rgb = [0, 0, 0];
+	SHOREMETRICS.prepare(map, VIEW);
+	SHOREMETRICS.scale(VIEW, range);
 	for (let py = 0; py < H; py++) {
 		for (let px = 0; px < W; px++) {
+			const x = (px + 0.5) / SCALE - 0.5;
+			const y = (py + 0.5) / SCALE - 0.5;
 			const i = ((px / SCALE) | 0) + ((py / SCALE) | 0) * map.nx;
-			const v = Math.max(0, Math.min(1, map.heights[i] / 0.14 + 0.3));
-			const bare = 1 - map.reserve[i] / map.depth;
-			const k = SHOREFLOW.cellAt(SHORE, (px + 0.5) / SCALE - 0.5, (py + 0.5) / SCALE - 0.5);
-			const c = k < 0 ? 0 : SHOREFLOW.cell[k];
-			const f = k < 0 ? 0 : Math.min(1, SHOREFLOW.load[c] / (SHOREFLOW.area[c] * 0.25 * map.depth) / (TWOSHORES.perVolume * TWOSHORES.regime));
+			const k = SHOREFLOW.cellAt(SHORE, x, y);
 			const p = (py * FULL + px + x0) * 4;
-			img[p] = k < 0 ? 30 + v * 150 - bare * 25 : 30 + f * 190;
-			img[p + 1] = k < 0 ? 34 + v * 120 : 110 + f * 40;
-			img[p + 2] = k < 0 ? 30 + v * 60 + bare * 30 : 210 - f * 140;
+			if (k < 0) {
+				const v = Math.max(0, Math.min(1, map.heights[i] / 0.14 + 0.3));
+				const bare = 1 - map.reserve[i] / map.depth;
+				img[p] = 30 + v * 150 - bare * 25;
+				img[p + 1] = 34 + v * 120;
+				img[p + 2] = 30 + v * 60 + bare * 30;
+				continue;
+			}
+			const value = SHOREMETRICS.WATER[VIEW] ? SHOREMETRICS.value(VIEW, k) : bankValue(x, y);
+			if (value === null) rgb.splice(0, 3, 40, 90, 90);
+			else RENDER.rampColor(ramp, (value - range.cmin) / (range.cmax - range.cmin), rgb);
+			for (let c = 0; c < 3; c++) img[p + c] = rgb[c];
 		}
 	}
 	for (let i = 0; i < SHORE.size; i++) {
@@ -86,6 +103,19 @@ function paint(x0) {
 			if (px >= 0 && py >= 0 && px < W && py < H) img.writeUInt32BE(SHORE.isEdge(i) ? 0xcc4444ff : 0xf4ecd0ff, (py * FULL + px + x0) * 4);
 		}
 	}
+}
+
+function bankValue(x, y) {
+	let best = BAND * BAND;
+	let value = null;
+	for (let i = 0; i < SHORE.size; i++) {
+		if (SHORE.next[i] < 0) continue;
+		const d2 = (SHORE.x[i] - x) ** 2 + (SHORE.y[i] - y) ** 2;
+		if (d2 >= best) continue;
+		best = d2;
+		value = SHOREMETRICS.bank[i];
+	}
+	return value;
 }
 
 let done = 0;

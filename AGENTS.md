@@ -63,7 +63,8 @@ getObj().data().action()
 	shore_land.js — owns the exchange between terrain and the water between the shores: cut land, bars, old beds, bank resistance. edit for bar height, fill reach, how much high land holds.
 	shore_spill.js — owns overflow of fed water without a mouth. edit for overflow route and front speed.
 	two_shores.js — owns the two-shores step: springs, bank forces, mass ledger. edit for what moves a shore and step order.
-	shore_view.js — owns drawing of that water: metric colours, outlines, hover rows, old-bed tint. edit for shore-mode river views and captions.
+	shore_metrics.js — owns the numbers behind the Two shores river views: per water cell, per bank, their scale, captions, data-tab figures. edit for what a view means and how its scale moves.
+	shore_view.js — owns drawing of those views: coloured water, bank bands, outlines, hover rows, old-bed tint. edit for how they look.
 	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
