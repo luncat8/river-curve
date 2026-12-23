@@ -1056,7 +1056,6 @@ const SHORE = {
 		if (!reach.idL || !reach.idR || !reach.samples || reach.n < 3) return 0;
 		const lo = RIVER.SAMPLE_SPACING * 0.5;
 		const hi = RIVER.SAMPLE_SPACING * 1.5;
-		const floor = this.halfFloor();
 		const cap = reach.n * 4 + 64;
 		let ops = 0;
 		let i = 0;
@@ -1087,18 +1086,16 @@ const SHORE = {
 			}
 			const l = this.bankSpan(reach.leftX, reach.leftY, i);
 			const r = this.bankSpan(reach.rightX, reach.rightY, i);
-			// a split of a sheared pair would push the short bank under the fold floor
-			// and set split and fold chasing each other every pass — the half-floor
-			// clamp cannot lift halves of a span below 2*floor back to the floor, and
-			// the default scene measured that chase at 13610 ops/window (41 ms/step
-			// and climbing). Skip until the fold side evens the pair: folds double the
-			// short span each pass, so a sheared pair converges to split-safe instead
-			// of oscillating, and a collapsed pair still reaches the fold below
-			if (Math.max(l, r) > hi && Math.min(l, r) >= 2 * floor) {
+			// the split clamps each bank's half-span above the fold floor, so even a
+			// sheared pair is safe to refine here: the follow-up fold cannot immediately
+			// undo the split. Allowing this also lets folds heal weld-placed sub-lo edges.
+			if (Math.max(l, r) > hi && this.spaceSplit(reach, i)) {
 				// both edges the split creates are stepped over: they may split only next pass
-				if (this.spaceSplit(reach, i)) ops++;
+				ops++;
 				i += 2;
-			} else if (Math.min(l, r) < lo || this.reversed(reach, i) || this.reversed(reach, i + 1)) {
+				continue;
+			}
+			if (Math.min(l, r) < lo || this.reversed(reach, i) || this.reversed(reach, i + 1)) {
 				// the cursor never moves backwards: a merge left behind by an earlier fold
 				// waits for the next pass, and edges this pass created stay behind it
 				if (this.spaceFold(reach, i)) ops++;
@@ -1197,6 +1194,12 @@ const SHORE = {
 	},
 
 	spaceSplit(reach, i) {
+		// A midpoint split cannot repair a bank shorter than two fold floors:
+		// one of its halves would remain short and the next fold would undo it.
+		const floor = this.halfFloor();
+		const minLen = Math.min(this.bankSpan(reach.leftX, reach.leftY, i),
+			this.bankSpan(reach.rightX, reach.rightY, i));
+		if (minLen < 2 * floor) return false;
 		const cand = this.spaceClone(reach);
 		const a = cand.samples[i];
 		const b = cand.samples[i + 1];
@@ -1211,10 +1214,7 @@ const SHORE = {
 		// then straightens it by squeezing a neighbour span under the fold floor and
 		// the fold undoes this split. The clamp keeps both bank halves above that floor
 		const sec = cand.samples[i + 1];
-		const floor = this.halfFloor();
-		const minLen = Math.min(this.bankSpan(cand.leftX, cand.leftY, i),
-			this.bankSpan(cand.rightX, cand.rightY, i));
-		const tMin = minLen > 0 ? Math.min(0.5, floor / minLen) : 0;
+		const tMin = Math.min(0.5, floor / minLen);
 		const t = len2 > 0
 			? Math.min(1 - tMin, Math.max(tMin, ((sec.x - a.x) * bx + (sec.y - a.y) * by) / len2))
 			: 0.5;
@@ -1331,6 +1331,7 @@ const SHORE = {
 			const mr = this.spanAcross(reach.rightX, reach.rightY, k - 1, k + 1);
 			if (!(ml >= 0) || !(mr >= 0)) continue;
 			const merged = ml > mr ? ml : mr;
+			if (ml > RIVER.SAMPLE_SPACING * 1.5 || mr > RIVER.SAMPLE_SPACING * 1.5) continue;
 			if (merged < bestSpan - 1e-9 || (merged <= bestSpan + 1e-9 && turn < bestTurn)) {
 				drop = k;
 				bestSpan = merged;
@@ -2074,31 +2075,6 @@ const SHORE = {
 			let ly = reach.leftY[i] + ny * dl;
 			let rx = reach.rightX[i] + nx * dr;
 			let ry = reach.rightY[i] + ny * dr;
-			// mirror of squareBanks: ease the probed pair toward the live normal by
-			// this attempt's gain. A full snap can cut a nearby merged bank even when
-			// the erosion displacement has been reduced to almost zero.
-			{
-				const dx = rx - lx;
-				const dy = ry - ly;
-				const len = Math.hypot(dx, dy);
-				if (len > 0) {
-					const theta = Math.atan2(dx * ny - dy * nx, dx * nx + dy * ny);
-					const swing = theta * localGain;
-					if (Math.abs(swing) > 1e-12) {
-						const cos = Math.cos(swing);
-						const sin = Math.sin(swing);
-						const ux = (dx * cos - dy * sin) / len;
-						const uy = (dx * sin + dy * cos) / len;
-						const half = len * 0.5;
-						const mx = (lx + rx) * 0.5;
-						const my = (ly + ry) * 0.5;
-						lx = mx - ux * half;
-						ly = my - uy * half;
-						rx = mx + ux * half;
-						ry = my + uy * half;
-					}
-				}
-			}
 			// pair inversion: reject a new or worsening reversal, but do not freeze a
 			// merged reach forever when its anchored junction already carries one;
 			// validateCand likewise permits a pinch already present before this attempt.
@@ -2276,58 +2252,6 @@ const SHORE = {
 		}
 	},
 
-	// ease each cross-section toward the live normal at the pair's own length:
-	// bank motion preserves the seed direction and can shear away from n — near 90°
-	// the projection inverts. The attempted gain is part of the transaction, so a
-	// collision-limited step also limits this relaxation instead of freezing the reach.
-	squareBanks(reach, gain = 1, bankScale) {
-		const samples = reach.samples;
-		const n = reach.n;
-		let moved = false;
-		let far = 0;
-		// interior only: the seeded endpoint pair re-orthogonalizes in squareEnds at
-		// the probed gain, so a mouth swing the gate cannot afford never lands here
-		for (let i = 1; i < n - 1; i++) {
-			const keepL = this.pinnedSide(reach, 0, i);
-			const keepR = this.pinnedSide(reach, 1, i);
-			if (keepL || keepR) continue;
-			const s = samples[i];
-			const dx = reach.rightX[i] - reach.leftX[i];
-			const dy = reach.rightY[i] - reach.leftY[i];
-			const len = Math.hypot(dx, dy);
-			if (!(len > 0)) continue;
-			const theta = Math.atan2(dx * s.ny - dy * s.nx, dx * s.nx + dy * s.ny);
-			const swing = theta * gain * (bankScale ? bankScale[i] : 1);
-			if (Math.abs(swing) < 1e-12) continue;
-			const cos = Math.cos(swing);
-			const sin = Math.sin(swing);
-			const ux = (dx * cos - dy * sin) / len;
-			const uy = (dx * sin + dy * cos) / len;
-			const half = len * 0.5;
-			// rotate around the pair midpoint; interior mids equal s.x
-			const cx = (reach.leftX[i] + reach.rightX[i]) * 0.5;
-			const cy = (reach.leftY[i] + reach.rightY[i]) * 0.5;
-			const lx = cx - ux * half;
-			const ly = cy - uy * half;
-			const rx = cx + ux * half;
-			const ry = cy + uy * half;
-			const md = Math.max(Math.hypot(lx - reach.leftX[i], ly - reach.leftY[i]),
-				Math.hypot(rx - reach.rightX[i], ry - reach.rightY[i]));
-			if (!md) continue;
-			moved = true;
-			far = Math.max(far, md);
-			reach.leftX[i] = lx;
-			reach.leftY[i] = ly;
-			reach.rightX[i] = rx;
-			reach.rightY[i] = ry;
-		}
-		if (moved) {
-			this.facesDirty = true;
-			this.edgeGrid.dirty = true;
-			this.weldStepMax = Math.max(this.weldStepMax, far);
-		}
-	},
-
 	// the seeded endpoint pair never re-orthogonalizes on its own, so the trapezoid it
 	// forms with the migrating first station twists until the corner edges cross and
 	// the gate refuses every gain; rotate the pair toward the live normal around its
@@ -2452,6 +2376,95 @@ const SHORE = {
 		}
 	},
 
+	// Fable's station-scale relaxation on the explicit banks. The midpoint elastic
+	// pass can leave a sharp bank hairpin even when the corridor itself is valid;
+	// smooth each bank independently, then validate the complete paired candidate.
+	smoothBanks(reach) {
+		const n = reach.n;
+		if (n < 3) return;
+		let junctioned = false;
+		for (let i = 1; i < n - 1; i++) {
+			if (this.pinnedSide(reach, 0, i) || this.pinnedSide(reach, 1, i)) {
+				junctioned = true;
+				break;
+			}
+		}
+		if (!junctioned) return;
+		const cand = this.candidateFor(reach);
+		let scratch = this.smoothScratch;
+		if (!scratch || scratch.length < n * 4) scratch = this.smoothScratch = new Float64Array(n * 4);
+		const lx = scratch;
+		const ly = scratch.subarray(n);
+		const rx = scratch.subarray(n * 2);
+		const ry = scratch.subarray(n * 3);
+		for (let i = 1; i < n - 1; i++) {
+			lx[i] = (cand.leftX[i - 1] + cand.leftX[i + 1]) * 0.5 - cand.leftX[i];
+			ly[i] = (cand.leftY[i - 1] + cand.leftY[i + 1]) * 0.5 - cand.leftY[i];
+			rx[i] = (cand.rightX[i - 1] + cand.rightX[i + 1]) * 0.5 - cand.rightX[i];
+			ry[i] = (cand.rightY[i - 1] + cand.rightY[i + 1]) * 0.5 - cand.rightY[i];
+		}
+		let moved = false;
+		let far = 0;
+		for (let i = 1; i < n - 1; i++) {
+			if (this.pinnedSide(reach, 0, i) || this.pinnedSide(reach, 1, i)) continue;
+			const activity = WATER.elasticActivity(reach.samples, i);
+			if (!(activity > 0)) continue;
+			for (let side = 0; side < 2; side++) {
+				const xs = side === 0 ? cand.leftX : cand.rightX;
+				const ys = side === 0 ? cand.leftY : cand.rightY;
+				const dxLap = side === 0 ? lx : rx;
+				const dyLap = side === 0 ? ly : ry;
+				const tx = xs[i + 1] - xs[i - 1];
+				const ty = ys[i + 1] - ys[i - 1];
+				const t2 = tx * tx + ty * ty;
+				if (t2 <= 1e-12) continue;
+				let dx = WATER.ELASTIC_SCALE * activity *
+					(dxLap[i] - (dxLap[i - 1] + dxLap[i + 1]) * 0.5);
+				let dy = WATER.ELASTIC_SCALE * activity *
+					(dyLap[i] - (dyLap[i - 1] + dyLap[i + 1]) * 0.5);
+				const q = 4 * (dxLap[i] * dxLap[i] + dyLap[i] * dyLap[i]) / t2 - WATER.ELASTIC_KINK_C0;
+				if (q > 0) {
+					const k = WATER.ELASTIC_KINK * activity * (q > 1 ? 1 : q);
+					dx += k * dxLap[i];
+					dy += k * dyLap[i];
+				}
+				const slide = WATER.ELASTIC_TANGENT * activity * (dxLap[i] * tx + dyLap[i] * ty) / t2;
+				dx += slide * tx;
+				dy += slide * ty;
+				const beforeX = xs[i - 1] - xs[i];
+				const beforeY = ys[i - 1] - ys[i];
+				const afterX = xs[i + 1] - xs[i];
+				const afterY = ys[i + 1] - ys[i];
+				const span = Math.min(Math.hypot(beforeX, beforeY), Math.hypot(afterX, afterY));
+				const cap = Math.min(0.25, span * 0.2);
+				const mag = Math.hypot(dx, dy);
+				if (mag > cap && mag > 0) {
+					dx *= cap / mag;
+					dy *= cap / mag;
+				}
+				if (Math.abs(dx) + Math.abs(dy) < 1e-12) continue;
+				xs[i] += dx;
+				ys[i] += dy;
+				moved = true;
+				far = Math.max(far, Math.hypot(dx, dy));
+			}
+		}
+		if (!moved) return;
+		if (this.validateCand(reach, cand, false) || this.newKink(reach, cand) >= 0) return;
+		reach.leftX.set(cand.leftX);
+		reach.leftY.set(cand.leftY);
+		reach.rightX.set(cand.rightX);
+		reach.rightY.set(cand.rightY);
+		for (let i = 1; i < n - 1; i++) {
+			const s = reach.samples[i];
+			s.x = (reach.leftX[i] + reach.rightX[i]) * 0.5;
+			s.y = (reach.leftY[i] + reach.rightY[i]) * 0.5;
+		}
+		this.facesDirty = true;
+		this.edgeGrid.dirty = true;
+		this.weldStepMax = Math.max(this.weldStepMax, far);
+	},
+
 	// transactional bank evolution: probe each halved gain against the terrain shadow,
 	// damping only a local collision neighborhood before rejecting the whole reach.
 	evolveBanks(map, reach, step, opts, out) {
@@ -2510,9 +2523,9 @@ const SHORE = {
 		WATER.applyWidth(reach);
 		LAW.updateReach(reach);
 		this.moveBanks(reach, gain, bankScale);
-		this.squareBanks(reach, gain, bankScale);
 		this.squareEnds(reach, gain, bankScale);
 		this.elasticBanks(reach);
+		this.smoothBanks(reach);
 	},
 
 	resetLedger() {
