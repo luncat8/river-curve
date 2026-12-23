@@ -26,6 +26,7 @@ curve point count: resample by arc length;
 
 ## water solver modes
 
+to make proper tests and architecture think what shores are. can shore be unconnected or intersected. how water flow by gradient. what forces prevent shores collapse and make them collapse.
 
 
 ### 2 shores mode
@@ -135,12 +136,16 @@ problem of water height - i afraid it will not good work without 3d river bed an
   (plan extends with: Q, slope S, roughness n, capacity exponent k, migration rate,
   elastic limit, reset)
 
-separate
+separate:
+
 ### map view modes
+
 - height
 - Total height gradient (including global lilt)
 - plain (no heightmap color, to read river colors clearly)
+
 ### river view modes
+
 - speed
 - sediments
 - curvature
