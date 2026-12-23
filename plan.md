@@ -14,6 +14,7 @@ Centerline is rethought as **one clean curve per reach**. Width is virtual; virt
 | [Initial river bed generator](plan-initial-bed.md) | Connection-map minimum path and monotone channel dig from source to bottom sink | World init; after the terrain baseline, before flow |
 | [Central-line — one curve](plan-central-line.md) | One centerline per reach; virtual width/shores; optional flow-junction debug | Parallel mode track |
 | [Two shores](plan-two-shores.md) | Shores as closed curves around the water, contact rule, water solved on the area they enclose | Parallel mode track |
+| [Shore sediment experiments](plan-shore-experiments.md) | Sediment carried by shore segments, fresh banks, levees, depth, avulsion | Deferred; on top of Two shores |
 | [Gas pressure P1](plan-gas-pressure.md) | Compressible gas between shores; pressure/terrain experiment | Parallel mode track |
 | [Water body + extracted shores](plan-water-body.md) | Wet-region authority, local water profiles and contour extraction | Parallel mode track |
 | [Spline flow path + contour-derived shores](plan-spline-contours.md) | Internal spline for migration; shores from wet-region contours | Parallel mode track |
