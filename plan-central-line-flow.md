@@ -1,0 +1,59 @@
+# Central-line mode: flow between connected curves
+
+Goal: water entering at the springs leaves at the outlets, whatever the curves between them look like. How much each curve carries follows from the ground it runs over. An old curve that touches the river again gets water again.
+
+## Contracts
+
+1. **Water balance.** At every junction inflow = outflow. Sum of outlets = sum of springs, in every scene, after every cut.
+2. **A spring and an outlet survive a cut.** The piece that holds the spring keeps its discharge, the piece that holds the outlet stays the outlet. Neither is a leftover, so neither shrinks nor merges away.
+3. **Resistance comes from the heightmap.** Ground raised by deposits along a curve lowers its share; ground above the water closes it; lower ground opens it.
+4. **Water runs downhill.** A curve may be fed from either end; its stations are kept in flow order.
+5. **Width does not decide its own share.** With erosion and deposition off, the split between two curves settles and stays.
+6. **Sediment follows water.** A branch with 5% of the water takes 5% of the sediment.
+7. **A curve with one open end holds still water.** It keeps its width and carries nothing.
+8. Mass ledger closed, no allocations per step once the graph has grown to size.
+
+## Graph (`flow_graph.js`, `FLOWGRAPH`)
+
+- Node: an end of a reach, or the station of another reach where an end is docked. Ends docked to the same station share a node. The landing station is the nearest one, at any distance: being docked is decided by the topology, not here.
+- Edge: the stations of one reach between two neighbouring nodes.
+- Spring: first station of an open reach whose first end was never cut. Outlet: last station of an open reach whose last end was never cut. `cutFirst`, `cutLast` on the reach record this; `closed` = both ends cut.
+- A connected part with a spring but no outlet drains at its lowest end.
+- A reach that touches no other is not solved: its discharge is its spring.
+
+## Resistance
+
+The bed lies `d` below the ground under the curve: `z = ground - d`. Water of level `H` at a station is `h = H - z` deep. Manning between two stations:
+
+	q = B * h^(5/3) / n * sqrt((H_up - H_down) / L)
+
+`L` = distance plus the bend budget `BEND_LOSS * turn * B`. `h` is the upstream depth.
+
+`B` is the width of the carved channel (`bed` on a station), not the wet width. It grows with measured erosion, shrinks with measured fill, follows the wet width upward, and does not answer to discharge. That breaks the loop width -> share -> width.
+
+An edge is evaluated for a given `q` and downstream level by walking upstream and solving one scalar equation per station. This gives the upstream level and its slope in `q` and in the downstream level. The walk is exact on steep ground, over sills and in backwater, where lagged conductances oscillate.
+
+## Solve
+
+Unknown: level per node. Newton on the node balances with the edge slopes, dense, warm-started from the flow stored on the stations. An edge never carries more than all springs together. Outlets hold the ground level.
+
+Then one downhill sweep hands each node's inflow to its outgoing edges in the solved proportion. The balance is therefore exact even when the solve stops early.
+
+## On the reaches
+
+- An edge that runs against the station order for most of the reach's flow reverses the whole reach. Stations of an edge that still runs backwards (a curve fed in its middle) move their sediment toward the lower index.
+- The inlet gets the flow of the first edge; every other edge is a dip or a gain against it. The existing discharge wave carries inlet changes.
+- Junction sediment: what leaves the landing station in this step splits by water share. What a docked end exports lands on its landing station.
+
+## Old curves
+
+- A leftover, or an archived remnant that meets the river again, docks each end to its own nearest reach.
+- With water at both ends it opens at its carved width at once.
+- Without flow the wet width holds; it is not recomputed for `q = 0`.
+
+## Validation
+
+- `experiments/flow_graph_test.js`: symmetric split 50/50; longer branch less; silted branch less, sill above the water zero; reversed curve; curve between two reaches; three-way network against a brute-force solve; frozen terrain keeps its split for 6000 steps; sediment share = water share within 2%; dead end zero.
+- Scenes `cross`, `rings`, `curved`, `default` to 8000 steps: outlets = springs, ledger residual < 1e-7, no closed loop narrower than its carved bed allows.
+- Existing suite. ms per step compared with the previous commit.
+- Manual pass: `cross` and `rings` in central-line mode, one cutoff in `curved`, an old curve met again.
