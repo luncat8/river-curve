@@ -244,3 +244,6 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 - Neighbour mixing with a factor near 0.25 keeps a checkerboard alive; 0.2 removes it.
 - Rounding makes a full cell's wet share wobble around 1. Taking that for new land dropped a pile of sediment into one cell: the saturation pops.
 - Measure flicker as colour change per step, as a mean and as a count of jumps. A picture of one step cannot show it.
+- "Not above the water" is no height limit on sloping ground: the next cell uphill always offers room, and bars grew into walls. New land closes in on the mean of the solid land around it.
+- The outlet only drains, so which edge cells drain depends on the level. Deciding that before the solve can leave a moved mouth without any outlet for a whole solve; check again after it.
+- Speed in a loop shrunk to nothing is a ratio of two tiny numbers. Anything that counts substeps from it needs the speed cap (one reach asked for 8e10 substeps).

@@ -154,6 +154,42 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 	assert.ok(Math.abs(SHOREFLOW.outflow / TWOSHORES.springQ - 1) < 0.02, 'the river itself runs on');
 }
 
+// a mouth whose outlets all lie above the water still lets the river out in the same solve
+{
+	const { map } = build('curved');
+	for (let i = 0; i < 400; i++) TWOSHORES.step(map, DT, {});
+	for (let k = 0; k < SHOREFLOW.n; k++) {
+		const c = SHOREFLOW.cell[k];
+		if (SHOREFLOW.edge[c]) SHOREFLOW.level[c] = SHORELAND.outletGround(map, SHOREFLOW.mapCell(map, c)) - 1e-4;
+	}
+	SHOREFLOW.solve(map, DT * 4, TWOSHORES.sources, TWOSHORES.conveyance, TWOSHORES.depth, SHOREFLOW.STEP_ITERATIONS);
+	const share = SHOREFLOW.outflow / TWOSHORES.springQ;
+	assert.ok(share > 0.8 && share < 1.2, `a closed mouth reopens: outflow ${share}`);
+}
+
+// new land levels off with the plain: water full of sediment builds no walls, however high it stands
+{
+	const source = LAW.SOURCE_SEDIMENT;
+	LAW.SOURCE_SEDIMENT = 1;
+	for (const scene of ['rings', 'default']) {
+		const { map } = build(scene);
+		const plain = map.heights.slice();
+		MAP.generate({ ...map, heights: plain, reserve: map.reserve.slice() }, 7, scene === 'rings' ? 0 : 0.1);
+		for (let i = 0; i < 4000; i++) TWOSHORES.step(map, DT, {});
+		let worst = 0;
+		for (let y = 1; y < map.ny - 1; y++) {
+			for (let x = 1; x < map.nx - 1; x++) {
+				let top = -Infinity;
+				for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) top = Math.max(top, plain[x + u + (y + v) * map.nx]);
+				worst = Math.max(worst, map.heights[x + y * map.nx] - top);
+			}
+		}
+		console.log(`scene=${scene} new_land_above_plain=${(worst / map.depth).toFixed(3)}d`);
+		assert.ok(worst < 0.15 * map.depth, `${scene}: new land stands ${worst} above the land around`);
+	}
+	LAW.SOURCE_SEDIMENT = source;
+}
+
 // colours follow the river: no blink of the whole water, no cell that pops for a moment
 {
 	const range = { cmin: 0, cmax: 1, valid: false };

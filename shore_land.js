@@ -112,7 +112,8 @@ const SHORELAND = {
 		for (let k = 0; k < nearCount; k++) load += F.load[near[k]];
 		if (load < this.CRUMB) return;
 		const under = Math.max(0, Math.min(left * map.depth, (1 - now) * map.depth - map.reserve[i]));
-		const above = left * Math.max(0, this.nearLevel + this.BAR * map.depth - MAP.ground(map, i));
+		// a bar just above the water, but the water may stand above the plain beside it
+		const above = left * Math.max(0, Math.min(MAP.landAround(map, i), this.nearLevel + this.BAR * map.depth - MAP.tiltAt(map, i)) - map.heights[i]);
 		const want = under + above;
 		if (!(want > 0)) return;
 		// the terrain rounds what it stores: never ask for the last crumb

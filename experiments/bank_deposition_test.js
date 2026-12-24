@@ -16,8 +16,10 @@ map.tilt = 0.2;
 const x = 50;
 const y = 100;
 const cell = x + y * map.nx;
-map.heights[cell + 1] = 0.02;
-map.heights[cell + 2] = 0.02;
+const plain = h => {
+	for (let v = -1; v <= 1; v++) for (let u = -1; u <= 2; u++) if (u || v) map.heights[cell + u + v * map.nx] = h;
+};
+plain(0.02);
 const fp = { cells: Int32Array.of(cell), cov: Float32Array.of(1), n: 1 };
 const sample = { nx: 1, ny: 0, wl: 1, fpInL: fp };
 const bankGround = MAP.ground(map, cell + 1);
@@ -43,6 +45,14 @@ WATER.depositFootprint(map, sample, fp, 1, 0.05, out);
 assert.equal(out.spent, 0, 'no deposition above the immediate live neighbor');
 map.heights[cell] = 0;
 out.spent = 0;
+// One high neighbour on a low plain is not a bank to fill up to: new land levels off with the plain.
+plain(0);
+map.heights[cell + 1] = 0.8;
+for (let step = 0; step < 1000; step++) WATER.depositFootprint(map, sample, fp, 1, 0.05, out);
+assert.ok(map.heights[cell] <= 0.8 / 8 + WATER.LIP * map.depth + 1e-8, 'new land stays with the land around it');
+plain(0.02);
+map.heights[cell] = 0;
+out.spent = 0;
 WATER.depositFootprint(map, sample, fp, 0.00001, 0.05, out);
 assert.ok(out.spent <= 0.00001, 'fill does not overspend available sediment');
 
@@ -53,8 +63,10 @@ const low = 20 + 90 * uneven.nx;
 const high = 30 + 90 * uneven.nx;
 uneven.heights[low] = 0;
 uneven.heights[high] = 0;
-uneven.heights[low + 1] = uneven.heights[low + 2] = 0.01;
-uneven.heights[high + 1] = uneven.heights[high + 2] = 0.04;
+for (let v = -1; v <= 1; v++) {
+	uneven.heights[low + 1 + v * uneven.nx] = uneven.heights[low + 2 + v * uneven.nx] = 0.01;
+	uneven.heights[high + 1 + v * uneven.nx] = uneven.heights[high + 2 + v * uneven.nx] = 0.04;
+}
 const two = { cells: Int32Array.of(low, high), cov: Float32Array.of(1, 1), n: 2 };
 const twoSample = { nx: 1, ny: 0, wl: 0, fpInL: two };
 let prior = Infinity;
@@ -73,13 +85,20 @@ const tilted = MAP.create(0.05);
 tilted.tilt = 0.2;
 const center = 40 + 100 * tilted.nx;
 tilted.heights[center] = 0;
-tilted.heights[center - tilted.nx] = 0.03;
+for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) if (u || v) tilted.heights[center + u + v * tilted.nx] = 0.03;
 tilted.heights[center + tilted.nx] = 0.01;
 const left = { cells: Int32Array.of(center), cov: Float32Array.of(1), n: 1 };
 const right = { cells: Int32Array.of(center), cov: Float32Array.of(1), n: 1 };
 const vertical = { nx: 0, ny: 1, fpInL: left, fpInR: right };
-assert.equal(WATER.depositTarget(tilted, vertical, left, center), MAP.ground(tilted, center + tilted.nx) - MAP.tiltAt(tilted, center));
-assert.equal(WATER.depositTarget(tilted, vertical, right, center), MAP.ground(tilted, center - tilted.nx) - MAP.tiltAt(tilted, center));
+const byNeighbor = cell => Math.min(MAP.landAround(tilted, center) + WATER.LIP * tilted.depth, MAP.ground(tilted, cell) - MAP.tiltAt(tilted, center));
+assert.equal(WATER.depositTarget(tilted, vertical, left, center), byNeighbor(center + tilted.nx));
+assert.equal(WATER.depositTarget(tilted, vertical, right, center), byNeighbor(center - tilted.nx));
+// An old bed beside the cell holds no material, so it does not pull the target down.
+tilted.heights[center + 1] = -0.5;
+tilted.reserve[center + 1] = 0;
+assert.ok(Math.abs(MAP.landAround(tilted, center) - (6 * 0.03 + 0.01) / 7) < 1e-8, 'an old bed is not land');
+tilted.heights[center + 1] = 0.03;
+tilted.reserve[center + 1] = tilted.depth;
 const oldTarget = WATER.depositTarget(tilted, vertical, left, center);
 tilted.tilt = -0.2;
 assert.notEqual(WATER.depositTarget(tilted, vertical, left, center), oldTarget, 'tilt updates the live target');

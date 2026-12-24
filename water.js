@@ -10,7 +10,7 @@ const WATER = {
 	MIGRATION_CAP: 0.5,
 	// Kleitz-Seddon wide-channel Manning kinematic-wave celerity multiplier (c = 5/3 * v)
 	WAVE_CELERITY: 5 / 3,
-	// safety cap (cells / time unit) on wave celerity so a tiny-width pinch cannot force huge CFL substeps
+	// safety cap (cells / time unit) on what travels along a reach, so a tiny-width pinch cannot force huge CFL substeps
 	FLOW_SPEED_CAP: 10,
 	// reused across calls so sim steps allocate nothing
 	result: { dn: 0, factor: 0, material: 0, visible: 0, rejected: 0 },
@@ -110,7 +110,7 @@ const WATER = {
 			const span = WATER.sectionLength(samples, i);
 			if (a.ds > 0 && span > 0) {
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
-				maxRate = Math.max(maxRate, a.speed / eff);
+				maxRate = Math.max(maxRate, Math.min(a.speed, WATER.FLOW_SPEED_CAP) / eff);
 			}
 		}
 		if (!maxRate) return 0;
@@ -124,7 +124,7 @@ const WATER = {
 				const span = WATER.sectionLength(samples, i);
 				if (!a.load || !(a.ds > 0) || !(span > 0)) continue;
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
-				const mass = a.load * (a.speed * step / eff);
+				const mass = a.load * (Math.min(a.speed, WATER.FLOW_SPEED_CAP) * step / eff);
 				a.load -= mass;
 				if (i + 1 < n) samples[i + 1].load += mass;
 				else exported += mass;
@@ -370,8 +370,11 @@ const WATER = {
 		return out;
 	},
 
-	// Fill toward the immediate outward neighbor, in live ground coordinates, not a historical bank.
+	// Fill toward the immediate outward neighbor, in live ground coordinates, not a historical bank,
+	// and no higher than the land around: the slope of the valley is not room to build on.
 	depositTargets: null,
+	// a strip beside a straight run builds this far above the land around it, in water depths
+	LIP: 0.05,
 	depositTarget(map, sample, fp, cell) {
 		const side = fp === sample.fpInR ? -1 : 1;
 		const nx = side * sample.nx;
@@ -386,7 +389,7 @@ const WATER = {
 			const next = y + Math.sign(ny);
 			if (next >= 0 && next < map.ny) neighbor += Math.sign(ny) * map.nx;
 		}
-		return MAP.ground(map, neighbor) - MAP.tiltAt(map, cell);
+		return Math.min(MAP.landAround(map, cell) + WATER.LIP * map.depth, MAP.ground(map, neighbor) - MAP.tiltAt(map, cell));
 	},
 
 	depositFootprint(map, sample, fp, budget, dnMax, out) {

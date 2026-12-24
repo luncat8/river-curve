@@ -47,7 +47,7 @@
 - The terrain follows the area the water takes or leaves in each map cell, whichever force moved the shore. A cell that is part wet holds the land of its dry part only, so nothing is cut twice.
 - Taken land gives its height above the water and the virtual bed below, `d` deep, to the water beside it. A high bank therefore costs more per unit of advance: the river moves slowly into a hill and quickly into its own old bed.
 - Water carries the load down the flow and mixes it across, from the shore that is cut to the one that grows. Clear water deposits nothing.
-- Left land is filled as far as nearby load reaches, up to a bar slightly above the water. Without enough load it stays an old bed: a hollow that is easy to take again.
+- Left land is filled as far as nearby load reaches, up to a bar slightly above the water and never above the mean of the solid land around it; the fill closes in on that height smoothly. Without enough load it stays an old bed: a hollow that is easy to take again.
 - Slow side arms close first at the neck the river feeds with sediment, then at the other neck. The water between them stays as a lake, which dries slowly into a scar.
 - The map edge keeps its first height for the outlet, so a bar at a mouth cannot lift the whole river.
 

@@ -8,6 +8,8 @@ const SHOREFLOW = {
 	H: 0.5,
 	// an outlet cell reaches the edge over half a cell
 	EDGE_GAIN: 2,
+	// a closed outlet opens within the same solve once the water stands this far above it, in depths
+	SPILL: 0.1,
 	SEED_ITERATIONS: 200,
 	// shores move slowly: each step starts from the last level and only has to follow
 	STEP_ITERATIONS: 30,
@@ -353,17 +355,30 @@ const SHOREFLOW = {
 				diag[k] += g;
 				diag[u] += g;
 			}
-			if (!edge[c]) continue;
+		}
+		this.drain(map, depth, 0);
+		for (let s = 0; s < sources.length; s++) if (sources[s].k >= 0) b[sources[s].k] += sources[s].q;
+		this.iterations = SHORESOLVER.solve(this, cap);
+		// a mouth that moved can leave only dry outlets behind: open those the water rose above
+		for (let pass = 0; pass < 3 && this.drain(map, depth, this.SPILL * depth); pass++) this.iterations += SHORESOLVER.solve(this, cap);
+		this.flux(map, depth);
+	},
+
+	// The map edge only drains, and only where the water stands higher than the outlet by `above`.
+	drain(map, depth, above) {
+		const { n, cell, edge, level, gEdge, diag, b, wx } = this;
+		let opened = 0;
+		for (let k = 0; k < n; k++) {
+			const c = cell[k];
+			if (!edge[c] || gEdge[k]) continue;
 			const out = SHORELAND.outletGround(map, this.mapCell(map, c));
-			// the map edge only drains
-			if (level[c] <= out) continue;
+			if (level[c] <= out + above) continue;
 			gEdge[k] = wx[k] * depth * edge[c] * this.EDGE_GAIN;
 			diag[k] += gEdge[k];
 			b[k] += gEdge[k] * out;
+			opened++;
 		}
-		for (let s = 0; s < sources.length; s++) if (sources[s].k >= 0) b[sources[s].k] += sources[s].q;
-		this.iterations = SHORESOLVER.solve(this, cap);
-		this.flux(map, depth);
+		return opened;
 	},
 
 	flux(map, depth) {

@@ -156,6 +156,25 @@ const MAP = {
 		return MAP.F32[0];
 	},
 
+	// Stored height of the solid land around a cell, which new land closes in on. A dug cell
+	// counts only by the material it still holds, so an old bed does not read as land.
+	landAround(map, i) {
+		const { nx, ny, heights, reserve } = map;
+		const x = i % nx;
+		const y = (i / nx) | 0;
+		let sum = 0;
+		let weight = 0;
+		for (let v = y > 0 ? y - 1 : 0; v <= y + 1 && v < ny; v++) {
+			for (let u = x > 0 ? x - 1 : 0; u <= x + 1 && u < nx; u++) {
+				const j = u + v * nx;
+				if (j === i || !(reserve[j] > 0)) continue;
+				sum += heights[j] * reserve[j];
+				weight += reserve[j];
+			}
+		}
+		return weight > 0 ? sum / weight : Infinity;
+	},
+
 	// material per unit of shore advance over the covered part, stored-height units
 	advanceCost(map, i, wl, coverage) {
 		if (!(coverage > 0) || coverage > 1) return 0;

@@ -442,3 +442,11 @@
 - decisions: views a centre line needs are hidden, not greyed out; bank forces are drawn on the bank.
 - pitfalls: see `findings-pitfalls.md`, two-shores section.
 - next: user look; then experiment 5 or 2.
+
+## Deposition height limit, both modes (2026-12-24)
+
+- changed: `map.js` `landAround`; `shore_land.js`, `water.js` fill toward the mean of the solid land around; `water.js` speed cap in `advectReach`; `shore_flow.js` opens closed outlets within the same solve.
+- validation: L2 27 scripts pass (`stall_profile.js` skipped). Cells above all neighbours of the first terrain by > 0.04 depths: Two shores up to 713 (max 2.7 depths) -> 0; central-line up to 73 (max 0.28) -> at most 17 (max 0.10). 6 scenes to 30000 steps: crossings 0, |residual| <= 3.1e-11, lowest outflow 0.958 of Q. No browser in the sandbox: manual pass open.
+- decisions: central-line keeps a lip of 0.05 depths. Without it deposition drops to a fifth and `source_deposition_test.js` fails; with it about half remains.
+- pitfalls: see `findings-pitfalls.md`.
+- next: central-line flow graph, resistance and split.
