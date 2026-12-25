@@ -913,7 +913,7 @@ function wire() {
 
 	UI.section('Flow');
 	UI.slider({
-		id: 'discharge', label: 'Source Q', min: 0.005, max: 0.08, step: 0.005, value: currentQ(),
+		id: 'discharge', label: 'Source Q', min: 0, max: 0.08, step: 0.005, value: currentQ(),
 		format: v => v.toFixed(3),
 		onInput: v => {
 			for (const reach of APP.scene.river.reaches) {

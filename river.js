@@ -547,7 +547,7 @@ const RIVER = {
 		const n = samples.length;
 		if (!n) return;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		const hasHead = reach.closed || reach.routeQ !== undefined || head > 0;
+		const hasHead = reach.closed || reach.routeQ !== undefined || head > 0 || (RIVER.WRAP_Y && reach.wrapQ > 0);
 		const easing = reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1;
 		const doWidth = !!(respondWidth && hasHead && !easing);
 		const sReach = doWidth ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
@@ -582,10 +582,18 @@ const RIVER = {
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
 		// FLOWGRAPH owns q at the junction stations of a reach it routed
-		const qIn = head > 0 ? reach.discharge : 0;
+		// Y-wrap: an unrouted reach's mouth hands its water back to its own source, so the
+		// boundary inflow is the source discharge plus what stands at the mouth now; the
+		// discharge wave carries the returned water down again, lap after lap
+		const mouth = n > 1 && RIVER.WRAP_Y && FLOWGRAPH.isSpring(reach) && FLOWGRAPH.isOutlet(reach) ? samples[n - 1] : null;
+		const wrapQ = mouth ? Math.max(0, mouth.qBase >= 0 ? mouth.qBase : mouth.q || 0) : 0;
+		if (mouth) reach.wrapQ = wrapQ;
+		const qIn = (head > 0 && reach.discharge > 0 ? reach.discharge : 0) + wrapQ;
 		if (n > 0 && reach.routeQ === undefined) {
 			if (!reach.qSeeded) {
 				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
+			} else if (wrapQ > 0) {
+				samples[0].qBase = qIn;
 			} else if (!reach.closed && !(head > 0)) {
 				for (let i = 0; i < n; i++) samples[i].qBase = 0;
 			} else {

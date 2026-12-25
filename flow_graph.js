@@ -61,6 +61,7 @@ const FLOWGRAPH = {
 
 	route(map, river) {
 		const reaches = river.reaches;
+		this.planWrap(map, reaches);
 		this.noteSprings(reaches);
 		for (let r = 0; r < reaches.length; r++) {
 			reaches[r].routed = reaches[r].routeQ !== undefined;
@@ -80,6 +81,7 @@ const FLOWGRAPH = {
 		this.settled = this.steady;
 		this.sweep(reaches);
 		this.apply(reaches);
+		this.noteWrapped(map, reaches);
 		return river;
 	},
 
@@ -257,9 +259,10 @@ const FLOWGRAPH = {
 			if (i) this.addEdge(list, r, from, i, nodeAt[g + from], v);
 			from = i;
 		}
-		if (this.isSpring(reach) && reach.discharge > 0) {
-			spring[nodeAt[g]] += reach.discharge;
-			this.total += reach.discharge;
+		const qIn = (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0);
+		if (this.isSpring(reach) && qIn > 0) {
+			spring[nodeAt[g]] += qIn;
+			this.total += qIn;
 		}
 		if (!this.isOutlet(reach)) return;
 		const v = nodeAt[g + n - 1];
@@ -483,9 +486,51 @@ const FLOWGRAPH = {
 		this.springsMoved = false;
 		for (let r = 0; r < reaches.length; r++) {
 			const reach = reaches[r];
-			const q = this.isSpring(reach) ? reach.discharge : 0;
+			const q = this.isSpring(reach) ? (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0) : 0;
 			if (reach.routed && reach.springQ !== q) this.springsMoved = true;
 			reach.springQ = q;
+		}
+	},
+
+	// Y-wrap: open mouths return their water to the springs instead of draining it away.
+	// The returned amount is each mouth's discharge as it stood after the last pass, shared
+	// out over the springs by their discharges (by their last effective inflow, or equally,
+	// when every source is set to zero and only the circulating water remains).
+	planWrap(map, reaches) {
+		for (let r = 0; r < reaches.length; r++) reaches[r].wrapIn = 0;
+		if (!map.wrapY) return;
+		let returned = 0;
+		let springs = 0;
+		let byDischarge = 0;
+		let byLast = 0;
+		let byWrap = 0;
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			if (this.isOutlet(reach) && reach.wrapQ > 0) returned += reach.wrapQ;
+			if (!this.isSpring(reach)) continue;
+			springs++;
+			if (reach.discharge > 0) byDischarge += reach.discharge;
+			if (reach.springQ > 0) byLast += reach.springQ;
+			if (reach.wrapQ > 0) byWrap += reach.wrapQ;
+		}
+		if (!(returned > 0) || !springs) return;
+		const pool = byDischarge > 0 ? byDischarge : byLast > 0 ? byLast : byWrap > 0 ? byWrap : springs;
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			if (!this.isSpring(reach)) continue;
+			const share = byDischarge > 0 ? (reach.discharge > 0 ? reach.discharge : 0) : byLast > 0 ? (reach.springQ > 0 ? reach.springQ : 0) : byWrap > 0 ? (reach.wrapQ > 0 ? reach.wrapQ : 0) : 1;
+			reach.wrapIn = returned * share / pool;
+		}
+	},
+
+	// the water at an open mouth now is what the springs get back next pass
+	noteWrapped(map, reaches) {
+		if (!map.wrapY) return;
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			if (!this.isOutlet(reach) || !reach.samples.length) continue;
+			const last = reach.samples[reach.samples.length - 1];
+			reach.wrapQ = Math.max(0, last.qBase >= 0 ? last.qBase : last.q || 0);
 		}
 	},
 

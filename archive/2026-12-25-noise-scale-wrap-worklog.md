@@ -19,3 +19,13 @@ validation: node --check all touched; wrap_test, dom_smoke, render_test pass; fu
 decisions: stations stay unwrapped (curve math never sees a jump; map access folds home, render ghosts/clips). Source/outlet stations stay pinned, so Y-wrap lets interior stations cross top/bottom but does not turn the reach into a through-flow loop. Two-shores keeps its edge mouths (toroidal shore loops are a separate design).
 pitfalls: topology bucket grid and junction landing still work in unwrapped plane coordinates, so seam-crossing contacts between different reaches are missed rather than cut wrongly; see findings.
 next: long wrapped run (30k steps, X-wrap on) watching topoStats and ledger drift
+
+y-wrap-recirculation (follow-up)
+changed: flow_graph.js — planWrap/noteWrapped: an open mouth's discharge (reach.wrapQ, refreshed after each solve) returns to the springs, shared by discharge (by last effective inflow when all sources are zero); spring inflow and total include it, steady solve still drains at the mouth, and the existing wave lag carries the increase down lap by lap
+changed: river.js — an unrouted reach's boundary inflow is discharge + mouth qBase (wrapQ), with the same lag through advectFlow; circulation persists at zero head/source
+changed: water.js — a Y-wrapped mouth feeds its sediment load back to the springs like loop mode (fresh source sediment still follows the slider, unlike loop mode); ledger exported stays zero
+changed: main.js — Source Q slider minimum 0.005 -> 0 so the source can actually be set to zero
+validation: node --check flow_graph/river/water/main/wrap_test; wrap_test gains unrouted + routed wrap fixtures (growth, zero-source persistence, settled balance, ledger closure); flow_graph/sediment/routing/source tests pass; full experiments/*_test.js suite passes (25 files)
+decisions: no virtual seam edge in the level solve — the returned amount is state from the last pass, so q grows one source discharge per lap instead of jumping, and with source 0 the lap simply persists. This supersedes the map-wrap decision above that Y-wrap was not a through-flow loop.
+pitfalls: routed fixtures must balance on G.steady, not G.carried — carried intentionally lags while a wave travels, so node nets there are in-transit water, not leakage.
+next: long wrapped run (30k steps, X/Y wrap on) watching topoStats, ledger drift and unbounded Q growth with the source left on

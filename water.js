@@ -154,7 +154,9 @@ const WATER = {
 		reach.qSeeded = true;
 		if (!(maxDiff > 1e-15)) return false;
 		const head = samples[0].wl - samples[n - 1].wl;
-		if (!reach.closed && reach.routeQ === undefined && !(head > 0)) return false;
+		// a Y-wrapped loop carries its wave even with no source head and the source set to zero
+		const wrapFlow = typeof RIVER !== 'undefined' && RIVER.WRAP_Y && FLOWGRAPH.isSpring(reach) && FLOWGRAPH.isOutlet(reach) && samples[0].qBase > 0;
+		if (!reach.closed && reach.routeQ === undefined && !(head > 0) && !wrapFlow) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
 		const mult = WATER.WAVE_CELERITY;
@@ -687,6 +689,7 @@ const WATER = {
 		out.exported = exported;
 		reach.lastExport = exported;
 		const spring = FLOWGRAPH.isSpring(reach);
+		const wrapLoop = !!map.wrapY && FLOWGRAPH.isOutlet(reach);
 		if (spring) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
@@ -697,9 +700,10 @@ const WATER = {
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
 		// a docked end drains into the reach it sits on (returnExports), so only a free end
-		// loses sediment; in loop mode it goes back to the springs
+		// loses sediment; in loop mode, and on a Y-wrapped map where the mouth returns to
+		// the top, the load goes back to the springs with the water
 		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
-		if (opts.recycle) {
+		if (opts.recycle || wrapLoop) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
 			L.recycled += out.recycled;
@@ -741,7 +745,7 @@ const WATER = {
 	},
 
 	springNow(reach) {
-		return reach.samples.length && FLOWGRAPH.isSpring(reach) && reach.samples[0].q > 0 ? reach.discharge : 0;
+		return reach.samples.length && FLOWGRAPH.isSpring(reach) && reach.samples[0].q > 0 ? (reach.discharge > 0 ? reach.discharge : reach.samples[0].q) : 0;
 	},
 
 	// recycle: this step's sink export returns to the reach source; pending waits while the source is dry
@@ -776,7 +780,7 @@ const WATER = {
 		// at a mouth splits by that share before anything moves
 		FLOWGRAPH.route(map, river);
 		WATER.divertInlets(river, dt);
-		if (options && options.recycle) WATER.sharePending(river);
+		if ((options && options.recycle) || map.wrapY) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
 			out.eroded += step.eroded;
