@@ -9,7 +9,8 @@ const MAP = {
 		'64x128': { nx: 64, ny: 128 },
 		'128x256': { nx: 128, ny: 256 },
 	},
-	NOISE_SCALE: 64,
+	// base octave in cells: 64 read as one big hill; 16 keeps several landforms plus finer detail
+	NOISE_SCALE: 16,
 	NOISE_OCTAVES: 4,
 	NOISE_LACUNARITY: 2,
 	NOISE_GAIN: 0.5,
@@ -69,13 +70,14 @@ const MAP = {
 	},
 
 	// normalized fBm: broad landforms plus finer banks, no single lattice cell dominates
-	noise(x, y, seed) {
+	noise(x, y, seed, scale) {
+		const base = scale > 0 ? scale : MAP.NOISE_SCALE;
 		let sum = 0;
 		let amp = 1;
 		let norm = 0;
 		for (let o = 0; o < MAP.NOISE_OCTAVES; o++) {
-			const scale = MAP.NOISE_SCALE * Math.pow(MAP.NOISE_LACUNARITY, o);
-			sum += amp * MAP.gradientNoise(x / scale, y / scale, seed + o * 1013);
+			const oct = base * Math.pow(MAP.NOISE_LACUNARITY, o);
+			sum += amp * MAP.gradientNoise(x / oct, y / oct, seed + o * 1013);
 			norm += amp;
 			amp *= MAP.NOISE_GAIN;
 		}
@@ -83,7 +85,7 @@ const MAP = {
 	},
 
 	// explicit terrain rebuild: heights and reserve rebaseline together; live tilt is never touched
-	generate(map, seed, amplitude) {
+	generate(map, seed, amplitude, scale) {
 		const amp = amplitude > 0 ? amplitude : 0;
 		const h = map.heights;
 		if (amp === 0) {
@@ -95,7 +97,7 @@ const MAP = {
 		let max = -Infinity;
 		for (let y = 0; y < map.ny; y++) {
 			for (let x = 0; x < map.nx; x++) {
-				const v = 0.5 + 0.5 * MAP.noise(x, y, seed);
+				const v = 0.5 + 0.5 * MAP.noise(x, y, seed, scale);
 				h[x + y * map.nx] = v;
 				if (v < min) min = v;
 				if (v > max) max = v;

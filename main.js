@@ -9,6 +9,7 @@ const APP = {
 	seed: 7,
 	depth: 0.05,
 	noise: 0.1,
+	noiseScale: 16,
 	tilt: 0.2,
 	// inlet row as a fraction of map height: keeps source off top border
 	SOURCE_DROP: 0.2,
@@ -376,7 +377,8 @@ function buildWorld() {
 	const drop = preset && preset.drop !== undefined ? preset.drop : APP.SOURCE_DROP;
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
-	MAP.generate(APP.map, APP.seed, noise);
+	const noiseScale = preset && preset.noiseScale !== undefined ? preset.noiseScale : APP.noiseScale;
+	MAP.generate(APP.map, APP.seed, noise, noiseScale);
 	let shapePaths = null;
 	if (preset && preset.shape) {
 		shapePaths = preset.shape === 'rings' ? BED.ringPaths(APP.map) : BED.crossPaths(APP.map);
@@ -468,7 +470,7 @@ function digDrawnIntoSim(button) {
 	if (fixed.n < 2) { flashButton(button, 'Too short'); return false; }
 	const nextMap = MAP.create(APP.depth, APP.map.nx, APP.map.ny);
 	nextMap.tilt = APP.tilt;
-	MAP.generate(nextMap, APP.seed, APP.noise);
+	MAP.generate(nextMap, APP.seed, APP.noise, APP.noiseScale);
 	const cells = NETWORK.polylineToCells(nextMap, stroke.pts);
 	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
 	clearPasted();
@@ -517,6 +519,7 @@ function applyPastedText(text) {
 	if (header.dt !== null && header.dt > 0) APP.dt = header.dt;
 	if (header.seed !== null) APP.seed = header.seed;
 	if (header.noise !== null) { APP.noise = header.noise; UI.setSliderValue('noise', header.noise); }
+	if (header.noiseScale !== null) { APP.noiseScale = header.noiseScale; UI.setSliderValue('noise-scale', header.noiseScale); }
 	if (header.tilt !== null) { APP.tilt = header.tilt; UI.setSliderValue('tilt', header.tilt); }
 	if (header.depth !== null && header.depth > 0) APP.depth = header.depth;
 	if (header.erodeRate !== null) setLawSlider('erosion-rate', 'ERODE_RATE', header.erodeRate);
@@ -576,7 +579,7 @@ function applyPastedText(text) {
 			}
 			const pMap = MAP.create(header.depth !== null ? header.depth : APP.depth, pNx, pNy);
 			if (pMap.heights.length === APP.map.heights.length) pMap.heights.set(APP.map.heights);
-			else MAP.generate(pMap, header.seed !== null ? header.seed : APP.seed, header.noise !== null ? header.noise : APP.noise);
+			else MAP.generate(pMap, header.seed !== null ? header.seed : APP.seed, header.noise !== null ? header.noise : APP.noise, header.noiseScale !== null ? header.noiseScale : APP.noiseScale);
 			pMap.tilt = header.tilt !== null ? header.tilt : APP.tilt;
 			APP.pasted = { map: pMap, river: pastedRiver, liveRiver, header };
 			APP.inlet = null;
@@ -721,6 +724,7 @@ function captureSettings() {
 		nx: m ? m.nx : null,
 		ny: m ? m.ny : null,
 		noise: APP.noise,
+		noiseScale: APP.noiseScale,
 		tilt: APP.tilt,
 		depth: APP.depth,
 		sourceDrop: APP.SOURCE_DROP,
@@ -953,6 +957,11 @@ function wire() {
 		id: 'noise', label: 'Noise amplitude', min: 0, max: 0.2, step: 0.01, value: APP.noise,
 		format: v => v.toFixed(2),
 		onInput: v => { APP.noise = v; buildWorld(); draw(); renderDataTab(false); },
+	});
+	UI.slider({
+		id: 'noise-scale', label: 'Noise scale', min: 4, max: 128, step: 1, value: APP.noiseScale,
+		format: v => `${v | 0} c`,
+		onInput: v => { APP.noiseScale = v; buildWorld(); draw(); renderDataTab(false); },
 	});
 	UI.slider({
 		id: 'tilt', label: 'Global tilt (±)', min: 0, max: 0.2, step: 0.01, value: APP.tilt,

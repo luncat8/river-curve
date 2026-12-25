@@ -29,6 +29,27 @@ for (let i = 0; i < field.length; i++) if (map.heights[i] !== field[i]) diff++;
 assert.ok(diff > 0, 'seed changes field');
 MAP.generate(map, 7, 0.1);
 
+// scale is the base octave in cells: the default is 16, a quarter of the old 64-cell hill,
+// and a smaller scale packs measurably more cell-to-cell detail into the same amplitude
+assert.equal(MAP.NOISE_SCALE, 16, 'default noise scale is 16 cells');
+MAP.generate(map, 7, 0.1, 16);
+assert.deepEqual(Array.from(map.heights), Array.from(field), 'explicit scale 16 restores the default field');
+const coarse = MAP.create(0.05);
+MAP.generate(coarse, 7, 0.1, 64);
+const meanDelta = m => {
+	let sum = 0;
+	let count = 0;
+	for (let y = 0; y < m.ny; y++) {
+		for (let x = 0; x < m.nx - 1; x++) {
+			sum += Math.abs(m.heights[x + y * m.nx + 1] - m.heights[x + y * m.nx]);
+			count++;
+		}
+	}
+	return sum / count;
+};
+assert.ok(meanDelta(map) > 2 * meanDelta(coarse), 'scale 16 carries more detail than scale 64');
+MAP.generate(map, 7, 0.1);
+
 // no amplitude is a flat baseline, not a normalized constant
 const flat = MAP.create(0.05);
 MAP.generate(flat, 7, 0);
