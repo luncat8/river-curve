@@ -386,11 +386,11 @@ const WATER = {
 		const y = Math.floor(cell / map.nx);
 		let neighbor = cell;
 		if (Math.abs(nx) >= Math.abs(ny) && Math.abs(nx) > 0) {
-			const next = x + Math.sign(nx);
-			if (next >= 0 && next < map.nx) neighbor += Math.sign(nx);
+			const j = MAP.cellAt(map, x + Math.sign(nx), y);
+			if (j >= 0) neighbor = j;
 		} else if (Math.abs(ny) > 0) {
-			const next = y + Math.sign(ny);
-			if (next >= 0 && next < map.ny) neighbor += Math.sign(ny) * map.nx;
+			const j = MAP.cellAt(map, x, y + Math.sign(ny));
+			if (j >= 0) neighbor = j;
 		}
 		return Math.min(MAP.landAround(map, cell) + WATER.LIP * map.depth, MAP.ground(map, neighbor) - MAP.tiltAt(map, cell));
 	},
@@ -524,10 +524,8 @@ const WATER = {
 			}
 			sample.x += dx;
 			sample.y += dy;
-			if (sample.x < 0) sample.x = 0;
-			else if (sample.x > RIVER.MAP_NX - 1) sample.x = RIVER.MAP_NX - 1;
-			if (sample.y < 0) sample.y = 0;
-			else if (sample.y > RIVER.MAP_NY - 1) sample.y = RIVER.MAP_NY - 1;
+			sample.x = RIVER.boundX(sample.x);
+			sample.y = RIVER.boundY(sample.y);
 		}
 		RIVER.remesh(samples);
 		return reach;
@@ -619,8 +617,8 @@ const WATER = {
 				dx += slide * tx;
 				dy += slide * ty;
 			}
-			sample.x = RIVER.clamp(sample.x + dx, RIVER.MAP_NX - 1);
-			sample.y = RIVER.clamp(sample.y + dy, RIVER.MAP_NY - 1);
+			sample.x = RIVER.boundX(sample.x + dx);
+			sample.y = RIVER.boundY(sample.y + dy);
 		}
 		RIVER.remesh(reach.samples);
 		return reach;

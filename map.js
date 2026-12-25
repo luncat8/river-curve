@@ -25,6 +25,8 @@ const MAP = {
 			ny: h,
 			depth: depth,
 			tilt: 0,
+			wrapX: false,
+			wrapY: false,
 			heights: new Float32Array(size),
 			reserve: new Float32Array(size),
 			// reused by carve/fill so sim steps allocate nothing
@@ -125,16 +127,46 @@ const MAP = {
 		return map.heights[i] + MAP.tiltAt(map, i);
 	},
 
+	// wrapped axes keep live coordinates unwrapped: access folds them home instead of clamping at the border
+	mod(value, size) {
+		const v = value % size;
+		return v < 0 ? v + size : v;
+	},
+
+	coordX(map, x) {
+		return map.wrapX ? MAP.mod(x, map.nx) : x < 0 ? 0 : x > map.nx - 1 ? map.nx - 1 : x;
+	},
+
+	coordY(map, y) {
+		return map.wrapY ? MAP.mod(y, map.ny) : y < 0 ? 0 : y > map.ny - 1 ? map.ny - 1 : y;
+	},
+
+	// cell for an unwrapped integer coordinate, or -1 outside a non-wrapped axis
+	cellAt(map, x, y) {
+		if (!map.wrapX && (x < 0 || x >= map.nx)) return -1;
+		if (!map.wrapY && (y < 0 || y >= map.ny)) return -1;
+		return MAP.mod(x, map.nx) + MAP.mod(y, map.ny) * map.nx;
+	},
+
+	// shortest signed delta on a wrapped axis (minimum image), plain delta otherwise
+	deltaX(map, dx) {
+		return map.wrapX ? dx - map.nx * Math.round(dx / map.nx) : dx;
+	},
+
+	deltaY(map, dy) {
+		return map.wrapY ? dy - map.ny * Math.round(dy / map.ny) : dy;
+	},
+
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid
 	sampleGround(map, x, y) {
 		const nx = map.nx;
 		const ny = map.ny;
-		const cx = x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
-		const cy = y < 0 ? 0 : y > ny - 1 ? ny - 1 : y;
+		const cx = MAP.coordX(map, x);
+		const cy = MAP.coordY(map, y);
 		const x0 = Math.floor(cx);
 		const y0 = Math.floor(cy);
-		const x1 = x0 < nx - 1 ? x0 + 1 : x0;
-		const y1 = y0 < ny - 1 ? y0 + 1 : y0;
+		const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
+		const y1 = y0 < ny - 1 ? y0 + 1 : map.wrapY ? 0 : y0;
 		const fx = cx - x0;
 		const fy = cy - y0;
 		const a = MAP.ground(map, x0 + y0 * nx);
@@ -166,9 +198,13 @@ const MAP = {
 		const y = (i / nx) | 0;
 		let sum = 0;
 		let weight = 0;
-		for (let v = y > 0 ? y - 1 : 0; v <= y + 1 && v < ny; v++) {
-			for (let u = x > 0 ? x - 1 : 0; u <= x + 1 && u < nx; u++) {
-				const j = u + v * nx;
+		for (let dv = -1; dv <= 1; dv++) {
+			const v = y + dv;
+			if (!map.wrapY && (v < 0 || v >= ny)) continue;
+			for (let du = -1; du <= 1; du++) {
+				const u = x + du;
+				if (!map.wrapX && (u < 0 || u >= nx)) continue;
+				const j = MAP.cellAt(map, u, v);
 				if (j === i || !(reserve[j] > 0)) continue;
 				sum += heights[j] * reserve[j];
 				weight += reserve[j];

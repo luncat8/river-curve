@@ -296,4 +296,26 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 		last = range.cmax;
 	}
 }
+// wrapped stations draw clipped home across the seam instead of spilling off the map
+{
+	const wm = makeMap();
+	wm.wrapX = true;
+	const seam = [
+		{ x: 126, y: 10, w: 4, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+		{ x: 128.5, y: 12, w: 4, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+		{ x: 131, y: 14, w: 4, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0 },
+	];
+	const hit = RENDER.probePoint({ map: wm, river: { reaches: [{ samples: seam }] } }, 0.5, 12);
+	assert.ok(hit.near && hit.index === 1, 'probe finds the wrapped station from the west edge');
+	RENDER.layers.banks = true;
+	RENDER.setRiverView('speed');
+	const fit = RENDER.fit(wm);
+	const opStart = calls.ops.length;
+	RENDER.draw({ map: wm, river: { reaches: [{ samples: seam }] } });
+	const ops = calls.ops.slice(opStart);
+	assert.ok(ops.some(o => o.op === 'clip'), 'wrapped river is clipped to the map');
+	const pts = ops.filter(o => o.op === 'move' || o.op === 'line');
+	assert.ok(pts.some(o => o.x >= fit.x && o.x < fit.x + 4 * fit.scale), 'segment past the east edge reappears at the west edge');
+	RENDER.layers.banks = false;
+}
 console.log('render_fixtures=pass');

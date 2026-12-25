@@ -10,6 +10,8 @@ const APP = {
 	depth: 0.05,
 	noise: 0.1,
 	noiseScale: 16,
+	wrapX: false,
+	wrapY: false,
 	tilt: 0.2,
 	// inlet row as a fraction of map height: keeps source off top border
 	SOURCE_DROP: 0.2,
@@ -364,6 +366,32 @@ function setScene(id) {
 	renderDataTab(false);
 }
 
+function syncWrap() {
+	if (APP.map) { APP.map.wrapX = APP.wrapX; APP.map.wrapY = APP.wrapY; }
+	if (APP.pasted && APP.pasted.map) { APP.pasted.map.wrapX = APP.wrapX; APP.pasted.map.wrapY = APP.wrapY; }
+	RIVER.WRAP_X = APP.wrapX;
+	RIVER.WRAP_Y = APP.wrapY;
+}
+
+// turning an axis off clamps unwrapped stations back inside the border; footprints rebuild with the live river
+function applyWrap() {
+	syncWrap();
+	const map = activeMap();
+	const river = activeRiver();
+	if (map && river) {
+		const lists = (river.reaches || []).concat(river.remnants || []);
+		for (const item of lists) {
+			for (const s of (item.samples || [])) {
+				if (!APP.wrapX) s.x = s.x < 0 ? 0 : s.x > map.nx - 1 ? map.nx - 1 : s.x;
+				if (!APP.wrapY) s.y = s.y < 0 ? 0 : s.y > map.ny - 1 ? map.ny - 1 : s.y;
+			}
+		}
+	}
+	if (APP.scene.river && APP.map) {
+		for (const reach of (APP.scene.river.reaches || [])) RIVER.refresh(APP.map, reach, false);
+	}
+}
+
 function buildWorld() {
 	clearPasted();
 	APP.strokes = [];
@@ -377,6 +405,7 @@ function buildWorld() {
 	const drop = preset && preset.drop !== undefined ? preset.drop : APP.SOURCE_DROP;
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
+	syncWrap();
 	const noiseScale = preset && preset.noiseScale !== undefined ? preset.noiseScale : APP.noiseScale;
 	MAP.generate(APP.map, APP.seed, noise, noiseScale);
 	let shapePaths = null;
@@ -475,6 +504,7 @@ function digDrawnIntoSim(button) {
 	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
 	clearPasted();
 	APP.map = nextMap;
+	syncWrap();
 	RIVER.MAP_NX = nextMap.nx;
 	RIVER.MAP_NY = nextMap.ny;
 	BED.dig(APP.map, cells, RIVER.BAND);
@@ -520,6 +550,8 @@ function applyPastedText(text) {
 	if (header.seed !== null) APP.seed = header.seed;
 	if (header.noise !== null) { APP.noise = header.noise; UI.setSliderValue('noise', header.noise); }
 	if (header.noiseScale !== null) { APP.noiseScale = header.noiseScale; UI.setSliderValue('noise-scale', header.noiseScale); }
+	if (header.wrapX !== null) { APP.wrapX = header.wrapX; UI.setCheckboxValue('wrap-x', header.wrapX); }
+	if (header.wrapY !== null) { APP.wrapY = header.wrapY; UI.setCheckboxValue('wrap-y', header.wrapY); }
 	if (header.tilt !== null) { APP.tilt = header.tilt; UI.setSliderValue('tilt', header.tilt); }
 	if (header.depth !== null && header.depth > 0) APP.depth = header.depth;
 	if (header.erodeRate !== null) setLawSlider('erosion-rate', 'ERODE_RATE', header.erodeRate);
@@ -581,12 +613,15 @@ function applyPastedText(text) {
 			if (pMap.heights.length === APP.map.heights.length) pMap.heights.set(APP.map.heights);
 			else MAP.generate(pMap, header.seed !== null ? header.seed : APP.seed, header.noise !== null ? header.noise : APP.noise, header.noiseScale !== null ? header.noiseScale : APP.noiseScale);
 			pMap.tilt = header.tilt !== null ? header.tilt : APP.tilt;
+			pMap.wrapX = APP.wrapX;
+			pMap.wrapY = APP.wrapY;
 			APP.pasted = { map: pMap, river: pastedRiver, liveRiver, header };
 			APP.inlet = null;
 			APP.outlet = null;
 			APP.pinnedNodes = false;
 			setPaused(true);
 			syncPasteUI();
+			applyWrap();
 			rebuildOverlay(true);
 			draw();
 			renderDataTab(false);
@@ -597,6 +632,7 @@ function applyPastedText(text) {
 		const sz = mapSize();
 		if (APP.map.nx !== sz.nx || APP.map.ny !== sz.ny) buildWorld();
 	}
+	applyWrap();
 	rebuildOverlay(false);
 	draw();
 	renderDataTab(false);
@@ -725,6 +761,8 @@ function captureSettings() {
 		ny: m ? m.ny : null,
 		noise: APP.noise,
 		noiseScale: APP.noiseScale,
+		wrapX: APP.wrapX,
+		wrapY: APP.wrapY,
 		tilt: APP.tilt,
 		depth: APP.depth,
 		sourceDrop: APP.SOURCE_DROP,
@@ -962,6 +1000,14 @@ function wire() {
 		id: 'noise-scale', label: 'Noise scale', min: 4, max: 128, step: 1, value: APP.noiseScale,
 		format: v => `${v | 0} c`,
 		onInput: v => { APP.noiseScale = v; buildWorld(); draw(); renderDataTab(false); },
+	});
+	UI.checkbox({
+		id: 'wrap-x', label: 'X-wrap', value: APP.wrapX,
+		onInput: v => { APP.wrapX = v; applyWrap(); draw(); renderDataTab(false); },
+	});
+	UI.checkbox({
+		id: 'wrap-y', label: 'Y-wrap', value: APP.wrapY,
+		onInput: v => { APP.wrapY = v; applyWrap(); draw(); renderDataTab(false); },
 	});
 	UI.slider({
 		id: 'tilt', label: 'Global tilt (±)', min: 0, max: 0.2, step: 0.01, value: APP.tilt,

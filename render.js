@@ -106,6 +106,9 @@ const RENDER = {
 	rowCount: 0,
 	reachFactors: [],
 	lastRange: { cmin: 0, cmax: 1, valid: false },
+	wrapX: false,
+	wrapY: false,
+	shiftScratch: { x: 0, y: 0 },
 	hideTooltipOnce: false,
 
 	init(canvas) {
@@ -145,6 +148,8 @@ const RENDER = {
 		ctx.fillStyle = '#0b1014';
 		ctx.fillRect(0, 0, this.width, this.height);
 		const fit = this.fit(map);
+		this.wrapX = !!map.wrapX;
+		this.wrapY = !!map.wrapY;
 		this.drawMap(ctx, map, fit, !!scene.shore);
 		if (this.layers.grid) this.drawGrid(ctx, fit);
 
@@ -248,8 +253,10 @@ const RENDER = {
 			const samples = reaches[r].samples || [];
 			for (let i = 0; i < samples.length; i++) {
 				const s = samples[i];
-				const dx = s.x - wx;
-				const dy = s.y - wy;
+				let dx = s.x - wx;
+				let dy = s.y - wy;
+				if (map.wrapX) dx -= map.nx * Math.round(dx / map.nx);
+				if (map.wrapY) dy -= map.ny * Math.round(dy / map.ny);
 				const d2 = dx * dx + dy * dy;
 				if (!(d2 < best)) continue;
 				best = d2;
@@ -648,20 +655,91 @@ const RENDER = {
 		}
 	},
 
+	// cells to subtract so a segment midpoint lands home on wrapped axes; scratch result, read before the next call
+	segShift(fit, ax, ay, bx, by) {
+		const s = this.shiftScratch;
+		s.x = this.wrapX ? Math.floor((ax + bx) * 0.5 / (fit.w / fit.scale)) * (fit.w / fit.scale) : 0;
+		s.y = this.wrapY ? Math.floor((ay + by) * 0.5 / (fit.h / fit.scale)) * (fit.h / fit.scale) : 0;
+		return s;
+	},
+
+	clipMap(ctx, fit) {
+		ctx.save();
+		ctx.beginPath();
+		ctx.moveTo(fit.x, fit.y);
+		ctx.lineTo(fit.x + fit.w, fit.y);
+		ctx.lineTo(fit.x + fit.w, fit.y + fit.h);
+		ctx.lineTo(fit.x, fit.y + fit.h);
+		if (typeof ctx.closePath === 'function') ctx.closePath();
+		ctx.clip();
+	},
+
+	// whole-polyline stroke (style set by caller): ghost copies clipped into the map when an axis wraps
+	strokePts(ctx, fit, pts, n) {
+		const wrapX = this.wrapX;
+		const wrapY = this.wrapY;
+		if (!wrapX && !wrapY) {
+			ctx.beginPath();
+			for (let i = 0; i < n; i++) {
+				const sx = fit.x + pts[i].x * fit.scale;
+				const sy = fit.y + pts[i].y * fit.scale;
+				if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+			}
+			ctx.stroke();
+			return;
+		}
+		const nx = fit.w / fit.scale;
+		const ny = fit.h / fit.scale;
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+		for (let i = 0; i < n; i++) {
+			if (pts[i].x < minX) minX = pts[i].x;
+			if (pts[i].x > maxX) maxX = pts[i].x;
+			if (pts[i].y < minY) minY = pts[i].y;
+			if (pts[i].y > maxY) maxY = pts[i].y;
+		}
+		const kx0 = wrapX ? Math.floor(minX / nx) - 1 : 0;
+		const kx1 = wrapX ? Math.floor(maxX / nx) + 1 : 0;
+		const ky0 = wrapY ? Math.floor(minY / ny) - 1 : 0;
+		const ky1 = wrapY ? Math.floor(maxY / ny) + 1 : 0;
+		this.clipMap(ctx, fit);
+		for (let ky = ky0; ky <= ky1; ky++) {
+			for (let kx = kx0; kx <= kx1; kx++) {
+				const ox = -kx * nx * fit.scale;
+				const oy = -ky * ny * fit.scale;
+				ctx.beginPath();
+				for (let i = 0; i < n; i++) {
+					const sx = fit.x + pts[i].x * fit.scale + ox;
+					const sy = fit.y + pts[i].y * fit.scale + oy;
+					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+				}
+				ctx.stroke();
+			}
+		}
+		ctx.restore();
+	},
+
 	drawBankRibbon(ctx, pts, n, colorAtSeg, fit, outline) {
 		if (n < 2) return;
 		const lx = this.bankLX;
 		const ly = this.bankLY;
 		const rx = this.bankRX;
 		const ry = this.bankRY;
+		const wrap = this.wrapX || this.wrapY;
+		if (wrap) this.clipMap(ctx, fit);
 		if (typeof ctx.fill === 'function') {
 			for (let j = 0; j < n - 1; j++) {
 				ctx.fillStyle = colorAtSeg(j);
+				const sh = this.segShift(fit, (lx[j] + lx[j + 1]) * 0.5, (ly[j] + ly[j + 1]) * 0.5, (rx[j] + rx[j + 1]) * 0.5, (ry[j] + ry[j + 1]) * 0.5);
+				const shx = sh.x;
+				const shy = sh.y;
 				ctx.beginPath();
-				ctx.moveTo(fit.x + lx[j] * fit.scale, fit.y + ly[j] * fit.scale);
-				ctx.lineTo(fit.x + lx[j + 1] * fit.scale, fit.y + ly[j + 1] * fit.scale);
-				ctx.lineTo(fit.x + rx[j + 1] * fit.scale, fit.y + ry[j + 1] * fit.scale);
-				ctx.lineTo(fit.x + rx[j] * fit.scale, fit.y + ry[j] * fit.scale);
+				ctx.moveTo(fit.x + (lx[j] - shx) * fit.scale, fit.y + (ly[j] - shy) * fit.scale);
+				ctx.lineTo(fit.x + (lx[j + 1] - shx) * fit.scale, fit.y + (ly[j + 1] - shy) * fit.scale);
+				ctx.lineTo(fit.x + (rx[j + 1] - shx) * fit.scale, fit.y + (ry[j + 1] - shy) * fit.scale);
+				ctx.lineTo(fit.x + (rx[j] - shx) * fit.scale, fit.y + (ry[j] - shy) * fit.scale);
 				if (typeof ctx.closePath === 'function') ctx.closePath();
 				ctx.fill();
 			}
@@ -670,22 +748,37 @@ const RENDER = {
 			ctx.strokeStyle = outline;
 			ctx.lineWidth = 1;
 			ctx.beginPath();
-			for (let i = 0; i < n; i++) {
-				const sx = fit.x + lx[i] * fit.scale;
-				const sy = fit.y + ly[i] * fit.scale;
-				if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-			}
-			for (let i = 0; i < n; i++) {
-				const sx = fit.x + rx[i] * fit.scale;
-				const sy = fit.y + ry[i] * fit.scale;
-				if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+			if (wrap) {
+				for (let j = 0; j < n - 1; j++) {
+					const sh = this.segShift(fit, (lx[j] + lx[j + 1]) * 0.5, (ly[j] + ly[j + 1]) * 0.5, (rx[j] + rx[j + 1]) * 0.5, (ry[j] + ry[j + 1]) * 0.5);
+					const shx = sh.x;
+					const shy = sh.y;
+					ctx.moveTo(fit.x + (lx[j] - shx) * fit.scale, fit.y + (ly[j] - shy) * fit.scale);
+					ctx.lineTo(fit.x + (lx[j + 1] - shx) * fit.scale, fit.y + (ly[j + 1] - shy) * fit.scale);
+					ctx.moveTo(fit.x + (rx[j] - shx) * fit.scale, fit.y + (ry[j] - shy) * fit.scale);
+					ctx.lineTo(fit.x + (rx[j + 1] - shx) * fit.scale, fit.y + (ry[j + 1] - shy) * fit.scale);
+				}
+			} else {
+				for (let i = 0; i < n; i++) {
+					const sx = fit.x + lx[i] * fit.scale;
+					const sy = fit.y + ly[i] * fit.scale;
+					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+				}
+				for (let i = 0; i < n; i++) {
+					const sx = fit.x + rx[i] * fit.scale;
+					const sy = fit.y + ry[i] * fit.scale;
+					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+				}
 			}
 			ctx.stroke();
 		}
+		if (wrap) ctx.restore();
 	},
 
 	drawArrows(ctx, pts, n, fit, reversed, spacing, color) {
 		if (n < 2) return;
+		const wrap = this.wrapX || this.wrapY;
+		if (wrap) this.clipMap(ctx, fit);
 		ctx.strokeStyle = color;
 		ctx.lineWidth = 1.5;
 		ctx.beginPath();
@@ -697,8 +790,11 @@ const RENDER = {
 			if (!(seg > 0.5)) continue;
 			while (acc <= seg) {
 				const t = acc / seg;
-				const sx = fit.x + (a.x + (b.x - a.x) * t) * fit.scale;
-				const sy = fit.y + (a.y + (b.y - a.y) * t) * fit.scale;
+				const pxw = a.x + (b.x - a.x) * t;
+				const pyw = a.y + (b.y - a.y) * t;
+				const sh = this.segShift(fit, pxw, pyw, pxw, pyw);
+				const sx = fit.x + (pxw - sh.x) * fit.scale;
+				const sy = fit.y + (pyw - sh.y) * fit.scale;
 				const ang = Math.atan2(b.y - a.y, b.x - a.x) + (reversed ? Math.PI : 0);
 				const sz = 5;
 				ctx.moveTo(sx - Math.cos(ang - 0.55) * sz, sy - Math.sin(ang - 0.55) * sz);
@@ -709,6 +805,7 @@ const RENDER = {
 			acc -= seg;
 		}
 		ctx.stroke();
+		if (wrap) ctx.restore();
 	},
 
 	drawRemnants(ctx, river, fit) {
@@ -726,13 +823,7 @@ const RENDER = {
 				if (typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);
 				ctx.strokeStyle = 'rgba(196, 150, 104, 0.78)';
 				ctx.lineWidth = 1.5;
-				ctx.beginPath();
-				for (let i = 0; i < sm.length; i++) {
-					const sx = fit.x + sm[i].x * fit.scale;
-					const sy = fit.y + sm[i].y * fit.scale;
-					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-				}
-				ctx.stroke();
+				this.strokePts(ctx, fit, sm, sm.length);
 				ctx.restore();
 			}
 		}
@@ -836,28 +927,29 @@ const RENDER = {
 					if (reach.closed && typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);
 					ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
 					ctx.lineWidth = 1;
-					ctx.beginPath();
-					for (let i = 0; i < pts.length; i++) {
-						const sx = fit.x + pts[i].x * fit.scale;
-						const sy = fit.y + pts[i].y * fit.scale;
-						if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-					}
-					ctx.stroke();
+					this.strokePts(ctx, fit, pts, pts.length);
 					ctx.restore();
 				}
 			} else if (this.layers.center) {
+				const wrapSegs = this.wrapX || this.wrapY;
+				if (wrapSegs) this.clipMap(ctx, fit);
 				for (let j = 1; j < sm.length; j++) {
 					ctx.strokeStyle = segColor(j - 1);
 					ctx.lineWidth = 2;
+					const sh = this.segShift(fit, sm[j - 1].x, sm[j - 1].y, sm[j].x, sm[j].y);
+					const shx = sh.x;
+					const shy = sh.y;
 					ctx.beginPath();
-					ctx.moveTo(fit.x + sm[j - 1].x * fit.scale, fit.y + sm[j - 1].y * fit.scale);
-					ctx.lineTo(fit.x + sm[j].x * fit.scale, fit.y + sm[j].y * fit.scale);
+					ctx.moveTo(fit.x + (sm[j - 1].x - shx) * fit.scale, fit.y + (sm[j - 1].y - shy) * fit.scale);
+					ctx.lineTo(fit.x + (sm[j].x - shx) * fit.scale, fit.y + (sm[j].y - shy) * fit.scale);
 					ctx.stroke();
 				}
+				if (wrapSegs) ctx.restore();
 			}
 			if (this.layers.arrows) this.drawArrows(ctx, pts, pts.length, fit, false, 64, 'rgba(12, 22, 32, 0.72)');
 			if (this.layers.labels) {
-				this.drawHaloText(ctx, `r${r}${reach.closed ? ' closed' : ''}`, fit.x + sm[0].x * fit.scale + 5, fit.y + sm[0].y * fit.scale - 5);
+				const sh0 = this.segShift(fit, sm[0].x, sm[0].y, sm[0].x, sm[0].y);
+				this.drawHaloText(ctx, `r${r}${reach.closed ? ' closed' : ''}`, fit.x + (sm[0].x - sh0.x) * fit.scale + 5, fit.y + (sm[0].y - sh0.y) * fit.scale - 5);
 			}
 		}
 	},
@@ -872,13 +964,7 @@ const RENDER = {
 			if (!st.pts || st.pts.length < 2) continue;
 			ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
 			ctx.lineWidth = Math.max(2, st.W * fit.scale * this.layers.widthScale);
-			ctx.beginPath();
-			for (let i = 0; i < st.pts.length; i++) {
-				const sx = fit.x + st.pts[i].x * fit.scale;
-				const sy = fit.y + st.pts[i].y * fit.scale;
-				if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-			}
-			ctx.stroke();
+			this.strokePts(ctx, fit, st.pts, st.pts.length);
 		}
 
 		const g = overlay.graph;
@@ -956,14 +1042,16 @@ const RENDER = {
 
 			ctx.save();
 			if (!e.active && g.ok) ctx.globalAlpha = 0.42;
+			if (this.wrapX || this.wrapY) this.clipMap(ctx, fit);
 			if (this.layers.flowWidth && sol && e.active) {
 				const lw = 3 + 12 * (sol.Q[ei] / (sol.Qmax || 1));
 				for (let j = 0; j < pts.length - 1; j++) {
 					ctx.strokeStyle = edgeColor(j);
 					ctx.lineWidth = lw;
+					const sh = this.segShift(fit, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y);
 					ctx.beginPath();
-					ctx.moveTo(fit.x + pts[j].x * fit.scale, fit.y + pts[j].y * fit.scale);
-					ctx.lineTo(fit.x + pts[j + 1].x * fit.scale, fit.y + pts[j + 1].y * fit.scale);
+					ctx.moveTo(fit.x + (pts[j].x - sh.x) * fit.scale, fit.y + (pts[j].y - sh.y) * fit.scale);
+					ctx.lineTo(fit.x + (pts[j + 1].x - sh.x) * fit.scale, fit.y + (pts[j + 1].y - sh.y) * fit.scale);
 					ctx.stroke();
 				}
 			} else if (e.origin === 'reach' && e.wPts && this.layers.banks) {
@@ -974,20 +1062,15 @@ const RENDER = {
 				if (this.layers.banks) {
 					ctx.strokeStyle = 'rgba(200, 224, 245, 0.45)';
 					ctx.lineWidth = lw + 2;
-					ctx.beginPath();
-					for (let i = 0; i < pts.length; i++) {
-						const sx = fit.x + pts[i].x * fit.scale;
-						const sy = fit.y + pts[i].y * fit.scale;
-						if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-					}
-					ctx.stroke();
+					this.strokePts(ctx, fit, pts, pts.length);
 				}
 				for (let j = 0; j < pts.length - 1; j++) {
 					ctx.strokeStyle = edgeColor(j);
 					ctx.lineWidth = lw;
+					const sh = this.segShift(fit, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y);
 					ctx.beginPath();
-					ctx.moveTo(fit.x + pts[j].x * fit.scale, fit.y + pts[j].y * fit.scale);
-					ctx.lineTo(fit.x + pts[j + 1].x * fit.scale, fit.y + pts[j + 1].y * fit.scale);
+					ctx.moveTo(fit.x + (pts[j].x - sh.x) * fit.scale, fit.y + (pts[j].y - sh.y) * fit.scale);
+					ctx.lineTo(fit.x + (pts[j + 1].x - sh.x) * fit.scale, fit.y + (pts[j + 1].y - sh.y) * fit.scale);
 					ctx.stroke();
 				}
 			}
@@ -995,14 +1078,9 @@ const RENDER = {
 				if ((e.closed || e.selfLoop) && typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);
 				ctx.strokeStyle = 'rgba(0, 0, 0, 0.38)';
 				ctx.lineWidth = 1;
-				ctx.beginPath();
-				for (let i = 0; i < pts.length; i++) {
-					const sx = fit.x + pts[i].x * fit.scale;
-					const sy = fit.y + pts[i].y * fit.scale;
-					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-				}
-				ctx.stroke();
+				this.strokePts(ctx, fit, pts, pts.length);
 			}
+			if (this.wrapX || this.wrapY) ctx.restore();
 			ctx.restore();
 
 			if (this.layers.arrows && !e.selfLoop && e.active && sol && sol.Q[ei] > zeroQ && sol.dir[ei]) {
@@ -1020,15 +1098,17 @@ const RENDER = {
 						? `${e.name}: ${BALANCE.fmtSigned(overlay.solRepo.Q[ei] - overlay.solDraw.Q[ei])}`
 						: `${e.name}: ${fmt(sol.Q[ei])}`;
 				}
-				this.drawHaloText(ctx, tag, fit.x + mp.x * fit.scale + 6, fit.y + mp.y * fit.scale - 6);
+				const shMp = this.segShift(fit, mp.x, mp.y, mp.x, mp.y);
+				this.drawHaloText(ctx, tag, fit.x + (mp.x - shMp.x) * fit.scale + 6, fit.y + (mp.y - shMp.y) * fit.scale - 6);
 			}
 		}
 
 		if (this.layers.nodes && g.ok && typeof NETWORK !== 'undefined') {
 			for (const v of NETWORK.visibleNodes(g)) {
 				if (v === g.nIn || v === g.nOut) continue;
-				const sx = fit.x + g.nodes[v].x * fit.scale;
-				const sy = fit.y + g.nodes[v].y * fit.scale;
+				const shNode = this.segShift(fit, g.nodes[v].x, g.nodes[v].y, g.nodes[v].x, g.nodes[v].y);
+				const sx = fit.x + (g.nodes[v].x - shNode.x) * fit.scale;
+				const sy = fit.y + (g.nodes[v].y - shNode.y) * fit.scale;
 				if (typeof ctx.arc === 'function') {
 					ctx.fillStyle = '#0f161e';
 					ctx.strokeStyle = '#64c8ff';

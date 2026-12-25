@@ -40,9 +40,13 @@ const BED = {
 			let best = -1;
 			let lowest = here;
 			for (let k = 0; k < BED.NEIGHBORS.length; k += 2) {
-				const x = cx + BED.NEIGHBORS[k];
+				let x = cx + BED.NEIGHBORS[k];
 				const y = cy + BED.NEIGHBORS[k + 1];
-				if (x < 0 || x >= nx || y < 0 || y >= ny) continue;
+				if (x < 0 || x >= nx) {
+					if (!map.wrapX) continue;
+					x = MAP.mod(x, nx);
+				}
+				if (y < 0 || y >= ny) continue;
 				const g = MAP.ground(map, x + y * nx);
 				if (g < lowest) {
 					lowest = g;
@@ -51,6 +55,7 @@ const BED = {
 			}
 			if (best >= 0) {
 				cx += BED.NEIGHBORS[best];
+				if (map.wrapX) cx = MAP.mod(cx, nx);
 				cy += BED.NEIGHBORS[best + 1];
 				if (!seen[cx + cy * nx]) add(cx, cy);
 				continue;
@@ -58,9 +63,11 @@ const BED = {
 			const target = BED.lowerTarget(map, seen, cx, cy);
 			const tx = target.x;
 			const ty = target.y;
-			const steps = Math.max(Math.abs(tx - cx), Math.abs(ty - cy));
+			const txu = cx + MAP.deltaX(map, tx - cx);
+			const steps = Math.max(Math.abs(txu - cx), Math.abs(ty - cy));
 			for (let s = 1; s <= steps; s++) {
-				const x = Math.round(cx + (tx - cx) * s / steps);
+				let x = Math.round(cx + (txu - cx) * s / steps);
+				if (map.wrapX) x = MAP.mod(x, nx);
 				const y = Math.round(cy + (ty - cy) * s / steps);
 				if (!seen[x + y * nx]) add(x, y);
 			}
@@ -81,10 +88,11 @@ const BED = {
 		let best = Infinity;
 		for (let y = cy; y < ny; y++) {
 			for (let x = 0; x < nx; x++) {
-				const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+				const dx = MAP.deltaX(map, x - cx);
+				const d = dx * dx + (y - cy) * (y - cy);
 				if (d >= best) continue;
 				if (!(MAP.ground(map, x + y * nx) < level)) continue;
-				if (!BED.lineClear(seen, nx, cx, cy, x, y)) continue;
+				if (!BED.lineClear(map, seen, cx, cy, x, y)) continue;
 				best = d;
 				out.x = x;
 				out.y = y;
@@ -93,10 +101,13 @@ const BED = {
 		return out;
 	},
 
-	lineClear(seen, nx, x0, y0, x1, y1) {
-		const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+	lineClear(map, seen, x0, y0, x1, y1) {
+		const nx = map.nx;
+		const dx = MAP.deltaX(map, x1 - x0);
+		const steps = Math.max(Math.abs(dx), Math.abs(y1 - y0));
 		for (let s = 1; s < steps; s++) {
-			const x = Math.round(x0 + (x1 - x0) * s / steps);
+			let x = Math.round(x0 + dx * s / steps);
+			if (map.wrapX) x = MAP.mod(x, nx);
 			const y = Math.round(y0 + (y1 - y0) * s / steps);
 			if (seen[x + y * nx]) return false;
 		}
@@ -197,16 +208,14 @@ const BED = {
 			const x = i % nx;
 			const y = (i / nx) | 0;
 			const bed = beds[k];
-			const y0 = y - reach < 0 ? 0 : y - reach;
-			const y1 = y + reach >= ny ? ny - 1 : y + reach;
-			for (let yy = y0; yy <= y1; yy++) {
+			for (let yy = y - reach; yy <= y + reach; yy++) {
 				const dy = yy - y;
-				const row = yy * nx;
-				for (let xx = x - reach < 0 ? 0 : x - reach, end = x + reach >= nx ? nx - 1 : x + reach; xx <= end; xx++) {
+				for (let xx = x - reach; xx <= x + reach; xx++) {
 					const dx = xx - x;
 					const d = dx * dx + dy * dy;
 					if (d > band * band) continue;
-					const j = row + xx;
+					const j = MAP.cellAt(map, xx, yy);
+					if (j < 0) continue;
 					if (d < dist[j]) {
 						dist[j] = d;
 						near[j] = bed;

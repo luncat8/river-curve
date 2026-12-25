@@ -13,7 +13,7 @@ const REPORT = {
 		const lines = [];
 		lines.push(`sim speed=${state.speed} paused=${state.paused} steps=${state.steps} dt=${state.dt}`);
 		const sizeStr = state.nx > 0 && state.ny > 0 ? ` size=${state.nx}x${state.ny}` : '';
-		lines.push(`world scene=${state.scene}${sizeStr} seed=${state.seed} noise=${state.noise.toFixed(2)} noiseScale=${state.noiseScale > 0 ? state.noiseScale : 16} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
+		lines.push(`world scene=${state.scene}${sizeStr} seed=${state.seed} noise=${state.noise.toFixed(2)} noiseScale=${state.noiseScale > 0 ? state.noiseScale : 16} wrapX=${state.wrapX ? 1 : 0} wrapY=${state.wrapY ? 1 : 0} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
 		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} depositTurn=${state.depositTurn.toFixed(3)} curvKnee=${state.curvKnee.toFixed(3)} curvScale=${state.curvScale.toFixed(3)} source=${state.sourceSediment.toFixed(2)} loop=${state.recycle ? 1 : 0} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
 		if (state.collapseLen !== undefined) {
 			lines.push(`loops len=${state.collapseLen} merge=${state.collapseMerge} rad=${state.collapseRadius} dryOnly=${state.shrinkDryOnly ? 1 : 0} shrink=${state.shrinkRate} byDt=${state.shrinkByDt ? 1 : 0} shrinkMax=${state.shrinkMax} linger=${state.collapseLinger} kinkGuard=${state.closedKinkGuard ? 1 : 0} kinkScale=${state.closedKinkScale} widthEase=${state.widthSeedBlend}`);
@@ -208,7 +208,7 @@ const REPORT = {
 	parseHeader(text) {
 		const h = {
 			speed: null, paused: null, steps: null, dt: null,
-			scene: null, size: null, nx: null, ny: null, seed: null, noise: null, noiseScale: null, tilt: null, depth: null, sourceDrop: null,
+			scene: null, size: null, nx: null, ny: null, seed: null, noise: null, noiseScale: null, wrapX: null, wrapY: null, tilt: null, depth: null, sourceDrop: null,
 			q: null, n: null, wMean: null, erodeRate: null, bendDriveScale: null,
 			bendDepositScale: null, curvKnee: null, curvScale: null, sourceSediment: null,
 			recycle: null, capacity: null, depositRate: null,
@@ -238,6 +238,10 @@ const REPORT = {
 				set('seed', REPORT.parseKeyNum(line, 'seed'));
 				set('noise', REPORT.parseKeyNum(line, 'noise'));
 				set('noiseScale', REPORT.parseKeyNum(line, 'noiseScale'));
+				const wx = REPORT.parseKeyNum(line, 'wrapX');
+				if (wx !== null) set('wrapX', wx !== 0);
+				const wy = REPORT.parseKeyNum(line, 'wrapY');
+				if (wy !== null) set('wrapY', wy !== 0);
 				set('tilt', REPORT.parseKeyNum(line, 'tilt'));
 				set('depth', REPORT.parseKeyNum(line, 'depth'));
 				set('sourceDrop', REPORT.parseKeyNum(line, 'sourceDrop'));

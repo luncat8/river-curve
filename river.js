@@ -26,6 +26,8 @@ const RIVER = {
 	create(map, path) {
 		RIVER.MAP_NX = map.nx;
 		RIVER.MAP_NY = map.ny;
+		RIVER.WRAP_X = !!map.wrapX;
+		RIVER.WRAP_Y = !!map.wrapY;
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
 		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
@@ -37,6 +39,15 @@ const RIVER = {
 
 	clamp(value, max) {
 		return value < 0 ? 0 : value > max ? max : value;
+	},
+
+	// live stations stay unwrapped on a wrapped axis and cross to the other side; the other axis keeps the border
+	boundX(value) {
+		return RIVER.WRAP_X ? value : RIVER.clamp(value, RIVER.MAP_NX - 1);
+	},
+
+	boundY(value) {
+		return RIVER.WRAP_Y ? value : RIVER.clamp(value, RIVER.MAP_NY - 1);
 	},
 
 	straightPath(map) {
@@ -56,6 +67,8 @@ const RIVER = {
 			px[k] = path[k] % map.nx;
 			py[k] = (path[k] / map.nx) | 0;
 		}
+		if (map.wrapX) for (let k = 1; k < count; k++) px[k] -= map.nx * Math.round((px[k] - px[k - 1]) / map.nx);
+		if (map.wrapY) for (let k = 1; k < count; k++) py[k] -= map.ny * Math.round((py[k] - py[k - 1]) / map.ny);
 		const raw = RIVER.resample(px, py, count);
 		for (let pass = 0; pass < RIVER.SMOOTH_PASSES; pass++) {
 			RIVER.smoothArray(raw.x);
@@ -82,8 +95,8 @@ const RIVER = {
 			const tx = len > 1e-12 ? (poly.x[b] - poly.x[a]) / len : 0;
 			const ty = len > 1e-12 ? (poly.y[b] - poly.y[a]) / len : 1;
 			const offset = RIVER.SEED_AMPLITUDE * Math.sin(2 * Math.PI * arc / RIVER.SEED_WAVELENGTH);
-			x[i] = RIVER.clamp(poly.x[i] - ty * offset, RIVER.MAP_NX - 1);
-			y[i] = RIVER.clamp(poly.y[i] + tx * offset, RIVER.MAP_NY - 1);
+			x[i] = RIVER.boundX(poly.x[i] - ty * offset);
+			y[i] = RIVER.boundY(poly.y[i] + tx * offset);
 		}
 		return RIVER.resample(x, y, n);
 	},
@@ -204,6 +217,8 @@ const RIVER = {
 
 	MAP_NX: MAP.NX,
 	MAP_NY: MAP.NY,
+	WRAP_X: false,
+	WRAP_Y: false,
 	// One bounded c52-style pass keeps every span inside [0.5, 1.5] x SAMPLE_SPACING: a long
 	// span gains a station at a bounded cubic midpoint, a short span folds one away. Neither
 	// operation moves any other station, so bends are never re-interpolated and no feature is
@@ -426,8 +441,8 @@ const RIVER = {
 			ox *= limit / offset;
 			oy *= limit / offset;
 		}
-		const mx = RIVER.clamp((a.x + b.x) * 0.5 + ox, RIVER.MAP_NX - 1);
-		const my = RIVER.clamp((a.y + b.y) * 0.5 + oy, RIVER.MAP_NY - 1);
+		const mx = RIVER.boundX((a.x + b.x) * 0.5 + ox);
+		const my = RIVER.boundY((a.y + b.y) * 0.5 + oy);
 		const v = RIVER.section(mx, my);
 		v.w = (a.w + b.w) * 0.5;
 		v.wRef = (a.wRef + b.wRef) * 0.5;
@@ -556,6 +571,8 @@ const RIVER = {
 		if (map && map.nx > 0 && map.ny > 0) {
 			RIVER.MAP_NX = map.nx;
 			RIVER.MAP_NY = map.ny;
+			RIVER.WRAP_X = !!map.wrapX;
+			RIVER.WRAP_Y = !!map.wrapY;
 		}
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
@@ -782,10 +799,10 @@ const RIVER = {
 			if (py < minY) minY = py;
 			if (py > maxY) maxY = py;
 		}
-		const x0 = Math.max(0, Math.floor(minX - 0.5));
-		const x1 = Math.min(map.nx - 1, Math.ceil(maxX + 0.5));
-		const y0 = Math.max(0, Math.floor(minY - 0.5));
-		const y1 = Math.min(map.ny - 1, Math.ceil(maxY + 0.5));
+		const x0 = Math.floor(minX - 0.5);
+		const x1 = Math.ceil(maxX + 0.5);
+		const y0 = Math.floor(minY - 0.5);
+		const y1 = Math.ceil(maxY + 0.5);
 		const mark = RIVER.mark;
 		const stamp = RIVER.stamp;
 		for (let y = y0; y <= y1; y++) {
@@ -797,7 +814,8 @@ const RIVER = {
 				if (l < -h - 0.75 || l > h + 0.75 || m < -0.75 || m > depth + 0.75) continue;
 				const area = RIVER.overlapArea(x, y, bx, by, tx, ty, ux, uy, h, depth);
 				if (!(area > 1e-5)) continue;
-				const cell = x + y * map.nx;
+				const cell = MAP.cellAt(map, x, y);
+				if (cell < 0) continue;
 				if (skipMarked && mark && mark[cell] === stamp) continue;
 				if (fp.n >= RIVER.FP_CAP) return fp;
 				fp.cells[fp.n] = cell;
