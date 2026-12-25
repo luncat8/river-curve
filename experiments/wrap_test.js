@@ -129,8 +129,12 @@ RIVER.WRAP_X = false;
 	const felt = MAP.flowGround(seam, 3, 7, 0) - MAP.flowGround(seam, 3, 0, 1);
 	const tiltSlope = 2 * 0.1 / 7;
 	close(felt, 0.04 + tiltSlope, 'seam drop includes the heightmap slope and the tilt', 1e-9);
-	const next = MAP.flowGround(seam, 3, 7, 1) - MAP.flowGround(seam, 3, 0, 1);
-	close(next, felt, 'the next lap drops by the same border step', 1e-9);
+	// the whole lap is shifted, not just its first row: a continuation that only lowered
+	// row 0 would climb straight back to the high top and pool there instead of flowing
+	const lapDrop = MAP.flowGround(seam, 3, 0, 0) - MAP.flowGround(seam, 3, 0, 1);
+	close(MAP.flowGround(seam, 3, 3, 1), MAP.sampleGround(seam, 3, 3) - lapDrop, 'lap shift applies below the top row too', 1e-9);
+	const next = MAP.flowGround(seam, 3, 7, 1) - MAP.flowGround(seam, 3, 0, 2);
+	close(next, felt, 'the next lap entry falls below the lap bottom by the same border step', 1e-9);
 	seam.wrapY = false;
 	close(MAP.flowGround(seam, 3, 7.75, 1), MAP.sampleGround(seam, 3, 7), 'unwrapped flow ground ignores the lap');
 }
@@ -158,7 +162,11 @@ const waterOn = river => {
 	WATER.ledger.load0 += 1;
 	const sum0 = waterOn(river);
 	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-	assert.equal(river.reaches.length, 1, 'a top-starting channel needs no conduit');
+	assert.equal(river.reaches.length, 1, 'a top-starting channel wraps inside its own reach');
+	assert.equal(reach.samples[0].lap, 1, 'the wrapped head reads one lap down');
+	assert.ok(reach.samples[0].ground < MAP.sampleGround(map, reach.samples[0].x, reach.samples[0].y), 'head sits below the plain top tile');
+	const mx = reach.samples[n - 1].x;
+	assert.ok(MAP.flowGround(map, mx, 0, 2) < MAP.flowGround(map, mx, map.ny - 1, 1), 'next lap entry still falls below the lap bottom');
 	assert.ok(reach.wrapIn > 0, 'mouth water is moved onto the top station');
 	assert.ok(reach.samples[0].qBase > q0, 'the top station carries the re-entered water plus the source');
 	for (let t = 0; t < 600; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
@@ -190,7 +198,8 @@ const waterOn = river => {
 	close(reach.samples[n - 1].qBase, reach.discharge, 'unwrapped mouth leaves at the source discharge');
 }
 
-// source below the top band: the exit is moved to y=0 and a conduit carries it down, one lap lower
+// source below the top: the exit water re-enters at y=0 as the head of the same reach,
+// one lap down, and glides down the top strip into the channel — no separate conduit pool
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -199,7 +208,7 @@ const waterOn = river => {
 	map.wrapY = true;
 	const river = RIVER.create(map, BED.generate(map, 8, 8, RIVER.BAND));
 	const host = river.reaches[0];
-	assert.ok(host.samples[0].y > RIVER.WRAP_BAND, 'fixture source sits below the top band');
+	assert.ok(host.samples[0].y > 1, 'fixture source sits below the top row');
 	assert.ok(RIVER.bottomExit(map, host), 'fixture mouth leaves the bottom of the canvas');
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -207,20 +216,28 @@ const waterOn = river => {
 	WATER.ledger.load0 += 1;
 	const sum0 = waterOn(river);
 	const q0 = host.discharge;
+	const mouthPlain = MAP.sampleGround(map, host.samples[host.samples.length - 1].x, host.samples[host.samples.length - 1].y);
 	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-	const conduit = river.reaches.find(r => r.wrapConduit);
-	assert.ok(conduit, 'a top conduit is opened for a channel that does not start at the top');
-	assert.equal(conduit.samples[0].y, 0, 'conduit enters at the top of the map');
-	assert.equal(conduit.samples[0].lap, 1, 'conduit is the next lap, not the high top');
-	assert.ok(conduit.samples[0].ground < host.samples[host.samples.length - 1].ground, 'entry sits below the exit');
-	assert.ok(conduit.discharge > 0 && host.wrapIn === conduit.discharge, 'the water that left is the conduit inflow');
+	assert.equal(river.reaches.length, 1, 'wrapped water stays in the host reach');
+	const seg = host.samples.filter(s => s.wrapSeg);
+	assert.ok(seg.length > 0, 'a top segment is prepended to the channel');
+	assert.equal(host.samples[0].y, 0, 'segment enters at the top of the map');
+	assert.equal(host.samples[0].lap, 1, 'segment is the next lap, not the high top');
+	const segHead = host.samples[seg.length];
+	assert.equal(segHead.lap, 1, 'the channel head the segment feeds is one lap down too');
+	assert.ok(host.samples[0].ground < mouthPlain, 'entry sits below the plain-tile bottom it came from');
+	assert.ok(host.samples[0].ground > host.samples[host.samples.length - 1].ground, 'entry stands above the lap bottom it flows to');
+	assert.ok(seg[seg.length - 1].ground < host.samples[0].ground, 'segment falls toward the channel head');
+	assert.ok(host.wrapIn > 0, 'mouth discharge is fed back at the top');
 	assert.equal(host.discharge, q0, 're-entry does not rewrite the user source');
-	assert.ok(conduit.samples[0].load > 0, 'mouth sediment is moved to the top with the water');
+	assert.ok(host.samples[0].load > 0, 'mouth sediment is moved to the top with the water');
 	for (let t = 0; t < 500; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
+	for (const s of host.samples) assert.ok(s.qBase > 0, 'every station carries the circulating flow, segment included');
+	assert.ok(host.samples[host.samples.length - 1].qBase > q0, 'mouth carries more than the source alone');
 	assert.ok(waterOn(river) > 2 * sum0, `water on the map grows while the source is on: ${sum0} -> ${waterOn(river)}`);
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'conduit export stays on the map');
-	assert.ok(Math.abs(led.residual) < 1e-6, `conduit ledger closes: ${led.residual}`);
+	assert.equal(led.exported, 0, 'wrapped export stays on the map');
+	assert.ok(Math.abs(led.residual) < 1e-6, `wrapped ledger closes: ${led.residual}`);
 	const held = waterOn(river);
 	RIVER.setReachQ(map, host, 0);
 	for (let t = 0; t < 300; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
@@ -228,7 +245,8 @@ const waterOn = river => {
 	assert.ok(waterOn(river) < held * 1.15, 'source zero stops the growth');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
-	assert.equal(river.reaches.filter(r => r.wrapConduit).length, 0, 'turning wrap off removes the conduit');
+	assert.equal(host.samples.filter(s => s.wrapSeg).length, 0, 'turning wrap off removes the segment');
+	assert.ok(host.samples.every(s => !(s.lap > 0)), 'turning wrap off restores the plain tile');
 	RIVER.WRAP_Y = false;
 }
 

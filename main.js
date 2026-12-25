@@ -578,7 +578,7 @@ function applyPastedText(text) {
 		UI.setSliderValue('discharge', header.q);
 		if (!parsed.length && APP.scene.river) {
 			for (const reach of APP.scene.river.reaches) {
-				if (!reach.closed && !reach.wrapConduit) RIVER.setReachQ(APP.map, reach, header.q);
+				if (!reach.closed) RIVER.setReachQ(APP.map, reach, header.q);
 			}
 		}
 	}
@@ -923,7 +923,7 @@ function wire() {
 		format: v => v.toFixed(3),
 		onInput: v => {
 			for (const reach of APP.scene.river.reaches) {
-				if (!reach.closed && !reach.wrapConduit) RIVER.setReachQ(APP.map, reach, v);
+				if (!reach.closed) RIVER.setReachQ(APP.map, reach, v);
 			}
 			refreshView();
 		},

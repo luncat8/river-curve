@@ -463,6 +463,9 @@ const RIVER = {
 		v.settled = (a.settled + b.settled) * 0.5;
 		v.slope = (a.slope + b.slope) * 0.5;
 		v.lap = a.lap || b.lap || 0;
+		v.wrapSeg = !!(a.wrapSeg || b.wrapSeg);
+		v.drop = a.drop !== undefined ? a.drop : b.drop;
+		v.t01 = ((a.t01 || 0) + (b.t01 || 0)) * 0.5;
 		v.joint = false;
 		v.bond = undefined;
 		const dMid = Math.hypot(mx - a.x, my - a.y);
@@ -548,7 +551,7 @@ const RIVER = {
 		const n = samples.length;
 		if (!n) return;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		const hasHead = reach.closed || reach.routeQ !== undefined || head > 0 || reach.wrapIn > 0 || reach.wrapConduit;
+		const hasHead = reach.closed || reach.routeQ !== undefined || head > 0 || reach.wrapIn > 0;
 		const easing = reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1;
 		const doWidth = !!(respondWidth && hasHead && !easing);
 		const sReach = doWidth ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
@@ -583,17 +586,15 @@ const RIVER = {
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
 		// FLOWGRAPH owns q at the junction stations of a reach it routed.
-		// wrapIn is water that left the bottom of the map and is continuing from the top;
-		// a conduit carries that water even where its own head is flat.
+		// wrapIn is water that left the bottom of the map and is continuing from the top,
+		// fed back even where the reach's own head is flat.
 		const extra = reach.wrapIn > 0 ? reach.wrapIn : 0;
-		const sourceQ = reach.wrapConduit
-			? (reach.discharge > 0 ? reach.discharge : 0)
-			: (head > 0 && reach.discharge > 0 ? reach.discharge : 0);
+		const sourceQ = head > 0 && reach.discharge > 0 ? reach.discharge : 0;
 		const qIn = sourceQ + extra;
 		if (n > 0 && reach.routeQ === undefined) {
 			if (!reach.qSeeded) {
 				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
-			} else if (!reach.closed && !(head > 0) && !(extra > 0) && !reach.wrapConduit) {
+			} else if (!reach.closed && !(head > 0) && !(extra > 0)) {
 				for (let i = 0; i < n; i++) samples[i].qBase = 0;
 			} else {
 				samples[0].qBase = qIn;
@@ -642,7 +643,7 @@ const RIVER = {
 	// WATER.advectFlow carries the change downstream. Pieces without a spring get their water
 	// from FLOWGRAPH and never become sources of their own.
 	setReachQ(map, reach, q) {
-		if (!reach || !FLOWGRAPH.isSpring(reach) || reach.wrapConduit) return reach;
+		if (!reach || !FLOWGRAPH.isSpring(reach)) return reach;
 		const nextQ = q > 0 ? q : 0;
 		reach.discharge = nextQ;
 		const samples = reach.samples;
@@ -726,119 +727,135 @@ const RIVER = {
 	// seed meander can nudge a pinned end by SEED_AMPLITUDE; the band still counts as the border
 	WRAP_BAND: 3,
 
-	// an open mouth sitting on the bottom of the canvas: its water leaves downward, not into a spring
+	// an open mouth sitting on the bottom of the canvas: its water leaves downward
 	bottomExit(map, reach) {
-		if (!map || !map.wrapY || !reach || reach.wrapConduit || reach.closed || reach.cutLast) return false;
+		if (!map || !map.wrapY || !reach || reach.closed || reach.cutLast) return false;
 		const samples = reach.samples;
 		if (!samples || samples.length < 2) return false;
 		return MAP.mod(samples[samples.length - 1].y, map.ny) >= map.ny - 1 - RIVER.WRAP_BAND;
 	},
 
-	// the upstream end is already on the top band, so the re-entry is that station
-	atTop(map, reach) {
+	// one lap down: the top segment is the water's own continuation, so the whole reach
+	// reads one seam drop lower and the head it flows into sits below the re-entry
+	wrapReach(map, reach) {
 		const samples = reach.samples;
-		return samples.length > 0 && MAP.mod(samples[0].y, map.ny) <= RIVER.WRAP_BAND;
+		const head = samples[0];
+		const mouth = samples[samples.length - 1];
+		const headRow = MAP.mod(head.y, map.ny);
+		let entryX = head.x;
+		if (map.wrapX) entryX = head.x + MAP.deltaX(map, mouth.x - head.x);
+		else entryX = mouth.x < 0 ? 0 : mouth.x > map.nx - 1 ? map.nx - 1 : mouth.x;
+		if (!(headRow > 1)) entryX = head.x;
+		// the lap keeps the tile's own shape one seam drop down, anchored at the mouth column
+		// so the entry sits below the exit; the host drops a little further, by however much
+		// the stored head stands above the stored entry, so the segment glide (updateWaterline)
+		// still falls into it even where the dug top row sits below the head terrain
+		const entrySample = MAP.sampleGround(map, entryX, 0);
+		let dropSeg = MAP.seamDropAt(map, Math.floor(MAP.coordX(map, mouth.x)));
+		const need = entrySample - MAP.sampleGround(map, mouth.x, mouth.y) + MAP.WRAP_DROP;
+		if (need > dropSeg) dropSeg = need;
+		const rise = MAP.sampleGround(map, head.x, head.y) - entrySample;
+		const dropHost = dropSeg + (rise > 0 ? rise : 0) + MAP.WRAP_DROP;
+		for (let i = 0; i < samples.length; i++) {
+			samples[i].lap = (samples[i].lap || 0) + 1;
+			samples[i].drop = dropHost;
+		}
+		if (headRow > 1) {
+			const x0 = entryX;
+			const span = Math.hypot(head.x - x0, headRow);
+			const n = Math.max(1, Math.round(span / RIVER.SAMPLE_SPACING));
+			const w = head.w > 0 ? head.w : RIVER.DEFAULT_WIDTH;
+			const seg = new Array(n);
+			for (let i = 0; i < n; i++) {
+				const t = i / n;
+				const s = RIVER.section(x0 + (head.x - x0) * t, headRow * t);
+				s.lap = head.lap;
+				s.drop = dropSeg;
+				s.t01 = t;
+				s.wrapSeg = true;
+				s.w = w;
+				s.wRef = w;
+				s.q = 0;
+				s.qBase = 0;
+				s.qRef = 0;
+				seg[i] = s;
+			}
+			reach.samples = seg.concat(samples);
+		}
+		reach.wrapFed = true;
+		return reach;
+	},
+
+	// back to the plain tile: the top segment goes, every station climbs its lap back
+	unwrapReach(reach) {
+		const samples = reach.samples;
+		let k = 0;
+		while (k < samples.length && samples[k].wrapSeg) k++;
+		if (k) samples.splice(0, k);
+		for (let i = 0; i < samples.length; i++) {
+			const s = samples[i];
+			if (s.lap > 0) s.lap--;
+			if (!(s.lap > 0)) s.drop = 0;
+		}
+		reach.wrapFed = false;
+		reach.wrapIn = 0;
+		reach.wrapOut = 0;
+		reach.wrapFeed = null;
+		return reach;
 	},
 
 	stripWrap(river) {
-		const reaches = river.reaches;
-		for (let r = reaches.length - 1; r >= 0; r--) if (reaches[r].wrapConduit) reaches.splice(r, 1);
-		for (let r = 0; r < reaches.length; r++) {
-			reaches[r].wrapIn = 0;
-			reaches[r].wrapOut = 0;
-			reaches[r].wrapFeed = null;
-		}
+		for (let r = 0; r < river.reaches.length; r++) RIVER.unwrapReach(river.reaches[r]);
 		return river;
 	},
 
-	// straight continuation across the top gap, one lap below the tile so the seam falls
-	makeConduit(map, host) {
-		const head = host.samples[0];
-		const mouth = host.samples[host.samples.length - 1];
-		const yEnd = head.y - 1;
-		const x0 = map.wrapX ? MAP.mod(mouth.x, map.nx) : mouth.x < 0 ? 0 : mouth.x > map.nx - 1 ? map.nx - 1 : mouth.x;
-		const span = Math.hypot(head.x - x0, yEnd);
-		const n = Math.max(2, Math.round(span / RIVER.SAMPLE_SPACING) + 1);
-		const samples = new Array(n);
-		for (let i = 0; i < n; i++) {
-			const t = i / (n - 1);
-			const s = RIVER.section(x0 + (head.x - x0) * t, yEnd * t);
-			s.lap = 1;
-			s.q = 0;
-			s.qBase = 0;
-			samples[i] = s;
-		}
-		const conduit = {
-			samples,
-			path: null,
-			roughness: host.roughness,
-			discharge: 0,
-			wrapConduit: true,
-			wrapHost: host,
-			wrapIn: 0,
-		};
-		RIVER.seedSections(map, conduit);
-		return conduit;
-	},
-
-	// Y-wrap is not a sink: water that leaves the bottom of the canvas is placed at the top and
-	// keeps flowing. If the channel already starts on the top band, that station receives it;
-	// otherwise a conduit carries it down the top gap, one lap lower, into the channel.
+	// Y-wrap is not a sink: water that leaves the bottom of the canvas is fed back at the
+	// top and keeps flowing, so the map gains exactly what the source adds (and holds it
+	// at source 0). The re-entry joins the reach itself as a top segment one lap down
+	// (see wrapReach), never a separate pool: the mouth's discharge is the head's inflow.
 	ensureWrap(map, river) {
 		if (!river || !river.reaches) return river;
 		if (!map || !map.wrapY) return RIVER.stripWrap(river);
-		const reaches = river.reaches;
-		const hosts = [];
-		for (let r = 0; r < reaches.length; r++) {
-			const reach = reaches[r];
-			if (reach.wrapConduit) continue;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
 			if (!RIVER.bottomExit(map, reach)) {
-				reach.wrapIn = 0;
-				reach.wrapOut = 0;
-				reach.wrapFeed = null;
+				RIVER.unwrapReach(reach);
 				continue;
 			}
 			const last = reach.samples[reach.samples.length - 1];
 			reach.wrapOut = Math.max(0, last.qBase >= 0 ? last.qBase : last.q || 0);
-			hosts.push(reach);
-		}
-		for (let r = reaches.length - 1; r >= 0; r--) {
-			const conduit = reaches[r];
-			if (conduit.wrapConduit && hosts.indexOf(conduit.wrapHost) < 0) reaches.splice(r, 1);
-		}
-		for (let h = 0; h < hosts.length; h++) {
-			const host = hosts[h];
-			if (RIVER.atTop(map, host)) {
-				host.wrapIn = host.wrapOut;
-				host.wrapFeed = host.samples[0];
-				for (let r = reaches.length - 1; r >= 0; r--) {
-					if (reaches[r].wrapConduit && reaches[r].wrapHost === host) reaches.splice(r, 1);
-				}
-				continue;
-			}
-			let conduit = null;
-			for (let r = 0; r < reaches.length; r++) {
-				if (reaches[r].wrapConduit && reaches[r].wrapHost === host) conduit = reaches[r];
-			}
-			if (!conduit) {
-				conduit = RIVER.makeConduit(map, host);
-				reaches.push(conduit);
-			}
-			conduit.discharge = host.wrapOut;
-			conduit.wrapIn = 0;
-			conduit.wrapFeed = host.samples[0];
-			host.wrapIn = host.wrapOut;
-			host.wrapFeed = conduit.samples[0];
+			if (!reach.wrapFed) RIVER.wrapReach(map, reach);
+			reach.wrapIn = reach.wrapOut;
+			reach.wrapFeed = reach.samples[0];
 		}
 		return river;
 	},
 
 	// waterline follows the ground, pooled at the upstream level where ground rises: no uphill flow
 	updateWaterline(map, samples) {
+		const wrapped = map && map.wrapY;
+		let segHead = -1;
+		let glideFrom = 0;
+		let glideTo = 0;
+		if (wrapped && samples.length > 1 && samples[0].wrapSeg) {
+			for (let i = 1; i < samples.length; i++) {
+				if (!samples[i].wrapSeg) { segHead = i; break; }
+			}
+			if (segHead > 0) {
+				const s0 = samples[0];
+				const hd = samples[segHead];
+				glideFrom = MAP.sampleGround(map, s0.x, s0.y) - (s0.lap || 0) * (s0.drop || 0);
+				glideTo = MAP.sampleGround(map, hd.x, hd.y) - (hd.lap || 0) * (hd.drop || 0);
+			}
+		}
 		let top = Infinity;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			const raw = s.ground = map && map.wrapY ? MAP.flowGround(map, s.x, s.y, s.lap || 0) : MAP.sampleGround(map, s.x, s.y);
+			let raw;
+			if (!wrapped) raw = MAP.sampleGround(map, s.x, s.y);
+			else if (segHead > 0 && s.wrapSeg) raw = glideFrom + (glideTo - glideFrom) * (s.t01 || 0);
+			else raw = MAP.flowGround(map, s.x, s.y, s.lap || 0, s.drop);
+			s.ground = raw;
 			if (raw < top) top = raw;
 			s.wl = top;
 		}
@@ -1075,7 +1092,6 @@ const RIVER = {
 		const box = t.box;
 		let id = 0;
 		for (let r = 0; r < river.reaches.length; r++) {
-			if (river.reaches[r].wrapConduit) continue;
 			const s = river.reaches[r].samples;
 			for (let i = 0; i + 1 < s.length && id < t.cap; i++) {
 				code[id] = (r << 16) | i;
@@ -1569,6 +1585,9 @@ const RIVER = {
 			? a.slopeRef + (b.slopeRef - a.slopeRef) * t
 			: (a.slopeRef > 0 ? a.slopeRef : b.slopeRef);
 		v.lap = a.lap || b.lap || 0;
+		v.wrapSeg = !!(a.wrapSeg || b.wrapSeg);
+		v.drop = a.drop !== undefined ? a.drop : b.drop;
+		v.t01 = (a.t01 || 0) + ((b.t01 || 0) - (a.t01 || 0)) * t;
 		v.wExcess = v.w - v.wRef;
 			const aq = a.qBase >= 0 ? a.qBase : a.q;
 			const bq = b.qBase >= 0 ? b.qBase : b.q;
@@ -1601,6 +1620,9 @@ const RIVER = {
 		v.qRef = p.qRef >= 0 ? p.qRef : -1;
 		v.joint = p.joint;
 		v.lap = p.lap || 0;
+		v.wrapSeg = !!p.wrapSeg;
+		v.drop = p.drop;
+		v.t01 = p.t01;
 		return v;
 	},
 

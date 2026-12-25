@@ -155,7 +155,7 @@ const WATER = {
 		if (!(maxDiff > 1e-15)) return false;
 		const head = samples[0].wl - samples[n - 1].wl;
 		// water that re-entered at the top, and the conduit carrying it, still travels at source 0
-		const wrapFlow = reach.wrapIn > 0 || reach.wrapConduit;
+		const wrapFlow = reach.wrapIn > 0;
 		if (!reach.closed && reach.routeQ === undefined && !(head > 0) && !wrapFlow) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
@@ -319,7 +319,9 @@ const WATER = {
 				const bendSide = (side === 0 ? kappa < 0 : kappa > 0) ? drives.bendDrive : 0;
 				const migrationShare = bendSide / drive;
 				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
-				const result = WATER.erodeSection(map, fp, sample.wl, kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
+				// a lap-shifted waterline is a reading, not terrain: carve against the stored level
+				const storedWl = map.wrapY && sample.lap > 0 && sample.drop ? sample.wl + sample.lap * sample.drop : sample.wl;
+				const result = WATER.erodeSection(map, fp, storedWl, kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
 				out.material += result.material;
 				out.rejected += result.rejected;
 				if (!(result.dn > 0)) continue;
@@ -689,8 +691,7 @@ const WATER = {
 		out.exported = exported;
 		reach.lastExport = exported;
 		const spring = FLOWGRAPH.isSpring(reach);
-		// a wrap conduit is not a user source: it only carries water that already left the bottom
-		if (spring && !reach.wrapConduit) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
+		if (spring) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
 		// every reach is live water — a detached side path erodes and relaxes like the main channel
@@ -702,7 +703,7 @@ const WATER = {
 		// a docked end drains into the reach it sits on (returnExports), so only a free end
 		// loses sediment. Y-wrap moves that load to the top with the water; it does not leave the map
 		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
-		const wrapped = reach.wrapFeed && (reach.wrapConduit || (map.wrapY && RIVER.bottomExit(map, reach)));
+		const wrapped = reach.wrapFeed && RIVER.bottomExit(map, reach);
 		if (wrapped) {
 			reach.wrapFeed.load += lost;
 			out.exported = 0;

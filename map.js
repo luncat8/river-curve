@@ -177,27 +177,30 @@ const MAP = {
 		return bot + tilt - fall;
 	},
 
-	// elevation water uses. A station with no lap is the live ground, so a channel that starts on
-	// the top row keeps its head. lap > 0 is water that left the bottom and came back in at the
-	// top: that station reads the continued border, not the high top, and each later lap drops by
-	// the same border step again. Heights and the tilt ramp stay stored; only this reading shifts.
-	flowGround(map, x, y, lap) {
+	// how far one lap below the tile a column's water sits: plain top-row ground minus the
+	// re-entry elevation, so the seam step is the heightmap's own last-row slope plus the
+	// continued tilt, floored at WRAP_DROP even where the top is a cliff above the bottom
+	seamDropAt(map, col) {
+		return MAP.ground(map, col) - MAP.reentryAt(map, col);
+	},
+
+	// elevation water uses. A station with no lap is the live ground. lap > 0 is water that
+	// left the bottom and came back in at the top: the whole lap reads the tile shifted down
+	// by the column's seam drop, so row 0 lands at the re-entry below the bottom row and the
+	// rows under it keep falling instead of climbing back to the high top. Heights and the
+	// tilt ramp stay stored; only this reading shifts, once per lap.
+	flowGround(map, x, y, lap, drop) {
 		if (!map.wrapY || !(map.ny > 1) || !(lap > 0)) return MAP.sampleGround(map, x, y);
-		const ny = map.ny;
-		const nx = map.nx;
-		const row = y - Math.floor(y / ny) * ny;
-		if (!(row < 1)) return MAP.sampleGround(map, x, y);
-		const cx = map.wrapX ? MAP.mod(x, nx) : x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
-		const x0 = Math.floor(cx);
-		const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
-		const fx = cx - x0;
-		let g = MAP.reentryAt(map, x0) * (1 - fx) + MAP.reentryAt(map, x1) * fx;
-		const extra = lap > 1 ? lap - 1 : 0;
-		if (extra > 0) {
-			const step = MAP.sampleGround(map, x, ny - 1) - g;
-			g -= extra * step;
+		let d = drop;
+		if (d === undefined) {
+			const nx = map.nx;
+			const cx = MAP.coordX(map, x);
+			const x0 = Math.floor(cx);
+			const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
+			const fx = cx - x0;
+			d = MAP.seamDropAt(map, x0) * (1 - fx) + MAP.seamDropAt(map, x1) * fx;
 		}
-		return g;
+		return MAP.sampleGround(map, x, y) - lap * d;
 	},
 
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid

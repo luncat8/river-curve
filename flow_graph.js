@@ -248,7 +248,7 @@ const FLOWGRAPH = {
 			const s = list[i];
 			if (!(s.bed >= s.w)) s.bed = s.w;
 			// a station made since the last refresh has not met the map yet
-			if (Number.isNaN(s.ground)) s.ground = MAP.flowGround(map, s.x, s.y, s.lap || 0);
+			if (Number.isNaN(s.ground)) s.ground = MAP.flowGround(map, s.x, s.y, s.lap || 0, s.drop);
 			z[g + i] = s.ground - s.d - s.cut;
 			if (i) drag[g + i - 1] = rough * this.runLength(list, i) / this.bedSquared(list[i - 1], s);
 			const v = nodeAt[g + i];

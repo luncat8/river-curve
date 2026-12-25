@@ -45,7 +45,7 @@ const REPORT = {
 	river(map, river) {
 		const all = river && river.reaches ? river.reaches : [];
 		const reaches = [];
-		for (let r = 0; r < all.length; r++) if (!all[r].wrapConduit) reaches.push(all[r]);
+		for (let r = 0; r < all.length; r++) reaches.push(all[r]);
 		const remnants = river && river.remnants ? river.remnants : [];
 		const reach = reaches[0];
 		if (!reach) {
