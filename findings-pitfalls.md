@@ -260,3 +260,7 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 - Side curves that carry water also migrate and cross each other. Keeping every small wet piece between two curves grew the clear-water scene to the 256-reach cap; keeping only pieces another curve hangs on brought it to about 100. Folding pieces that lie inside their host's water did not lower the count.
 - `rings` in open mode ends with dry circles: its spring and outlet are two cells apart, so the circles touch the river at one point and have no drop.
 - 8000-step runs passed while faults waited at 16657 and 22099 steps. Run 30000, and `stall_diagnostic.js` as well.
+
+## Terrain scale
+
+- Default noise scale 64 -> 16 (2026-12-25) changes every seeded field: two-shores on scale-16 terrain ponds behind sills (curved wet area 471 vs 282 after 400 steps; a no-discharge close needs ~16k steps, not 4k, and the closed-mouth share reads 1.99, not 1.00). The shore fixtures pin scale 64 in `shore_world.js`; do not read that as two-shores covering the live default terrain.

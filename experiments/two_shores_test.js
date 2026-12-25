@@ -174,7 +174,7 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 	for (const scene of ['rings', 'default']) {
 		const { map } = build(scene);
 		const plain = map.heights.slice();
-		MAP.generate({ ...map, heights: plain, reserve: map.reserve.slice() }, 7, scene === 'rings' ? 0 : 0.1);
+		MAP.generate({ ...map, heights: plain, reserve: map.reserve.slice() }, 7, scene === 'rings' ? 0 : 0.1, 64);
 		for (let i = 0; i < 4000; i++) TWOSHORES.step(map, DT, {});
 		let worst = 0;
 		for (let y = 1; y < map.ny - 1; y++) {

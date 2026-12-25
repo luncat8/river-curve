@@ -26,7 +26,8 @@ function build(scene, { nx = 64, ny = 128, fraction = 0 } = {}) {
 	const shaped = scene === 'cross' || scene === 'rings' || scene === 'oxbow';
 	const map = MAP.create(0.05, nx, ny);
 	map.tilt = 0.2;
-	MAP.generate(map, 7, shaped || scene === 'wave' ? 0 : 0.1);
+	// shore fixtures are calibrated on the 64-cell terrain; the live 16-cell default is noise_test's concern
+	MAP.generate(map, 7, shaped || scene === 'wave' ? 0 : 0.1, 64);
 	const sy = Math.round((ny - 1) * 0.2);
 	const paths = scene === 'rings' ? BED.ringPaths(map)
 		: scene === 'cross' ? BED.crossPaths(map)
