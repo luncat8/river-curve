@@ -261,11 +261,12 @@ const WATER = {
 	// drive, capacity-limited against the section's suspended load
 	erosionDrives(sample, i, samples, gains, step, out) {
 		// A lagged bend cannot steer a locally straight section by itself.
+		const wrappedMouth = i === samples.length - 1 && samples[0].wrapSeg;
 		const localTurn = Math.abs(sample.kappa);
 		const lagTurn = Math.abs(sample.kappaLag);
 		const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
 		const kappa = sample.kappaLag * gains[i] * localShare;
-		const interior = i > 0 && i < samples.length - 1;
+		const interior = i > 0 && (i < samples.length - 1 || wrappedMouth);
 		sample.kappaEff = interior ? kappa : 0;
 		const span = WATER.sectionLength(samples, i);
 		const saturation = LAW.saturation(sample.load, span, sample.q);
@@ -507,6 +508,7 @@ const WATER = {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 3) return reach;
+		const source = RIVER.sourceIndex(reach);
 		const gain = amount > 0 ? amount : 1;
 		let disp = WATER.dispScratch;
 		if (!disp || disp.length < n) disp = WATER.dispScratch = new Float64Array(n);
@@ -516,7 +518,7 @@ const WATER = {
 		}
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			if (i === 0 || i === n - 1) continue;
+			if (i === source || i === 0 || (i === n - 1 && !reach.wrapFed) || sample.wrapSeg) continue;
 			let dx = sample.nx * disp[i] * gain;
 			let dy = sample.ny * disp[i] * gain;
 			const len = Math.sqrt(dx * dx + dy * dy);
@@ -568,11 +570,13 @@ const WATER = {
 	CLOSED_KINK_GUARD: true,
 	CLOSED_KINK_SCALE: 1,
 	elasticScratch: null,
+	elasticWrap: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
 	// bilaplacian on curvature change, anti-kink past ~45°, tangential slide; endpoints and joints held
 	elasticReach(reach) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 3) return reach;
+		const source = RIVER.sourceIndex(reach);
 		let kinkC0 = WATER.ELASTIC_KINK_C0;
 		let kinkScale = WATER.ELASTIC_KINK;
 		if (reach.closed) {
@@ -586,28 +590,36 @@ const WATER = {
 		let scratch = WATER.elasticScratch;
 		if (!scratch || scratch.length < n * 2) scratch = WATER.elasticScratch = new Float64Array(n * 2);
 		const ly = n;
-		for (let i = 1; i < n - 1; i++) {
+		const last = n - 1;
+		const wrapped = n > 2 && samples[0].wrapSeg;
+		const periodic = wrapped ? CURVE.wrapNeighbors(samples, last, WATER.elasticWrap) : null;
+		for (let i = 1; i < n; i++) {
+			if (i === last && !wrapped) break;
 			const a = samples[i - 1];
 			const b = samples[i];
-			const c = samples[i + 1];
+			const c = i === last && periodic ? periodic[2] : samples[i + 1];
 			scratch[i] = (a.x + c.x) * 0.5 - b.x;
 			scratch[ly + i] = (a.y + c.y) * 0.5 - b.y;
 		}
-		scratch[0] = scratch[n - 1] = 0;
-		scratch[ly] = scratch[ly + n - 1] = 0;
-		for (let i = 1; i < n - 1; i++) {
+		scratch[0] = scratch[ly] = 0;
+		if (!wrapped) scratch[last] = scratch[ly + last] = 0;
+		for (let i = 1; i < n; i++) {
+			if (i === last && !wrapped) break;
 			const sample = samples[i];
 			// junction visits stay anchored: the two arms of a crossing meet at one point
 			// that bond snapping and dock projection own
-			if (sample.joint) continue;
+			if (i === source || sample.joint || sample.wrapSeg) continue;
 			const activity = WATER.elasticActivity(samples, i);
 			if (!(activity > 0)) continue;
 			const lx = scratch[i];
 			const lyy = scratch[ly + i];
-			let dx = WATER.ELASTIC_SCALE * activity * (lx - (scratch[i - 1] + scratch[i + 1]) * 0.5);
-			let dy = WATER.ELASTIC_SCALE * activity * (lyy - (scratch[ly + i - 1] + scratch[ly + i + 1]) * 0.5);
-			const tx = samples[i + 1].x - samples[i - 1].x;
-			const ty = samples[i + 1].y - samples[i - 1].y;
+			const next = i === last && periodic ? periodic[2] : samples[i + 1];
+			const nextScratch = i === last && periodic ? scratch[1] : scratch[i + 1];
+			const nextYScratch = i === last && periodic ? scratch[ly + 1] : scratch[ly + i + 1];
+			let dx = WATER.ELASTIC_SCALE * activity * (lx - (scratch[i - 1] + nextScratch) * 0.5);
+			let dy = WATER.ELASTIC_SCALE * activity * (lyy - (scratch[ly + i - 1] + nextYScratch) * 0.5);
+			const tx = next.x - samples[i - 1].x;
+			const ty = next.y - samples[i - 1].y;
 			const t2 = tx * tx + ty * ty;
 			if (t2 > 1e-12) {
 				const q = 4 * (lx * lx + lyy * lyy) / t2 - kinkC0;
@@ -647,11 +659,31 @@ const WATER = {
 	},
 
 	cutBed(s, back, line, move) {
-		if (s.back !== back) return Infinity;
+		if (s.wrapSeg || s.back !== back) return Infinity;
 		const low = s.ground < line ? s.ground : line;
 		const flow = s.speed > 0 ? s.speed / (s.speed + LAW.MIN_SPEED) : 0;
 		s.cut += (flow * (s.ground - low) - s.cut) * move;
 		return low;
+	},
+
+	advanceWrap(map, reach, dt) {
+		const samples = reach.samples;
+		const mouth = samples[samples.length - 1];
+		const q = mouth.qBase >= 0 ? mouth.qBase : mouth.q;
+		if (!(q > 0) || !(dt > 0)) return;
+		let travel = 0;
+		for (let i = 0; i < samples.length; i++) {
+			const speed = samples[i].speed > LAW.MIN_SPEED ? samples[i].speed : LAW.MIN_SPEED;
+			travel += WATER.sectionLength(samples, i) / speed;
+		}
+		const volume = q * travel;
+		if (!(volume > 1e-9)) return;
+		reach.wrapVolume = (reach.wrapVolume || 0) + q * dt;
+		const laps = Math.floor(reach.wrapVolume / volume);
+		if (laps < 1) return;
+		reach.wrapOffset = (reach.wrapOffset || 0) + laps * (reach.wrapLaps || 1);
+		reach.wrapVolume -= laps * volume;
+		RIVER.updateWrapShift(map, reach);
 	},
 
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
@@ -706,6 +738,7 @@ const WATER = {
 		if (wrapped) {
 			reach.wrapFeed.load += lost;
 			out.exported = 0;
+			WATER.advanceWrap(map, reach, dt);
 		} else if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
@@ -716,13 +749,22 @@ const WATER = {
 		return out;
 	},
 
+	sourceIndex(reach) {
+		return typeof RIVER !== 'undefined' ? RIVER.sourceIndex(reach) : 0;
+	},
+
+	sourceStation(reach) {
+		return reach.samples[WATER.sourceIndex(reach)] || reach.samples[0];
+	},
+
 	// loop mode is a closed basin: the source only gets back what the sink exported, no fresh sediment;
 	// open mode feeds the slider's clear-water concentration instead, capped by local capacity
 	sourceInput(reach, dt, recycle, ledger) {
 		const L = ledger || WATER.ledger;
 		const samples = reach.samples;
-		const source = samples[0];
-		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, 0), source.q);
+		const index = WATER.sourceIndex(reach);
+		const source = samples[index] || samples[0];
+		const sourceCapacity = LAW.capacity(WATER.sectionLength(samples, index), source.q);
 		const sourceWant = recycle ? 0 : LAW.SOURCE_SEDIMENT * LAW.capacity(source.speed * dt, source.q);
 		const sourceRoom = sourceCapacity - source.load;
 		const input = sourceWant < sourceRoom ? sourceWant : sourceRoom;
@@ -741,20 +783,24 @@ const WATER = {
 		for (let r = 0; r < river.reaches.length; r++) total += WATER.springNow(river.reaches[r]);
 		if (!(total > 0)) return;
 		for (let r = 0; r < river.reaches.length; r++) {
-			const q = WATER.springNow(river.reaches[r]);
-			if (q > 0) river.reaches[r].samples[0].load += L.pending * q / total;
+			const reach = river.reaches[r];
+			const q = WATER.springNow(reach);
+			if (q > 0) WATER.sourceStation(reach).load += L.pending * q / total;
 		}
 		L.pending = 0;
 	},
 
 	springNow(reach) {
-		return reach.samples.length && FLOWGRAPH.isSpring(reach) && reach.samples[0].q > 0 ? (reach.discharge > 0 ? reach.discharge : reach.samples[0].q) : 0;
+		if (!reach.samples.length || !FLOWGRAPH.isSpring(reach)) return 0;
+		const source = WATER.sourceStation(reach);
+		return source.q > 0 ? (reach.discharge > 0 ? reach.discharge : source.q) : 0;
 	},
 
 	// recycle: this step's sink export returns to the reach source; pending waits while the source is dry
 	feedSources(reach, exported, out, ledger) {
 		const samples = reach.samples;
-		const active = samples.length > 0 && samples[0].q > 0;
+		const active = samples.length > 0 && WATER.sourceStation(reach).q > 0;
+		const source = active ? WATER.sourceStation(reach) : null;
 		const L = ledger || WATER.ledger;
 		if (!active) {
 			L.pending += exported;
@@ -762,7 +808,7 @@ const WATER = {
 		}
 		const feed = exported + L.pending;
 		if (!(feed > 0)) return;
-		samples[0].load += feed;
+		source.load += feed;
 		L.pending = 0;
 		out.recycled = exported;
 	},
@@ -805,6 +851,7 @@ const WATER = {
 		// after every reach has migrated: weld pinched necks, cut loops into leftover reaches
 		// and dock crossings, so no rendered frame ever shows the centreline crossing itself
 		RIVER.resolveTopology(map, river);
+		if (map.wrapY) RIVER.ensureWrap(map, river, true);
 		return out;
 	},
 

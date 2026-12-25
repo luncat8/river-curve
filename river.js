@@ -199,7 +199,7 @@ const RIVER = {
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
-		RIVER.updateWaterline(map, samples);
+		RIVER.updateWaterline(map, samples, reach.wrapDrop);
 		RIVER.updateSlopes(samples);
 		const n = samples.length;
 		const q = n > 1 && samples[0].wl > samples[n - 1].wl ? reach.discharge : 0;
@@ -237,6 +237,10 @@ const RIVER = {
 		while (i + 1 < samples.length && ops < cap) {
 			const a = samples[i];
 			const b = samples[i + 1];
+			if (a.wrapSeg || b.wrapSeg) {
+				i++;
+				continue;
+			}
 			// a non-finite ds fails both comparisons and moves on instead of spinning
 			const ds = Math.hypot(b.x - a.x, b.y - a.y);
 			if (ds > hi) {
@@ -256,7 +260,11 @@ const RIVER = {
 	// |turn| at station j, or -1 when j may not be folded: an endpoint or an anchored joint
 	foldable(samples, j) {
 		const n = samples.length;
-		if (j <= 0 || j >= n - 1 || samples[j].joint) return -1;
+		// The virtual Y-wrap run precedes the user inlet. The first real station is
+		// the source even when it is no longer array index zero, so never fold it away.
+		let source = 0;
+		while (source < n && samples[source].wrapSeg) source++;
+		if (j <= 0 || j >= n - 1 || j === source || samples[j].joint) return -1;
 		const a = samples[j - 1];
 		const b = samples[j];
 		const c = samples[j + 1];
@@ -561,8 +569,8 @@ const RIVER = {
 			const s = samples[i];
 			const q = s.qBase >= 0 ? s.qBase : s.q;
 			s.q = q > 0 ? q : 0;
-			if (doWidth && (s.q > 0 || !reach.closed)) RIVER.syncWidthForFlow(s, s.q, rough, rough, sReach);
-			else if (!(s.qRef >= 0) && hasHead) s.qRef = s.q;
+			if (!s.wrapSeg && doWidth && (s.q > 0 || !reach.closed)) RIVER.syncWidthForFlow(s, s.q, rough, rough, sReach);
+			else if (!s.wrapSeg && !(s.qRef >= 0) && hasHead) s.qRef = s.q;
 		}
 	},
 
@@ -582,26 +590,35 @@ const RIVER = {
 		const samples = reach.samples;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
-		RIVER.updateWaterline(map, samples);
+		RIVER.updateWaterline(map, samples, reach.wrapDrop);
 		RIVER.updateSlopes(samples);
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
+		const source = RIVER.sourceIndex(reach);
+		const sourceHead = n > 1 ? samples[source].wl - samples[n - 1].wl : 0;
 		// FLOWGRAPH owns q at the junction stations of a reach it routed.
 		// wrapIn is water that left the bottom of the map and is continuing from the top,
 		// fed back even where the reach's own head is flat.
 		const extra = reach.wrapIn > 0 ? reach.wrapIn : 0;
-		const sourceQ = head > 0 && reach.discharge > 0 ? reach.discharge : 0;
+		const hasSourceHead = source > 0 ? sourceHead > 0 || extra > 0 : head > 0;
+		const sourceQ = hasSourceHead && reach.discharge > 0 ? reach.discharge : 0;
 		const qIn = sourceQ + extra;
 		if (n > 0 && reach.routeQ === undefined) {
 			if (!reach.qSeeded) {
 				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
-			} else if (!reach.closed && !(head > 0) && !(extra > 0)) {
+			} else if (!reach.closed && !(head > 0) && !(extra > 0) && !(sourceQ > 0)) {
 				for (let i = 0; i < n; i++) samples[i].qBase = 0;
+			} else if (source > 0) {
+				samples[0].qBase = extra;
+				const upstream = samples[source - 1];
+				const incoming = upstream.qBase >= 0 ? upstream.qBase : upstream.q;
+				samples[source].qBase = incoming + sourceQ;
 			} else {
 				samples[0].qBase = qIn;
 			}
 		}
 		RIVER.applyReachFlow(reach, respond || reach.qSeeded);
+		RIVER.syncWrapWidths(reach);
 		// A leftover the junction drives on its own share carries the width of that share,
 		// evaluated at its anchored slopeRef (floored by reach-mean slope) so a flat pool lip
 		// inside a cut-off loop never balloons. Letting it run narrower than its own reference
@@ -648,6 +665,11 @@ const RIVER = {
 		const nextQ = q > 0 ? q : 0;
 		reach.discharge = nextQ;
 		const samples = reach.samples;
+		if (samples && samples.length && RIVER.sourceIndex(reach) > 0) {
+			RIVER.refresh(map, reach, false);
+			if (typeof LAW !== 'undefined') LAW.updateReach(reach);
+			return reach;
+		}
 		if (samples && samples.length) {
 			const head = samples.length > 1 ? samples[0].wl - samples[samples.length - 1].wl : 0;
 			const extra = reach.routeQ === undefined && reach.wrapIn > 0 ? reach.wrapIn : 0;
@@ -698,7 +720,7 @@ const RIVER = {
 		map.tilt = tilt;
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
-		RIVER.updateWaterline(map, samples);
+		RIVER.updateWaterline(map, samples, reach.wrapDrop);
 		RIVER.updateSlopes(samples);
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
 		const sReachNew = RIVER.reachSlope(samples);
@@ -735,75 +757,363 @@ const RIVER = {
 		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
 		const samples = reach.samples;
 		if (!samples || samples.length < 2) return false;
+		if (reach.wrapFed) return true;
 		return MAP.mod(samples[samples.length - 1].y, map.ny) >= map.ny - 1 - RIVER.WRAP_BAND;
 	},
 
-	// water reads one lap below the stored tile while it is wrapped; a lap is a rigid copy of the
-	// tile, so the whole reach carries the same shift
-	setWrapShift(reach, shift) {
+	sourceIndex(reach) {
 		const samples = reach.samples;
-		for (let i = 0; i < samples.length; i++) samples[i].shift = shift;
-		reach.wrapShift = shift;
-		return shift;
+		if (reach.wrapFed && samples && samples.length) {
+			let i = 0;
+			while (i < samples.length && samples[i].wrapSeg) i++;
+			if (i < samples.length) return i;
+		}
+		const i = reach.wrapSourceIndex || 0;
+		return i > 0 && i < samples.length ? i : 0;
 	},
 
-	// the lap drop the live seam needs: from the station the water re-enters at, at the top of the
-	// canvas, to the mouth it left. One row of the ramp is added on top, so the seam falls exactly
-	// as far as the tiles either side of it do.
+	syncWrapWidths(reach) {
+		const samples = reach.samples;
+		let count = 0;
+		while (count < samples.length && samples[count].wrapSeg) count++;
+		if (!count || count >= samples.length) return;
+		const mouth = samples[samples.length - 1];
+		const head = samples[count];
+		const mouthW = mouth.w > 0 ? mouth.w : RIVER.DEFAULT_WIDTH;
+		const headW = head.w > 0 ? head.w : mouthW;
+		const mouthRef = mouth.wRef > 0 ? mouth.wRef : mouthW;
+		const headRef = head.wRef > 0 ? head.wRef : headW;
+		for (let i = 0; i < count; i++) {
+			const t = count > 1 ? i / (count - 1) : 0;
+			const sample = samples[i];
+			sample.w = mouthW + (headW - mouthW) * t;
+			sample.wRef = mouthRef + (headRef - mouthRef) * t;
+			sample.wExcess = sample.w - sample.wRef;
+		}
+	},
+
+	// a station in a later lap reads the same stored tile lower; the offset advances only when a
+	// full volume has completed a lap, not on every simulation step
+	updateWrapShift(map, reach) {
+		const samples = reach.samples;
+		const drop = reach.wrapDrop || 0;
+		const ref = reach.wrapRefLap || 0;
+		const offset = reach.wrapOffset || 0;
+		for (let i = 0; i < samples.length; i++) {
+			const lap = Math.floor(samples[i].y / map.ny);
+			samples[i].shift = (lap - ref + offset) * drop;
+		}
+		reach.wrapShift = drop;
+		return reach;
+	},
+
+	wrapEntryState: { x: 0, y: 0 },
+	// The next copy starts at the mouth. Find its first upward tile crossing on the actual
+	// polyline, rather than assuming a row-zero station survived migration or a lap rebase.
+	wrapEntry(map, reach) {
+		const samples = reach.samples;
+		const n = samples.length;
+		const laps = reach.wrapLaps || 0;
+		if (n < 2 || !(laps > 0) || !(map.ny > 0)) return null;
+		const mouth = samples[n - 1];
+		const first = samples[0];
+		const shift = laps * map.ny;
+		if (Math.abs(first.y + shift - mouth.y) > 1e-6) return null;
+		const boundary = (Math.floor(mouth.y / map.ny) + 1) * map.ny;
+		const eps = 1e-9;
+		for (let i = 0; i + 1 < n; i++) {
+			const a = samples[i];
+			const b = samples[i + 1];
+			const ay = a.y + shift;
+			const by = b.y + shift;
+			if (by <= ay + eps || ay > boundary + eps || by < boundary - eps) continue;
+			const t = RIVER.clamp((boundary - ay) / (by - ay), 1);
+			const out = RIVER.wrapEntryState;
+			out.x = a.x + (b.x - a.x) * t;
+			out.y = boundary;
+			return out;
+		}
+		return null;
+	},
+
 	seamShift(map, reach) {
 		const samples = reach.samples;
 		const mouth = samples[samples.length - 1];
-		return MAP.seamDrop(map, samples[0].x, samples[0].y, mouth.x, mouth.y);
+		const entry = RIVER.wrapEntry(map, reach);
+		if (entry) return MAP.seamDrop(map, entry.x, entry.y, mouth.x, mouth.y);
+		// A legacy/pasted reach may not carry lap metadata; retain its row-zero fallback.
+		let border = samples[0];
+		for (let i = 0; i < samples.length; i++) {
+			if (samples[i].y === 0) { border = samples[i]; break; }
+		}
+		return MAP.seamDrop(map, border.x, 0, mouth.x, mouth.y);
 	},
 
-	// one lap down: the water that left the bottom of the canvas re-enters at the top and flows in
-	// from there, a whole lap below the mouth it left, so the tile repeats as an endless downhill
-	// ramp and no water is lost. A channel that already starts on the top band takes it in at once;
-	// any other gets a top run from the border down to its head.
+	wrapFrameState: { entryX: 0, previousY: 0, dy: 0, span: 0, dx0: 0, dx1: 0, laps: 1 },
+	wrapFrame(map, head, mouth) {
+		const f = RIVER.wrapFrameState;
+		f.entryX = head.x + MAP.deltaX(map, mouth.x - head.x);
+		let laps = Math.max(1, Math.floor((mouth.y - head.y) / map.ny) + 1);
+		let previousY = mouth.y - laps * map.ny;
+		while (previousY >= head.y) {
+			laps++;
+			previousY -= map.ny;
+		}
+		f.laps = laps;
+		f.previousY = previousY;
+		f.dy = head.y - previousY;
+		f.span = Math.hypot(head.x - f.entryX, f.dy);
+		const limit = Math.max(1, f.span);
+		f.dx0 = Math.abs(mouth.ty) > 1e-6 ? mouth.tx / mouth.ty * f.dy : 0;
+		f.dx1 = Math.abs(head.ty) > 1e-6 ? head.tx / head.ty * f.dy : 0;
+		f.dx0 = Math.max(-limit, Math.min(limit, f.dx0));
+		f.dx1 = Math.max(-limit, Math.min(limit, f.dx1));
+		return f;
+	},
+
+	// the previous mouth and the top run make one continuous unwrapped path into the user's head
 	wrapReach(map, reach) {
 		const samples = reach.samples;
 		const head = samples[0];
 		const mouth = samples[samples.length - 1];
-		const headRow = MAP.mod(head.y, map.ny);
-		const fromTop = headRow > 1;
-		const entryX = fromTop ? RIVER.boundX(head.x + (map.wrapX ? MAP.deltaX(map, mouth.x - head.x) : 0)) : head.x;
-		const shift = MAP.seamDrop(map, entryX, fromTop ? 0 : head.y, mouth.x, mouth.y);
-		RIVER.setWrapShift(reach, shift);
-		if (!fromTop) {
-			reach.wrapFed = true;
-			return reach;
+		const f = RIVER.wrapFrame(map, head, mouth);
+		const entryX = f.entryX;
+		const previousY = f.previousY;
+		const dy = f.dy;
+		const span = f.span;
+		const dx0 = f.dx0;
+		const dx1 = f.dx1;
+		const laps = f.laps;
+		const count = Math.max(8, Math.ceil(span * 2));
+		const px = new Float64Array(count);
+		const py = new Float64Array(count);
+		for (let k = 0; k < count; k++) {
+			const t = k / (count - 1);
+			const t2 = t * t;
+			const t3 = t2 * t;
+			const h00 = 2 * t3 - 3 * t2 + 1;
+			const h10 = t3 - 2 * t2 + t;
+			const h01 = -2 * t3 + 3 * t2;
+			const h11 = t3 - t2;
+			px[k] = h00 * entryX + h10 * dx0 + h01 * head.x + h11 * dx1;
+			py[k] = previousY + dy * t;
 		}
-		const span = Math.hypot(head.x - entryX, headRow);
-		const n = Math.max(1, Math.round(span / RIVER.SAMPLE_SPACING));
+		const raw = RIVER.resample(px, py, count);
+		const points = [];
+		for (let i = 0; i < raw.n - 1; i++) points.push({
+			x: raw.x[i], y: raw.y[i], wrapT: dy > 1e-9 ? (raw.y[i] - previousY) / dy : 0,
+		});
+		let j = 0;
+		for (let boundary = Math.ceil(previousY / map.ny) * map.ny; boundary < head.y; boundary += map.ny) {
+			while (j + 1 < raw.n && raw.y[j + 1] < boundary) j++;
+			const a = raw.x[j];
+			const ay = raw.y[j];
+			const bx = raw.x[j + 1];
+			const by = raw.y[j + 1];
+			const t = by > ay ? (boundary - ay) / (by - ay) : 0;
+			points.push({
+				x: a + (bx - a) * t, y: boundary,
+				wrapT: dy > 1e-9 ? (boundary - previousY) / dy : 0, wrapBoundary: boundary,
+			});
+		}
+		points.sort((a, b) => a.y - b.y);
 		const w = head.w > 0 ? head.w : RIVER.DEFAULT_WIDTH;
-		const seg = new Array(n);
-		for (let i = 0; i < n; i++) {
-			const t = i / n;
-			const s = RIVER.section(entryX + (head.x - entryX) * t, headRow * t);
-			s.shift = shift;
+		const q = mouth.qBase > 0 ? mouth.qBase : mouth.q > 0 ? mouth.q : 0;
+		const seg = [];
+		for (let i = 0; i < points.length; i++) {
+			const p = points[i];
+			if (p.y >= head.y) continue;
+			const previous = seg[seg.length - 1];
+			if (previous && Math.abs(p.y - previous.y) < 1e-9) {
+				if (p.wrapBoundary !== undefined) {
+					previous.wrapBoundary = p.wrapBoundary;
+					previous.wrapT = p.wrapT;
+					previous.x = p.x;
+					previous.y = p.y;
+				}
+				continue;
+			}
+			const s = RIVER.section(p.x, p.y);
+			s.wrapT = p.wrapT;
+			if (p.wrapBoundary !== undefined) s.wrapBoundary = p.wrapBoundary;
 			s.wrapSeg = true;
 			s.w = w;
 			s.wRef = w;
-			s.q = 0;
-			s.qBase = 0;
-			s.qRef = 0;
-			seg[i] = s;
+			s.q = q;
+			s.qBase = q;
+			s.qRef = q;
+			seg.push(s);
 		}
+		const n = seg.length;
+		reach.wrapRefLap = Math.floor(previousY / map.ny);
+		reach.wrapLaps = laps;
+		reach.wrapSpan = span;
+		reach.wrapOffset = 0;
+		reach.wrapVolume = 0;
+		reach.wrapSourceIndex = n;
 		reach.samples = seg.concat(samples);
+		reach.wrapDrop = RIVER.seamShift(map, reach);
 		reach.wrapFed = true;
+		reach.wrapFeed = reach.samples[0];
+		RIVER.updateWrapShift(map, reach);
 		return reach;
 	},
 
-	// back to the plain tile: the top run goes, the reach reads its own lap again
+	updateWrapGeometry(map, reach) {
+		const samples = reach.samples;
+		const source = RIVER.sourceIndex(reach);
+		if (!reach.wrapFed || source <= 0 || source >= samples.length) return false;
+		const head = samples[source];
+		const mouth = samples[samples.length - 1];
+		const f = RIVER.wrapFrame(map, head, mouth);
+		if (!(f.dy > 1e-9)) return false;
+		const oldSpan = reach.wrapSpan || 0;
+		if (!(oldSpan > 0) || Math.abs(f.span - oldSpan) > Math.max(2, oldSpan * 0.25)) return false;
+		for (let i = 0; i < source; i++) {
+			const sample = samples[i];
+			if (!Number.isFinite(sample.wrapT)) return false;
+			if (sample.wrapBoundary === undefined) continue;
+			const t = (sample.wrapBoundary - f.previousY) / f.dy;
+			if (t < -1e-9 || t > 1 + 1e-9) return false;
+		}
+		const oldRef = reach.wrapRefLap || 0;
+		const oldOffset = reach.wrapOffset || 0;
+		for (let i = 0; i < source; i++) {
+			const sample = samples[i];
+			let t = sample.wrapT;
+			let y = f.previousY + f.dy * t;
+			if (sample.wrapBoundary !== undefined) {
+				y = sample.wrapBoundary;
+				t = (y - f.previousY) / f.dy;
+				sample.wrapT = t;
+			}
+			const t2 = t * t;
+			const t3 = t2 * t;
+			const h00 = 2 * t3 - 3 * t2 + 1;
+			const h10 = t3 - 2 * t2 + t;
+			const h01 = -2 * t3 + 3 * t2;
+			const h11 = t3 - t2;
+			sample.x = h00 * f.entryX + h10 * f.dx0 + h01 * head.x + h11 * f.dx1;
+			sample.y = y;
+		}
+		const ref = Math.floor(f.previousY / map.ny);
+		reach.wrapRefLap = ref;
+		reach.wrapLaps = f.laps;
+		reach.wrapSpan = f.span;
+		reach.wrapOffset = oldOffset + ref - oldRef;
+		reach.wrapDrop = RIVER.seamShift(map, reach);
+		RIVER.updateWrapShift(map, reach);
+		reach.wrapFeed = samples[0];
+		return true;
+	},
+
+	remapWrapLoad(oldSeg, newSeg) {
+		if (!oldSeg.length || !newSeg.length) return;
+		const oldArc = [0];
+		const newArc = [0];
+		let oldTotal = 0;
+		for (let i = 1; i < oldSeg.length; i++) {
+			oldArc[i] = oldArc[i - 1] + Math.hypot(oldSeg[i].x - oldSeg[i - 1].x, oldSeg[i].y - oldSeg[i - 1].y);
+			oldTotal += oldSeg[i - 1].load || 0;
+		}
+		oldTotal += oldSeg[oldSeg.length - 1].load || 0;
+		for (let i = 1; i < newSeg.length; i++) {
+			newArc[i] = newArc[i - 1] + Math.hypot(newSeg[i].x - newSeg[i - 1].x, newSeg[i].y - newSeg[i - 1].y);
+		}
+		if (!(oldTotal > 0)) return;
+		const oldLength = oldArc[oldArc.length - 1];
+		const newLength = newArc[newArc.length - 1];
+		if (!(oldLength > 0) || !(newLength > 0)) {
+			newSeg[0].load = oldTotal;
+			return;
+		}
+		let j = 0;
+		let sum = 0;
+		for (let i = 0; i < newSeg.length; i++) {
+			const target = newArc[i] / newLength * oldLength;
+			while (j + 1 < oldArc.length - 1 && oldArc[j + 1] < target) j++;
+			const span = oldArc[j + 1] - oldArc[j];
+			const t = span > 0 ? (target - oldArc[j]) / span : 0;
+			const a = oldSeg[j].load || 0;
+			const b = oldSeg[j + 1].load || 0;
+			const load = a + (b - a) * t;
+			newSeg[i].load = load;
+			sum += load;
+		}
+		if (!(sum > 0)) {
+			newSeg[0].load = oldTotal;
+			return;
+		}
+		const scale = oldTotal / sum;
+		for (let i = 0; i < newSeg.length; i++) newSeg[i].load *= scale;
+	},
+
+	rebaseWrap(map, reach) {
+		const samples = reach.samples;
+		const source = RIVER.sourceIndex(reach);
+		if (!reach.wrapFed || source <= 0 || source >= samples.length) return false;
+		const lap = Math.floor(samples[samples.length - 1].y / map.ny);
+		if (!lap) return false;
+		for (let i = 0; i < samples.length; i++) {
+			samples[i].y -= lap * map.ny;
+			if (samples[i].wrapBoundary !== undefined) samples[i].wrapBoundary -= lap * map.ny;
+		}
+		reach.wrapOffset = (reach.wrapOffset || 0) + lap;
+		return true;
+	},
+
+	refreshWrap(map, reach) {
+		if (RIVER.updateWrapGeometry(map, reach)) return reach;
+		return RIVER.rebuildWrap(map, reach);
+	},
+
+	refreshWrapMetrics(map, reach) {
+		const samples = reach.samples;
+		CURVE.measureSpacing(samples);
+		CURVE.updateNormals(samples);
+		RIVER.updateWaterline(map, samples, reach.wrapDrop);
+		RIVER.updateSlopes(samples);
+		RIVER.syncWrapWidths(reach);
+		if (samples[0].fpOutL) RIVER.buildFootprints(map, reach);
+		return reach;
+	},
+
+	rebuildWrap(map, reach) {
+		const samples = reach.samples;
+		const source = RIVER.sourceIndex(reach);
+		if (!reach.wrapFed || source <= 0 || source >= samples.length) return RIVER.wrapReach(map, reach);
+		const oldSeg = samples.slice(0, source);
+		const oldOffset = reach.wrapOffset || 0;
+		const oldVolume = reach.wrapVolume || 0;
+		const oldRef = reach.wrapRefLap || 0;
+		reach.samples = samples.slice(source);
+		RIVER.wrapReach(map, reach);
+		const newSeg = reach.samples.slice(0, reach.wrapSourceIndex);
+		RIVER.remapWrapLoad(oldSeg, newSeg);
+		reach.wrapOffset = oldOffset + reach.wrapRefLap - oldRef;
+		reach.wrapVolume = oldVolume;
+		RIVER.updateWrapShift(map, reach);
+		reach.wrapFeed = reach.samples[0];
+		return reach;
+	},
+
 	unwrapReach(reach) {
 		const samples = reach.samples;
 		let k = 0;
 		while (k < samples.length && samples[k].wrapSeg) k++;
 		if (k) samples.splice(0, k);
-		RIVER.setWrapShift(reach, 0);
+		for (let i = 0; i < samples.length; i++) samples[i].shift = 0;
 		reach.wrapFed = false;
 		reach.wrapIn = 0;
 		reach.wrapFeed = null;
+		reach.wrapSourceIndex = 0;
+		reach.wrapOffset = 0;
+		reach.wrapRefLap = 0;
+		reach.wrapLaps = 0;
+		reach.wrapSpan = 0;
+		reach.wrapDrop = 0;
+		reach.wrapShift = 0;
+		reach.wrapVolume = 0;
 		return reach;
 	},
 
@@ -812,34 +1122,38 @@ const RIVER = {
 		return river;
 	},
 
-	// Y-wrap is not a sink: water that leaves the bottom of the canvas is fed back at the top and
-	// keeps flowing, so the map gains exactly what the source adds and holds it at source 0. The
-	// re-entry is the same reach one lap down (see wrapReach), never a separate pool.
-	ensureWrap(map, river) {
+	ensureWrap(map, river, metrics) {
 		if (!river || !river.reaches) return river;
 		if (!map || !map.wrapY) return RIVER.stripWrap(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
+			if (reach.wrapFed) RIVER.rebaseWrap(map, reach);
 			if (!RIVER.bottomExit(map, reach)) {
+				const wasWrapped = reach.wrapFed;
 				RIVER.unwrapReach(reach);
+				if (metrics && wasWrapped) RIVER.refresh(map, reach, false);
 				continue;
 			}
 			const mouth = reach.samples[reach.samples.length - 1];
 			if (!reach.wrapFed) RIVER.wrapReach(map, reach);
-			// the bed under the mouth moves every step, so the seam drop is re-read with it
-			else RIVER.setWrapShift(reach, RIVER.seamShift(map, reach));
+			else RIVER.refreshWrap(map, reach);
+			let source = 0;
+			while (source < reach.samples.length && reach.samples[source].wrapSeg) source++;
+			reach.wrapSourceIndex = source;
 			reach.wrapIn = mouth.qBase > 0 ? mouth.qBase : mouth.q > 0 ? mouth.q : 0;
 			reach.wrapFeed = reach.samples[0];
+			if (metrics) RIVER.refreshWrapMetrics(map, reach);
+			else RIVER.syncWrapWidths(reach);
 		}
 		return river;
 	},
 
 	// waterline follows the ground, pooled at the upstream level where ground rises: no uphill flow
-	updateWaterline(map, samples) {
+	updateWaterline(map, samples, drop) {
 		let top = Infinity;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			const raw = MAP.flowGround(map, s.x, s.y, s.shift);
+			const raw = MAP.flowGround(map, s.x, s.y, s.shift, drop);
 			s.ground = raw;
 			if (raw < top) top = raw;
 			s.wl = top;
@@ -935,6 +1249,7 @@ const RIVER = {
 				if (l < -h - 0.75 || l > h + 0.75 || m < -0.75 || m > depth + 0.75) continue;
 				const area = RIVER.overlapArea(x, y, bx, by, tx, ty, ux, uy, h, depth);
 				if (!(area > 1e-5)) continue;
+				if (map.wrapY && (y < 0 || y >= map.ny)) continue;
 				const cell = MAP.cellAt(map, x, y);
 				if (cell < 0) continue;
 				if (skipMarked && mark && mark[cell] === stamp) continue;
@@ -1080,6 +1395,7 @@ const RIVER = {
 		for (let r = 0; r < river.reaches.length; r++) {
 			const s = river.reaches[r].samples;
 			for (let i = 0; i + 1 < s.length && id < t.cap; i++) {
+				if (s[i].wrapSeg || s[i + 1].wrapSeg) continue;
 				code[id] = (r << 16) | i;
 				box[id * 4] = s[i].x;
 				box[id * 4 + 1] = s[i].y;
@@ -1257,8 +1573,8 @@ const RIVER = {
 						const g4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
 						const straddle = g1 * g2 < 0 && g3 * g4 < 0;
 						if (iB === iA + 2 && !straddle && near.s >= 1 - 1e-6 && near.t <= 1e-6) {
-							// endpoint-to-endpoint across a single bridging segment is just a short
-							// consecutive edge unless the curve folds back (remesh owns short spans)
+							// A short, non-reversing connector belongs to remesh. A reversing
+							// pair is a real neck and must still be welded before it crosses.
 							if ((bx - ax) * (dx - cx) + (by - ay) * (dy - cy) > 0) continue;
 						}
 						hit.kind = 1;

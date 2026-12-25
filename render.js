@@ -109,6 +109,7 @@ const RENDER = {
 	wrapX: false,
 	wrapY: false,
 	shiftScratch: { x: 0, y: 0 },
+	wrapRangeScratch: { nx: 0, ny: 0, kx0: 0, kx1: 0, ky0: 0, ky1: 0 },
 	hideTooltipOnce: false,
 
 	init(canvas) {
@@ -634,17 +635,40 @@ const RENDER = {
 		}
 	},
 
-	computeBanks(pts, wAt, ws, n) {
+	computeBanks(pts, wAt, ws, n, periodic) {
 		this.ensureBankScratch(n);
 		const lx = this.bankLX;
 		const ly = this.bankLY;
 		const rx = this.bankRX;
 		const ry = this.bankRY;
+		const last = n - 1;
+		const wrapDX = periodic && n > 2 ? pts[last].x - pts[0].x : 0;
+		const wrapDY = periodic && n > 2 ? pts[last].y - pts[0].y : 0;
 		for (let i = 0; i < n; i++) {
-			const a = pts[i > 0 ? i - 1 : 0];
-			const b = pts[i < n - 1 ? i + 1 : n - 1];
-			let dx = b.x - a.x;
-			let dy = b.y - a.y;
+			let ax;
+			let ay;
+			let bx;
+			let by;
+			if (periodic && n > 2 && i === 0) {
+				ax = pts[n - 2].x - wrapDX;
+				ay = pts[n - 2].y - wrapDY;
+				bx = pts[1].x;
+				by = pts[1].y;
+			} else if (periodic && n > 2 && i === last) {
+				ax = pts[n - 2].x;
+				ay = pts[n - 2].y;
+				bx = pts[1].x + wrapDX;
+				by = pts[1].y + wrapDY;
+			} else {
+				const a = pts[i > 0 ? i - 1 : 0];
+				const b = pts[i < last ? i + 1 : last];
+				ax = a.x;
+				ay = a.y;
+				bx = b.x;
+				by = b.y;
+			}
+			let dx = bx - ax;
+			let dy = by - ay;
 			const len = Math.hypot(dx, dy) || 1;
 			dx /= len;
 			dy /= len;
@@ -662,6 +686,27 @@ const RENDER = {
 		s.x = this.wrapX ? Math.floor((ax + bx) * 0.5 / (fit.w / fit.scale)) * (fit.w / fit.scale) : 0;
 		s.y = this.wrapY ? Math.floor((ay + by) * 0.5 / (fit.h / fit.scale)) * (fit.h / fit.scale) : 0;
 		return s;
+	},
+
+	wrapRange(pts, n, fit) {
+		const r = this.wrapRangeScratch;
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
+		for (let i = 0; i < n; i++) {
+			if (pts[i].x < minX) minX = pts[i].x;
+			if (pts[i].x > maxX) maxX = pts[i].x;
+			if (pts[i].y < minY) minY = pts[i].y;
+			if (pts[i].y > maxY) maxY = pts[i].y;
+		}
+		r.nx = fit.w / fit.scale;
+		r.ny = fit.h / fit.scale;
+		r.kx0 = this.wrapX ? Math.floor(minX / r.nx) - 1 : 0;
+		r.kx1 = this.wrapX ? Math.floor(maxX / r.nx) + 1 : 0;
+		r.ky0 = this.wrapY ? Math.floor(minY / r.ny) - 1 : 0;
+		r.ky1 = this.wrapY ? Math.floor(maxY / r.ny) + 1 : 0;
+		return r;
 	},
 
 	clipMap(ctx, fit) {
@@ -722,6 +767,31 @@ const RENDER = {
 		ctx.restore();
 	},
 
+	strokeSegments(ctx, fit, pts, n, colorAtSeg, lineWidth) {
+		const wrap = this.wrapX || this.wrapY;
+		if (wrap) this.clipMap(ctx, fit);
+		const range = wrap ? this.wrapRange(pts, n, fit) : null;
+		const kx0 = wrap ? range.kx0 : 0;
+		const kx1 = wrap ? range.kx1 : 0;
+		const ky0 = wrap ? range.ky0 : 0;
+		const ky1 = wrap ? range.ky1 : 0;
+		for (let ky = ky0; ky <= ky1; ky++) {
+			for (let kx = kx0; kx <= kx1; kx++) {
+				const ox = wrap ? -kx * range.nx * fit.scale : 0;
+				const oy = wrap ? -ky * range.ny * fit.scale : 0;
+				for (let j = 1; j < n; j++) {
+					ctx.strokeStyle = colorAtSeg(j - 1);
+					ctx.lineWidth = lineWidth;
+					ctx.beginPath();
+					ctx.moveTo(fit.x + pts[j - 1].x * fit.scale + ox, fit.y + pts[j - 1].y * fit.scale + oy);
+					ctx.lineTo(fit.x + pts[j].x * fit.scale + ox, fit.y + pts[j].y * fit.scale + oy);
+					ctx.stroke();
+				}
+			}
+		}
+		if (wrap) ctx.restore();
+	},
+
 	drawBankRibbon(ctx, pts, n, colorAtSeg, fit, outline) {
 		if (n < 2) return;
 		const lx = this.bankLX;
@@ -730,48 +800,44 @@ const RENDER = {
 		const ry = this.bankRY;
 		const wrap = this.wrapX || this.wrapY;
 		if (wrap) this.clipMap(ctx, fit);
-		if (typeof ctx.fill === 'function') {
-			for (let j = 0; j < n - 1; j++) {
-				ctx.fillStyle = colorAtSeg(j);
-				const sh = this.segShift(fit, (lx[j] + lx[j + 1]) * 0.5, (ly[j] + ly[j + 1]) * 0.5, (rx[j] + rx[j + 1]) * 0.5, (ry[j] + ry[j + 1]) * 0.5);
-				const shx = sh.x;
-				const shy = sh.y;
-				ctx.beginPath();
-				ctx.moveTo(fit.x + (lx[j] - shx) * fit.scale, fit.y + (ly[j] - shy) * fit.scale);
-				ctx.lineTo(fit.x + (lx[j + 1] - shx) * fit.scale, fit.y + (ly[j + 1] - shy) * fit.scale);
-				ctx.lineTo(fit.x + (rx[j + 1] - shx) * fit.scale, fit.y + (ry[j + 1] - shy) * fit.scale);
-				ctx.lineTo(fit.x + (rx[j] - shx) * fit.scale, fit.y + (ry[j] - shy) * fit.scale);
-				if (typeof ctx.closePath === 'function') ctx.closePath();
-				ctx.fill();
-			}
-		}
-		if (outline) {
-			ctx.strokeStyle = outline;
-			ctx.lineWidth = 1;
-			ctx.beginPath();
-			if (wrap) {
-				for (let j = 0; j < n - 1; j++) {
-					const sh = this.segShift(fit, (lx[j] + lx[j + 1]) * 0.5, (ly[j] + ly[j + 1]) * 0.5, (rx[j] + rx[j + 1]) * 0.5, (ry[j] + ry[j + 1]) * 0.5);
-					const shx = sh.x;
-					const shy = sh.y;
-					ctx.moveTo(fit.x + (lx[j] - shx) * fit.scale, fit.y + (ly[j] - shy) * fit.scale);
-					ctx.lineTo(fit.x + (lx[j + 1] - shx) * fit.scale, fit.y + (ly[j + 1] - shy) * fit.scale);
-					ctx.moveTo(fit.x + (rx[j] - shx) * fit.scale, fit.y + (ry[j] - shy) * fit.scale);
-					ctx.lineTo(fit.x + (rx[j + 1] - shx) * fit.scale, fit.y + (ry[j + 1] - shy) * fit.scale);
+		const range = wrap ? this.wrapRange(pts, n, fit) : null;
+		const kx0 = wrap ? range.kx0 : 0;
+		const kx1 = wrap ? range.kx1 : 0;
+		const ky0 = wrap ? range.ky0 : 0;
+		const ky1 = wrap ? range.ky1 : 0;
+		for (let ky = ky0; ky <= ky1; ky++) {
+			for (let kx = kx0; kx <= kx1; kx++) {
+				const ox = wrap ? -kx * range.nx * fit.scale : 0;
+				const oy = wrap ? -ky * range.ny * fit.scale : 0;
+				if (typeof ctx.fill === 'function') {
+					for (let j = 0; j < n - 1; j++) {
+						ctx.fillStyle = colorAtSeg(j);
+						ctx.beginPath();
+						ctx.moveTo(fit.x + lx[j] * fit.scale + ox, fit.y + ly[j] * fit.scale + oy);
+						ctx.lineTo(fit.x + lx[j + 1] * fit.scale + ox, fit.y + ly[j + 1] * fit.scale + oy);
+						ctx.lineTo(fit.x + rx[j + 1] * fit.scale + ox, fit.y + ry[j + 1] * fit.scale + oy);
+						ctx.lineTo(fit.x + rx[j] * fit.scale + ox, fit.y + ry[j] * fit.scale + oy);
+						if (typeof ctx.closePath === 'function') ctx.closePath();
+						ctx.fill();
+					}
 				}
-			} else {
-				for (let i = 0; i < n; i++) {
-					const sx = fit.x + lx[i] * fit.scale;
-					const sy = fit.y + ly[i] * fit.scale;
-					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
-				}
-				for (let i = 0; i < n; i++) {
-					const sx = fit.x + rx[i] * fit.scale;
-					const sy = fit.y + ry[i] * fit.scale;
-					if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+				if (outline) {
+					ctx.strokeStyle = outline;
+					ctx.lineWidth = 1;
+					ctx.beginPath();
+					for (let i = 0; i < n; i++) {
+						const sx = fit.x + lx[i] * fit.scale + ox;
+						const sy = fit.y + ly[i] * fit.scale + oy;
+						if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+					}
+					for (let i = 0; i < n; i++) {
+						const sx = fit.x + rx[i] * fit.scale + ox;
+						const sy = fit.y + ry[i] * fit.scale + oy;
+						if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+					}
+					ctx.stroke();
 				}
 			}
-			ctx.stroke();
 		}
 		if (wrap) ctx.restore();
 	},
@@ -780,32 +846,42 @@ const RENDER = {
 		if (n < 2) return;
 		const wrap = this.wrapX || this.wrapY;
 		if (wrap) this.clipMap(ctx, fit);
+		const range = wrap ? this.wrapRange(pts, n, fit) : null;
+		const kx0 = wrap ? range.kx0 : 0;
+		const kx1 = wrap ? range.kx1 : 0;
+		const ky0 = wrap ? range.ky0 : 0;
+		const ky1 = wrap ? range.ky1 : 0;
 		ctx.strokeStyle = color;
 		ctx.lineWidth = 1.5;
-		ctx.beginPath();
-		let acc = spacing * 0.5;
-		for (let i = 0; i < n - 1; i++) {
-			const a = pts[i];
-			const b = pts[i + 1];
-			const seg = Math.hypot(b.x - a.x, b.y - a.y) * fit.scale;
-			if (!(seg > 0.5)) continue;
-			while (acc <= seg) {
-				const t = acc / seg;
-				const pxw = a.x + (b.x - a.x) * t;
-				const pyw = a.y + (b.y - a.y) * t;
-				const sh = this.segShift(fit, pxw, pyw, pxw, pyw);
-				const sx = fit.x + (pxw - sh.x) * fit.scale;
-				const sy = fit.y + (pyw - sh.y) * fit.scale;
-				const ang = Math.atan2(b.y - a.y, b.x - a.x) + (reversed ? Math.PI : 0);
-				const sz = 5;
-				ctx.moveTo(sx - Math.cos(ang - 0.55) * sz, sy - Math.sin(ang - 0.55) * sz);
-				ctx.lineTo(sx, sy);
-				ctx.lineTo(sx - Math.cos(ang + 0.55) * sz, sy - Math.sin(ang + 0.55) * sz);
-				acc += spacing;
+		for (let ky = ky0; ky <= ky1; ky++) {
+			for (let kx = kx0; kx <= kx1; kx++) {
+				const ox = wrap ? -kx * range.nx * fit.scale : 0;
+				const oy = wrap ? -ky * range.ny * fit.scale : 0;
+				ctx.beginPath();
+				let acc = spacing * 0.5;
+				for (let i = 0; i < n - 1; i++) {
+					const a = pts[i];
+					const b = pts[i + 1];
+					const seg = Math.hypot(b.x - a.x, b.y - a.y) * fit.scale;
+					if (!(seg > 0.5)) continue;
+					while (acc <= seg) {
+						const t = acc / seg;
+						const pxw = a.x + (b.x - a.x) * t;
+						const pyw = a.y + (b.y - a.y) * t;
+						const sx = fit.x + pxw * fit.scale + ox;
+						const sy = fit.y + pyw * fit.scale + oy;
+						const ang = Math.atan2(b.y - a.y, b.x - a.x) + (reversed ? Math.PI : 0);
+						const sz = 5;
+						ctx.moveTo(sx - Math.cos(ang - 0.55) * sz, sy - Math.sin(ang - 0.55) * sz);
+						ctx.lineTo(sx, sy);
+						ctx.lineTo(sx - Math.cos(ang + 0.55) * sz, sy - Math.sin(ang + 0.55) * sz);
+						acc += spacing;
+					}
+					acc -= seg;
+				}
+				ctx.stroke();
 			}
-			acc -= seg;
 		}
-		ctx.stroke();
 		if (wrap) ctx.restore();
 	},
 
@@ -898,7 +974,8 @@ const RENDER = {
 			const sm = reach.samples || [];
 			if (sm.length < 2) continue;
 			const f = this.reachFactors[r];
-			const pts = useSub ? NETWORK.smoothPts(sm, this.layers.subdiv) : sm;
+			const wrapped = !!(reach.wrapFed && sm.length > 2 && sm[0].wrapSeg);
+			const pts = useSub ? NETWORK.smoothPts(sm, this.layers.subdiv, wrapped) : sm;
 			const sub = useSub ? this.layers.subdiv : 1;
 			const sampleK = j => (j + 0.5) / sub;
 			const segColor = j => {
@@ -921,7 +998,7 @@ const RENDER = {
 					const i1 = i0 + 1 < sm.length ? i0 + 1 : i0;
 					return (sm[i0].w || 1) + ((sm[i1].w || 1) - (sm[i0].w || 1)) * (k - i0);
 				};
-				this.computeBanks(pts, wAt, this.layers.widthScale, pts.length);
+				this.computeBanks(pts, wAt, this.layers.widthScale, pts.length, wrapped);
 				this.drawBankRibbon(ctx, pts, pts.length, segColor, fit, bankOutline);
 				if (this.layers.center) {
 					ctx.save();
@@ -932,20 +1009,7 @@ const RENDER = {
 					ctx.restore();
 				}
 			} else if (this.layers.center) {
-				const wrapSegs = this.wrapX || this.wrapY;
-				if (wrapSegs) this.clipMap(ctx, fit);
-				for (let j = 1; j < sm.length; j++) {
-					ctx.strokeStyle = segColor(j - 1);
-					ctx.lineWidth = 2;
-					const sh = this.segShift(fit, sm[j - 1].x, sm[j - 1].y, sm[j].x, sm[j].y);
-					const shx = sh.x;
-					const shy = sh.y;
-					ctx.beginPath();
-					ctx.moveTo(fit.x + (sm[j - 1].x - shx) * fit.scale, fit.y + (sm[j - 1].y - shy) * fit.scale);
-					ctx.lineTo(fit.x + (sm[j].x - shx) * fit.scale, fit.y + (sm[j].y - shy) * fit.scale);
-					ctx.stroke();
-				}
-				if (wrapSegs) ctx.restore();
+				this.strokeSegments(ctx, fit, sm, sm.length, segColor, 2);
 			}
 			if (this.layers.arrows) this.drawArrows(ctx, pts, pts.length, fit, false, 64, 'rgba(12, 22, 32, 0.72)');
 			if (this.layers.labels) {
@@ -1046,15 +1110,7 @@ const RENDER = {
 			if (this.wrapX || this.wrapY) this.clipMap(ctx, fit);
 			if (this.layers.flowWidth && sol && e.active) {
 				const lw = 3 + 12 * (sol.Q[ei] / (sol.Qmax || 1));
-				for (let j = 0; j < pts.length - 1; j++) {
-					ctx.strokeStyle = edgeColor(j);
-					ctx.lineWidth = lw;
-					const sh = this.segShift(fit, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y);
-					ctx.beginPath();
-					ctx.moveTo(fit.x + (pts[j].x - sh.x) * fit.scale, fit.y + (pts[j].y - sh.y) * fit.scale);
-					ctx.lineTo(fit.x + (pts[j + 1].x - sh.x) * fit.scale, fit.y + (pts[j + 1].y - sh.y) * fit.scale);
-					ctx.stroke();
-				}
+				this.strokeSegments(ctx, fit, pts, pts.length, edgeColor, lw);
 			} else if (e.origin === 'reach' && e.wPts && this.layers.banks) {
 				this.computeBanks(pts, i => e.wPts[i], this.layers.widthScale, pts.length);
 				this.drawBankRibbon(ctx, pts, pts.length, edgeColor, fit, 'rgba(200, 224, 245, 0.35)');
@@ -1065,15 +1121,7 @@ const RENDER = {
 					ctx.lineWidth = lw + 2;
 					this.strokePts(ctx, fit, pts, pts.length);
 				}
-				for (let j = 0; j < pts.length - 1; j++) {
-					ctx.strokeStyle = edgeColor(j);
-					ctx.lineWidth = lw;
-					const sh = this.segShift(fit, pts[j].x, pts[j].y, pts[j + 1].x, pts[j + 1].y);
-					ctx.beginPath();
-					ctx.moveTo(fit.x + (pts[j].x - sh.x) * fit.scale, fit.y + (pts[j].y - sh.y) * fit.scale);
-					ctx.lineTo(fit.x + (pts[j + 1].x - sh.x) * fit.scale, fit.y + (pts[j + 1].y - sh.y) * fit.scale);
-					ctx.stroke();
-				}
+				this.strokeSegments(ctx, fit, pts, pts.length, edgeColor, lw);
 			}
 			if (this.layers.center) {
 				if ((e.closed || e.selfLoop) && typeof ctx.setLineDash === 'function') ctx.setLineDash([4, 3]);

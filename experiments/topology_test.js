@@ -324,6 +324,18 @@ const assertSettled = (river, label) => {
 	const gentle = mkReach([[20, 20], [23, 20], [23.9, 20.1], [26.9, 20.2]]);
 	RIVER.buildTopoGrid(map, { reaches: [gentle] });
 	assert.equal(RIVER.findTopoWeld({ reaches: [gentle] }), null, 'non-reversing short edge skips findTopoWeld');
+	const reversing = mkReach([[0, 0], [2, 0], [2.1, 1], [1.1, 1.1]]);
+	reversing.samples.forEach((s, i) => { s.load = (i + 1) * 0.1; });
+	const reversingRiver = { reaches: [reversing], remnants: [] };
+	const reversingMass = mass(reversingRiver.reaches);
+	RIVER.buildTopoGrid(map, reversingRiver);
+	const reversingHit = RIVER.findTopoWeld(reversingRiver);
+	assert.ok(reversingHit && reversingHit.iA === 0 && reversingHit.iB === 2,
+		'reversing short middle span is a real neck, not a remesh-only connector');
+	RIVER.resolveTopology(map, reversingRiver);
+	assert.ok(Math.abs(mass(reversingRiver.reaches) - reversingMass) < 1e-9,
+		'reversing neck resolution conserves suspended load');
+	assertSettled(reversingRiver, 'reversing short-span neck');
 
 	// 8f) preserveChannel drops coincident duplicates and sub-cell 2-point stubs
 	const pr = { reaches: [] };

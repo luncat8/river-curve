@@ -159,6 +159,9 @@ const MAP = {
 
 	// the smallest seam step, so a flat or rising tile still falls where water re-enters
 	WRAP_DROP: 1e-4,
+	// Below this distance from a tile boundary the bottom-cell interpolation is ill-conditioned.
+	// Treat that exit as the border reading so a seam solve cannot demand an enormous lap drop.
+	WRAP_EDGE_EPS: 1e-7,
 
 	// one row of the endless ramp through the tile: the heightmap's own mean grade plus the tilt
 	// ramp, floored so a flat or rising tile still falls at the seam
@@ -179,23 +182,57 @@ const MAP = {
 	// elevation one lap costs the water: the whole relief from the top row it enters to the row it
 	// left, plus one row of the ramp. The top of the next tile therefore sits exactly one row below
 	// the bottom of this one, so the seam keeps falling and the tile repeats unchanged.
+	seamDifference(map, entryX, entryY, exitX, exitY, drop) {
+		return MAP.flowGround(map, exitX, exitY, 0, drop) - MAP.flowGround(map, entryX, entryY, drop, drop);
+	},
+
 	seamDrop(map, entryX, entryY, exitX, exitY) {
-		const top = MAP.sampleGround(map, entryX, entryY);
-		const out = MAP.sampleGround(map, exitX, exitY);
-		return top - out + MAP.rowStep(map);
+		const step = MAP.rowStep(map);
+		const one = MAP.seamDifference(map, entryX, entryY, exitX, exitY, 1);
+		const two = MAP.seamDifference(map, entryX, entryY, exitX, exitY, 2);
+		const slope = two - one;
+		let drop = step;
+		if (slope > 1e-12) drop = 1 + (step - one) / slope;
+		else {
+			const top = MAP.sampleGround(map, entryX, entryY);
+			const out = MAP.sampleGround(map, exitX, exitY);
+			drop = top - out + step;
+		}
+		return drop > step ? drop : step;
 	},
 
 	// elevation water uses. No shift is the live ground; a wrapped station reads the same tile a
 	// whole lap down, so the stored heights repeat as one endless downhill ramp. Heights and the
 	// tilt ramp stay stored; only this reading shifts.
-	flowGround(map, x, y, shift) {
-		if (!map.wrapY || !(map.ny > 1) || !(shift > 0)) return MAP.sampleGround(map, x, y);
-		return MAP.sampleGround(map, x, y) - shift;
+	flowGround(map, x, y, shift, drop) {
+		if (!map.wrapY || !(map.ny > 1)) return MAP.sampleGround(map, x, y);
+		if (!(drop > 0)) {
+			const ground = MAP.sampleGround(map, x, y);
+			return shift ? ground - shift : ground;
+		}
+		const nx = map.nx;
+		const ny = map.ny;
+		const cx = MAP.coordX(map, x);
+		let cy = MAP.coordY(map, y);
+		if (cy > ny - MAP.WRAP_EDGE_EPS) cy = 0;
+		const x0 = Math.floor(cx);
+		const y0 = Math.floor(cy);
+		const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
+		const y1 = y0 < ny - 1 ? y0 + 1 : 0;
+		const fx = cx - x0;
+		const fy = cy - y0;
+		const lapShift = shift || 0;
+		const nextShift = y0 === ny - 1 ? lapShift + drop : lapShift;
+		const a = MAP.ground(map, x0 + y0 * nx) - lapShift;
+		const b = MAP.ground(map, x1 + y0 * nx) - lapShift;
+		const c = MAP.ground(map, x0 + y1 * nx) - nextShift;
+		const d = MAP.ground(map, x1 + y1 * nx) - nextShift;
+		return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 	},
 
 	// the waterline back in the stored terrain's frame: a lap shift is a reading, not a dug bed
 	storedWl(sample) {
-		return sample.shift > 0 ? sample.wl + sample.shift : sample.wl;
+		return sample.shift ? sample.wl + sample.shift : sample.wl;
 	},
 
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid

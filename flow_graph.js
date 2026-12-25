@@ -216,7 +216,9 @@ const FLOWGRAPH = {
 		let marks = 0;
 		for (let r = 0; r < reaches.length; r++) {
 			if (!touched[r]) continue;
+			const source = RIVER.sourceIndex(reaches[r]);
 			nodeAt[base[r]] = nodeAt[base[r] + reaches[r].samples.length - 1] = 0;
+			nodeAt[base[r] + source] = 0;
 		}
 		for (let i = 0; i < this.stations; i++) if (nodeAt[i] >= 0) marks++;
 		if (!marks) return false;
@@ -248,7 +250,7 @@ const FLOWGRAPH = {
 			const s = list[i];
 			if (!(s.bed >= s.w)) s.bed = s.w;
 			// a station made since the last refresh has not met the map yet
-			if (Number.isNaN(s.ground)) s.ground = MAP.flowGround(map, s.x, s.y, s.shift);
+			if (Number.isNaN(s.ground)) s.ground = MAP.flowGround(map, s.x, s.y, s.shift, reach.wrapDrop);
 			z[g + i] = s.ground - s.d - s.cut;
 			if (i) drag[g + i - 1] = rough * this.runLength(list, i) / this.bedSquared(list[i - 1], s);
 			const v = nodeAt[g + i];
@@ -257,10 +259,19 @@ const FLOWGRAPH = {
 			if (i) this.addEdge(list, r, from, i, nodeAt[g + from], v);
 			from = i;
 		}
-		const qIn = (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0);
-		if (this.isSpring(reach) && qIn > 0) {
-			spring[nodeAt[g]] += qIn;
-			this.total += qIn;
+		if (this.isSpring(reach)) {
+			const source = RIVER.sourceIndex(reach);
+			const sourceNode = nodeAt[g + source];
+			const qSource = reach.discharge > 0 ? reach.discharge : 0;
+			if (qSource > 0 && sourceNode >= 0) {
+				spring[sourceNode] += qSource;
+				this.total += qSource;
+			}
+			const qWrap = reach.wrapIn > 0 ? reach.wrapIn : 0;
+			if (qWrap > 0 && nodeAt[g] >= 0) {
+				spring[nodeAt[g]] += qWrap;
+				this.total += qWrap;
+			}
 		}
 		if (!this.isOutlet(reach)) return;
 		const v = nodeAt[g + n - 1];

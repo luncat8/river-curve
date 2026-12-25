@@ -61,26 +61,33 @@ const NETWORK = {
 		return out;
 	},
 
-	smoothPts(pts, sub) {
+	smoothPts(pts, sub, periodic) {
 		const n = pts.length;
 		if (sub <= 1 || n < 3) return pts;
 		const out = [];
-		for (let i = 0; i < n - 1; i++) {
+		const last = n - 1;
+		const wrapDX = periodic ? pts[last].x - pts[0].x : 0;
+		const wrapDY = periodic ? pts[last].y - pts[0].y : 0;
+		for (let i = 0; i < last; i++) {
 			const p0 = pts[i > 0 ? i - 1 : 0];
 			const p1 = pts[i];
 			const p2 = pts[i + 1];
-			const p3 = pts[i + 2 < n ? i + 2 : n - 1];
+			const p3 = pts[i + 2 < n ? i + 2 : last];
+			const p0x = periodic && i === 0 ? pts[n - 2].x - wrapDX : p0.x;
+			const p0y = periodic && i === 0 ? pts[n - 2].y - wrapDY : p0.y;
+			const p3x = periodic && i === last - 1 ? pts[1].x + wrapDX : p3.x;
+			const p3y = periodic && i === last - 1 ? pts[1].y + wrapDY : p3.y;
 			for (let s = 0; s < sub; s++) {
 				const t = s / sub;
 				const t2 = t * t;
 				const t3 = t2 * t;
 				out.push({
-					x: 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3),
-					y: 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3),
+					x: 0.5 * ((2 * p1.x) + (-p0x + p2.x) * t + (2 * p0x - 5 * p1.x + 4 * p2.x - p3x) * t2 + (-p0x + 3 * p1.x - 3 * p2.x + p3x) * t3),
+					y: 0.5 * ((2 * p1.y) + (-p0y + p2.y) * t + (2 * p0y - 5 * p1.y + 4 * p2.y - p3y) * t2 + (-p0y + 3 * p1.y - 3 * p2.y + p3y) * t3),
 				});
 			}
 		}
-		out.push(pts[n - 1]);
+		out.push(pts[last]);
 		return out;
 	},
 

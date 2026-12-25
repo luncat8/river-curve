@@ -318,4 +318,41 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 	assert.ok(pts.some(o => o.x >= fit.x && o.x < fit.x + 4 * fit.scale), 'segment past the east edge reappears at the west edge');
 	RENDER.layers.banks = false;
 }
+
+// Y wrap repeats bank ribbons as well as the centerline across the horizontal seam
+{
+	const wm = makeMap();
+	wm.wrapY = true;
+	const wrapped = [-0.7, 0, 20, 60, 255.3].map((y, i) => ({
+		x: 100 - i * 3, y, w: 4, d: 0.05, q: 0.02, load: 0, speed: 0.2, kappa: 0,
+	}));
+	RENDER.layers.banks = true;
+	RENDER.layers.arrows = false;
+	RENDER.setRiverView('speed');
+	const fit = RENDER.fit(wm);
+	const fillsBefore = calls.fills;
+	const opStart = calls.ops.length;
+	RENDER.draw({ map: wm, river: { reaches: [{ samples: wrapped }] } });
+	assert.ok(calls.fills - fillsBefore > wrapped.length - 1, 'Y-wrap repeats the bank ribbon into the next tile');
+	const ops = calls.ops.slice(opStart);
+	const bottomY = fit.y + (wm.ny - 0.7) * fit.scale;
+	const bottomX = fit.x + wrapped[0].x * fit.scale;
+	assert.ok(ops.some(o => (o.op === 'move' || o.op === 'line') && Math.abs(o.x - bottomX) < 1e-6 && Math.abs(o.y - bottomY) < 1e-6), 'the previous mouth is drawn at the bottom seam');
+	assert.ok(ops.some(o => (o.op === 'move' || o.op === 'line') && Math.abs(o.y - fit.y) < 1e-6), 'the border station is drawn at the top seam');
+	RENDER.layers.banks = false;
+}
+
+{
+	const pts = [
+		{ x: 10, y: -1 }, { x: 12, y: 0 }, { x: 14, y: 10 },
+		{ x: 12, y: 25 }, { x: 10, y: 31 },
+	];
+	RENDER.computeBanks(pts, () => 4, 1, pts.length, true);
+	const dx = pts[pts.length - 1].x - pts[0].x;
+	const dy = pts[pts.length - 1].y - pts[0].y;
+	close(RENDER.bankLX[pts.length - 1] - RENDER.bankLX[0], dx, 'the left bank closes across Y-wrap');
+	close(RENDER.bankLY[pts.length - 1] - RENDER.bankLY[0], dy, 'the left bank closes across Y-wrap');
+	close(RENDER.bankRX[pts.length - 1] - RENDER.bankRX[0], dx, 'the right bank closes across Y-wrap');
+	close(RENDER.bankRY[pts.length - 1] - RENDER.bankRY[0], dy, 'the right bank closes across Y-wrap');
+}
 console.log('render_fixtures=pass');

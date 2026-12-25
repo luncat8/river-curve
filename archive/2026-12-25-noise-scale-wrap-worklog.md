@@ -50,3 +50,24 @@ validation: node --check map/river/water/flow_graph/render/report; wrap_test, do
 decisions: a lap is a rigid copy of the tile, so one number covers the reach and the run; the top of the next tile is one rowStep under the bottom of this one, so the seam always falls and the top keeps its relief instead of being dug to the bottom's level. Water accumulating with the source on is the point of a closed map, not leakage.
 pitfalls: the old per-column drop and the WRAP_DROP fallback levelled a cliff seam to the bottom row; footprint guards must skip wrapSeg, not test fpOutL
 next: 30k wrapped steps watching topoStats, width growth and whether the accumulating Q floods the map
+
+continuous-y-wrap (replaces gradient-y-wrap)
+changed: river.js — previous-mouth and explicit-border stations, source-index routing, lap offsets, mouth-to-head width matching, stored-Y footprint guards
+changed: map.js/water.js/flow_graph.js — signed lap readings, mouth-seeded inflow/sediment and lap advancement without bottom export
+changed: render.js/bed.js/experiments — periodic ghost layers and seam, terrain, width and volume regressions
+validation: L0 checks; wrap_test, render_test, dom_smoke and affected bed/routing/migration/topology/sediment/two-shores suites pass; real 64x128 canvas 1000 steps: 0 top-row changes, aligned seam (error <1e-16); 12000 steps: wrapOffset=1, exported=0, residual ~1e-13
+decisions: water volume is width×depth×section length for wet stations; summing discharge per station falsely grows when remeshing adds stations. Virtual geometry is a reading, not stored terrain.
+pitfalls: clamp Y only for stored-terrain footprints; X wrapping remains periodic. Match virtual widths to mouth/head or the seam visibly jumps.
+next: inspect long-run width growth and topology separately from seam continuity
+
+seam-entry-source-followup (continues continuous-y-wrap)
+changed: river.js — actual-polyline next-lap entry, lap rebase/rebuild, direction-sensitive neck welds, and pinned wrapped source
+changed: map.js/water.js — affine seam drop with border conditioning, periodic ground/metrics, and post-topology refresh
+changed: curve.js/render.js/network.js/flow_graph.js — periodic neighbors, banks, smoothing, and ground reads
+changed: experiments — random clamp/ramp, border, rebased-entry, reversing-neck, bank-closure, and source-anchor regressions
+validation: all 25 test files pass; 12000/30000-step wrapped runs are finite, settled, zero-export, with ledger residual about 1e-13
+validation: forced rebuild conserves load; zero-source input stops, exported stays zero, and residual stays below 5e-14
+decisions: a clamped seam may fall farther than rowStep; near-border readings use WRAP_EDGE_EPS to avoid the singular last-cell solve
+decisions: the wrapped source is the first non-virtual station, not array index zero; Source Q zero recirculates water but adds no sediment
+pitfalls: do not use summed station discharge as water volume or shared neighbor scratch as live sample storage
+next: browser-check overlay rendering and long-run width/topology

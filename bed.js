@@ -214,6 +214,8 @@ const BED = {
 					const dx = xx - x;
 					const d = dx * dx + dy * dy;
 					if (d > band * band) continue;
+					// the stored bed is one tile; a virtual Y continuation must not carve the opposite edge
+					if (yy < 0 || yy >= ny) continue;
 					const j = MAP.cellAt(map, xx, yy);
 					if (j < 0) continue;
 					if (d < dist[j]) {
