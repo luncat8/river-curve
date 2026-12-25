@@ -416,8 +416,9 @@ const RENDER = {
 				this.tooltipRow('cap', cap.toFixed(4));
 				this.tooltipRow('sat', sat.toFixed(2));
 				this.tooltipRow('slope', (s.slope || 0).toExponential(1) + '  ' + (Math.atan(s.slope || 0) * 180 / Math.PI).toFixed(3) + '°');
-				this.tooltipRow('wl', (s.wl || 0).toFixed(4));
-				this.tooltipRow('gap', ((p ? p.ground : 0) - (s.wl || 0)).toFixed(4));
+				const wl = typeof MAP !== 'undefined' ? MAP.storedWl(s) : s.wl || 0;
+				this.tooltipRow('wl', wl.toFixed(4));
+				this.tooltipRow('gap', ((p ? p.ground : 0) - wl).toFixed(4));
 				this.tooltipRow('kappa', Number.isFinite(s.kappa) ? s.kappa.toFixed(3) : '—');
 				this.tooltipRow('lag', Number.isFinite(s.kappaLag) ? s.kappaLag.toFixed(3) : '—');
 			}

@@ -320,8 +320,7 @@ const WATER = {
 				const migrationShare = bendSide / drive;
 				const fp = (side === 0 ? sample.fpOutL : sample.fpOutR) || sample.fp;
 				// a lap-shifted waterline is a reading, not terrain: carve against the stored level
-				const storedWl = map.wrapY && sample.lap > 0 && sample.drop ? sample.wl + sample.lap * sample.drop : sample.wl;
-				const result = WATER.erodeSection(map, fp, storedWl, kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
+				const result = WATER.erodeSection(map, fp, MAP.storedWl(sample), kappa, sample.speed, dnMax, step, validate, sample, drive, referenceCost);
 				out.material += result.material;
 				out.rejected += result.rejected;
 				if (!(result.dn > 0)) continue;

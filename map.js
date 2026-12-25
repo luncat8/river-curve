@@ -157,50 +157,45 @@ const MAP = {
 		return map.wrapY ? dy - map.ny * Math.round(dy / map.ny) : dy;
 	},
 
-	// extra drop so a flat or rising border still falls; a falling border uses its own slope
+	// the smallest seam step, so a flat or rising tile still falls where water re-enters
 	WRAP_DROP: 1e-4,
 
-	// elevation of the re-entry at one column: the bottom row, one continued step lower. The step is
-	// the heightmap's own last-row slope plus one row of tilt; a flat or rising seam still drops by
-	// WRAP_DROP, so a cliff at the top enters below the bottom instead of jumping up to it.
-	reentryAt(map, col) {
-		const ny = map.ny;
-		const nx = map.nx;
-		const last = ny - 1;
-		const bot = map.heights[col + last * nx];
-		const above = map.heights[col + (ny - 2) * nx];
-		const step = bot - above;
-		const tiltSlope = map.tilt && last > 0 ? -2 * map.tilt / last : 0;
-		const natural = step + tiltSlope;
-		const fall = natural < -MAP.WRAP_DROP ? -natural : MAP.WRAP_DROP;
-		const tilt = map.tilt && last > 0 ? map.tilt * (1 - 2 * last / last) : 0;
-		return bot + tilt - fall;
-	},
-
-	// how far one lap below the tile a column's water sits: plain top-row ground minus the
-	// re-entry elevation, so the seam step is the heightmap's own last-row slope plus the
-	// continued tilt, floored at WRAP_DROP even where the top is a cliff above the bottom
-	seamDropAt(map, col) {
-		return MAP.ground(map, col) - MAP.reentryAt(map, col);
-	},
-
-	// elevation water uses. A station with no lap is the live ground. lap > 0 is water that
-	// left the bottom and came back in at the top: the whole lap reads the tile shifted down
-	// by the column's seam drop, so row 0 lands at the re-entry below the bottom row and the
-	// rows under it keep falling instead of climbing back to the high top. Heights and the
-	// tilt ramp stay stored; only this reading shifts, once per lap.
-	flowGround(map, x, y, lap, drop) {
-		if (!map.wrapY || !(map.ny > 1) || !(lap > 0)) return MAP.sampleGround(map, x, y);
-		let d = drop;
-		if (d === undefined) {
-			const nx = map.nx;
-			const cx = MAP.coordX(map, x);
-			const x0 = Math.floor(cx);
-			const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
-			const fx = cx - x0;
-			d = MAP.seamDropAt(map, x0) * (1 - fx) + MAP.seamDropAt(map, x1) * fx;
+	// one row of the endless ramp through the tile: the heightmap's own mean grade plus the tilt
+	// ramp, floored so a flat or rising tile still falls at the seam
+	rowStep(map) {
+		const last = map.ny - 1;
+		if (!(last > 0)) return 0;
+		const { nx, heights } = map;
+		let top = 0;
+		let bottom = 0;
+		for (let x = 0; x < nx; x++) {
+			top += heights[x];
+			bottom += heights[x + last * nx];
 		}
-		return MAP.sampleGround(map, x, y) - lap * d;
+		const descent = (2 * (map.tilt || 0) + (top - bottom) / nx) / last;
+		return descent > MAP.WRAP_DROP ? descent : MAP.WRAP_DROP;
+	},
+
+	// elevation one lap costs the water: the whole relief from the top row it enters to the row it
+	// left, plus one row of the ramp. The top of the next tile therefore sits exactly one row below
+	// the bottom of this one, so the seam keeps falling and the tile repeats unchanged.
+	seamDrop(map, entryX, entryY, exitX, exitY) {
+		const top = MAP.sampleGround(map, entryX, entryY);
+		const out = MAP.sampleGround(map, exitX, exitY);
+		return top - out + MAP.rowStep(map);
+	},
+
+	// elevation water uses. No shift is the live ground; a wrapped station reads the same tile a
+	// whole lap down, so the stored heights repeat as one endless downhill ramp. Heights and the
+	// tilt ramp stay stored; only this reading shifts.
+	flowGround(map, x, y, shift) {
+		if (!map.wrapY || !(map.ny > 1) || !(shift > 0)) return MAP.sampleGround(map, x, y);
+		return MAP.sampleGround(map, x, y) - shift;
+	},
+
+	// the waterline back in the stored terrain's frame: a lap shift is a reading, not a dug bed
+	storedWl(sample) {
+		return sample.shift > 0 ? sample.wl + sample.shift : sample.wl;
 	},
 
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid

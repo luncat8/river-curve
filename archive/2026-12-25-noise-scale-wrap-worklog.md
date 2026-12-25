@@ -40,3 +40,13 @@ changed: experiments/wrap_test.js — spring-return assertions replaced by seam-
 validation: node --check map/river/water/flow_graph/main/report; wrap_test and the full experiments/*_test.js suite pass
 decisions: the continuation is spatial, not a spring bonus and not a closed ring. Water on the map grows while the source is on and holds at source 0. The stored heightmap and tilt ramp are not rewritten; only the elevation a re-entered station reads is shifted, so a channel that starts at the top keeps its source head.
 pitfalls: a conduit is an ordinary reach for the step loop, so refresh must not rebuild footprints on a station that has none (pasted rivers). Shore edge drain is unchanged.
+
+gradient-y-wrap (replaces y-wrap-reentry)
+changed: map.js — reentryAt/seamDropAt gone; rowStep (mean heightmap grade plus tilt, floored) and seamDrop (seam relief plus one rowStep) define one lap; flowGround takes the shift, storedWl returns the waterline to the stored frame
+changed: river.js — one wrap shift per reach instead of per-column lap/drop and the glide: wrapReach prepends the top run at the border, seamShift re-reads the drop every step, merge/subdivide/clone carry the shift, buildStrip skips wrapSeg so the run owns no bank
+changed: water.js/render.js/report.js — carve and readouts use MAP.storedWl; flow_graph passes s.shift
+changed: experiments/wrap_test.js — lap/drop and glide assertions replaced by ramp invariants (every column enters one rowStep under the bottom it left, the shifted tile keeps its relief, the next lap is a whole copy lower) and by run/shift reach fixtures
+validation: node --check map/river/water/flow_graph/render/report; wrap_test, dom_smoke and all 25 experiments/*_test.js pass; 64x128 default scene 5000 wrapped steps: shift 0.4087 held, 13-station run, 0 NaN, exported 0, residual 0, sum 1.16 -> 3.89, mouth q 0.02 -> 0.04; unwrapped scene unchanged
+decisions: a lap is a rigid copy of the tile, so one number covers the reach and the run; the top of the next tile is one rowStep under the bottom of this one, so the seam always falls and the top keeps its relief instead of being dug to the bottom's level. Water accumulating with the source on is the point of a closed map, not leakage.
+pitfalls: the old per-column drop and the WRAP_DROP fallback levelled a cliff seam to the bottom row; footprint guards must skip wrapSeg, not test fpOutL
+next: 30k wrapped steps watching topoStats, width growth and whether the accumulating Q floods the map

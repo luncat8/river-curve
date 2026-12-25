@@ -104,9 +104,10 @@ const REPORT = {
 			migration.push(((s.dnL - s.dnR) * 0.5 || 0).toExponential(1));
 			if (typeof WATER !== 'undefined' && s.dnL >= WATER.DN_MAX * 0.99 && s.dnR >= WATER.DN_MAX * 0.99) bothMaxAdvance++;
 			if (typeof MAP === 'undefined') continue;
+			const wl = MAP.storedWl(s);
 			for (const outer of [s.fpOutL, s.fpOutR]) {
 				if (!outer) continue;
-				for (let k = 0; k < outer.n; k++) bankCostSum += MAP.advanceCost(map, outer.cells[k], s.wl, outer.cov[k]);
+				for (let k = 0; k < outer.n; k++) bankCostSum += MAP.advanceCost(map, outer.cells[k], wl, outer.cov[k]);
 			}
 			if (typeof WATER === 'undefined') continue;
 			for (const fp of [s.fpInL, s.fpInR]) {
