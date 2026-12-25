@@ -9,6 +9,8 @@ global.MAP = MAP;
 global.LAW = LAW;
 global.CURVE = CURVE;
 const RIVER = require('../river.js');
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
 const BED = require('../bed.js');
@@ -96,7 +98,9 @@ const assertSettled = (river, label) => {
 	const after = mass(river.reaches);
 	assert.ok(Math.abs(after - before) < 1e-9, `dock: mass ${before} -> ${after}`);
 	assert.equal(river.reaches.length, 3, `dock: split into three (${river.reaches.length})`);
-	assert.ok(river.reaches[1].closed && river.reaches[2].closed, 'dock: both parts closed');
+	const [, upper, lower] = river.reaches;
+	assert.ok(upper.cutLast && !upper.cutFirst && upper.discharge > 0, 'dock: the upper part keeps its spring');
+	assert.ok(lower.cutFirst && !lower.cutLast && lower.discharge === 0, 'dock: the lower part keeps its outlet');
 	assertSettled(river, 'dock');
 }
 
@@ -353,7 +357,7 @@ const assertSettled = (river, label) => {
 	const docked = rv.reaches[1];
 	assert.ok(docked && docked.dock && docked.dock.to === 0 && docked.dock.first && docked.dock.last,
 		`loose closed reach re-docks both mouths within DOCK_R (${JSON.stringify(docked && docked.dock)})`);
-	RIVER.routeFlow(rv);
+	FLOWGRAPH.route(map, rv);
 	assert.ok(docked.routeQ > 0, `re-docked reach carries routed flow (${docked.routeQ})`);
 
 	// 9b) cross-reach proximity weld connects a grazing leftover (not crossing) into docked arms
@@ -424,7 +428,7 @@ const assertSettled = (river, label) => {
 	assert.ok(rRv.reaches.length >= 2, 'revived remnant joins active reaches');
 	assert.equal(rRv.reaches[1].recaptured, true);
 	assert.ok(rRv.reaches[1].dock && rRv.reaches[1].dock.to === 0, 'revived remnant docks to active reach');
-	RIVER.routeFlow(rRv);
+	FLOWGRAPH.route(map, rRv);
 	assert.ok(rRv.reaches[1].routeQ > 0, 'revived remnant carries live routed flow');
 	assert.ok(Math.abs(mass(rRv.reaches) - m0) < 1e-9, 'remnant revival conserves mass');
 

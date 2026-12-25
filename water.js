@@ -28,6 +28,7 @@ const WATER = {
 	// after migration, and speed/span would then demand ~1e13 CFL substeps in advectReach.
 	// A quarter-cell span bounds the substep count while moving a negligible extra mass.
 	MIN_SPAN: 0.25,
+	BED_RATE: 0.05,
 
 	sectionLength(samples, i) {
 		if (samples.length < 2) return 0;
@@ -126,7 +127,8 @@ const WATER = {
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
 				const mass = a.load * (Math.min(a.speed, WATER.FLOW_SPEED_CAP) * step / eff);
 				a.load -= mass;
-				if (i + 1 < n) samples[i + 1].load += mass;
+				if (a.back) samples[i > 0 ? i - 1 : 0].load += mass;
+				else if (i + 1 < n) samples[i + 1].load += mass;
 				else exported += mass;
 			}
 		}
@@ -144,7 +146,7 @@ const WATER = {
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
 			if (!(s.qBase >= 0)) s.qBase = s.q >= 0 ? s.q : 0;
-			if (i > 0) {
+			if (i > 0 && !s.pin) {
 				const d = Math.abs(samples[i - 1].qBase - s.qBase);
 				if (d > maxDiff) maxDiff = d;
 			}
@@ -152,7 +154,7 @@ const WATER = {
 		reach.qSeeded = true;
 		if (!(maxDiff > 1e-15)) return false;
 		const head = samples[0].wl - samples[n - 1].wl;
-		if (!reach.closed && !(head > 0)) return false;
+		if (!reach.closed && reach.routeQ === undefined && !(head > 0)) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
 		const mult = WATER.WAVE_CELERITY;
@@ -180,6 +182,7 @@ const WATER = {
 			for (let i = n - 1; i >= 1; i--) {
 				const prev = samples[i - 1];
 				const cur = samples[i];
+				if (cur.pin) continue;
 				const dq = prev.qBase - cur.qBase;
 				if (!dq) continue;
 				const ci = cel[i - 1] > cel[i] ? cel[i - 1] : cel[i];
@@ -482,6 +485,7 @@ const WATER = {
 			const delta = (sample.dwL || 0) + (sample.dwR || 0);
 			if (!delta) continue;
 			sample.wExcess += delta;
+			if (sample.bed > 0) sample.bed = Math.max(0, sample.bed + delta);
 			const w = sample.wRef + sample.wExcess;
 			if (w > 0) {
 				sample.w = w;
@@ -631,6 +635,24 @@ const WATER = {
 		return (0.25 + 0.75 * clean) * flow;
 	},
 
+	// Running water keeps its bed cut through higher ground it wanders onto: down to the lowest
+	// ground it has already passed. A bed left dry goes back to the ground around it.
+	holdBed(samples, dt) {
+		const move = Math.min(1, WATER.BED_RATE * dt);
+		let line = Infinity;
+		for (let i = 0; i < samples.length; i++) line = WATER.cutBed(samples[i], false, line, move);
+		line = Infinity;
+		for (let i = samples.length - 1; i >= 0; i--) line = WATER.cutBed(samples[i], true, line, move);
+	},
+
+	cutBed(s, back, line, move) {
+		if (s.back !== back) return Infinity;
+		const low = s.ground < line ? s.ground : line;
+		const flow = s.speed > 0 ? s.speed / (s.speed + LAW.MIN_SPEED) : 0;
+		s.cut += (flow * (s.ground - low) - s.cut) * move;
+		return low;
+	},
+
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
 	// deposition precedes advection so the locally eroded load can feed the same section's bar; the sink sees post-step load
 	stepReach(map, reach, dt, dnMax, options) {
@@ -647,6 +669,7 @@ const WATER = {
 		RIVER.refresh(map, reach, reach.routeQ !== undefined);
 		if (!WATER.advectFlow(reach, dt)) LAW.updateReach(reach);
 		const samples = reach.samples;
+		WATER.holdBed(samples, dt);
 		for (let i = 0; i < samples.length; i++) {
 			samples[i].dnL = 0;
 			samples[i].dnR = 0;
@@ -665,7 +688,8 @@ const WATER = {
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
 		reach.lastExport = exported;
-		WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
+		const spring = FLOWGRAPH.isSpring(reach);
+		if (spring) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
 		// every reach is live water — a detached side path erodes and relaxes like the main channel
@@ -674,15 +698,15 @@ const WATER = {
 		const L = WATER.ledger;
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
-		// a docked loop is fed and drained by the reach it shares a junction with: its inlet
-		// was diverted from that reach's mouth and its export returns there (returnExports),
-		// so only the source reach recycles into itself and only it reports to the ledger
-		const docked = reach.routeDone && reach.routeMouth;
+		// a docked end drains into the reach it sits on (returnExports), so only a free end
+		// loses sediment; in loop mode it goes back to the springs
+		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
 		if (opts.recycle) {
-			if (!docked) WATER.feedSources(reach, exported, out);
+			if (spring) WATER.feedSources(reach, lost, out);
+			else L.pending += lost;
 			L.recycled += out.recycled;
-		} else if (!docked) {
-			L.exported += exported;
+		} else {
+			L.exported += lost;
 		}
 		return out;
 	},
@@ -702,6 +726,24 @@ const WATER = {
 			L.input += input;
 		}
 		return input;
+	},
+
+	// what left through a reach without a spring goes back to all springs by their discharge
+	sharePending(river, ledger) {
+		const L = ledger || WATER.ledger;
+		if (!(L.pending > 0)) return;
+		let total = 0;
+		for (let r = 0; r < river.reaches.length; r++) total += WATER.springNow(river.reaches[r]);
+		if (!(total > 0)) return;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const q = WATER.springNow(river.reaches[r]);
+			if (q > 0) river.reaches[r].samples[0].load += L.pending * q / total;
+		}
+		L.pending = 0;
+	},
+
+	springNow(reach) {
+		return reach.samples.length && FLOWGRAPH.isSpring(reach) && reach.samples[0].q > 0 ? reach.discharge : 0;
 	},
 
 	// recycle: this step's sink export returns to the reach source; pending waits while the source is dry
@@ -732,10 +774,11 @@ const WATER = {
 		out.moved = 0;
 		const reachRes = WATER.stepResult;
 		if (!(dt > 0) || !river) return out;
-		// the junction node first: each docked leftover learns its share of the target's
-		// flow, and the sediment split follows that share before anything moves
-		RIVER.routeFlow(river);
-		WATER.divertInlets(river);
+		// the junctions first: every reach learns its share of the water, and the sediment
+		// at a mouth splits by that share before anything moves
+		FLOWGRAPH.route(map, river);
+		WATER.divertInlets(river, dt);
+		if (options && options.recycle) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
 			out.eroded += step.eroded;
@@ -759,43 +802,42 @@ const WATER = {
 		return out;
 	},
 
-	// the split is a flow split, so the sediment splits with it: the target's mouth hands the
-	// loop its share of the load it is carrying, and the target advects the rest
-	divertInlets(river) {
-		for (let r = 0; r < river.reaches.length; r++) {
-			const reach = river.reaches[r];
-			const mouth = reach.routeMouth;
-			if (!reach.routeDone || !mouth) continue;
-			const target = river.reaches[mouth.ti];
-			if (!target || mouth.s1 >= target.samples.length) continue;
-			const src = target.samples[mouth.s1];
-			const cut = src.load * mouth.share;
-			if (!(cut > 0)) continue;
-			src.load -= cut;
-			reach.samples[0].load += cut;
+	// Sediment leaves a junction with the water: each mouth takes what its own discharge
+	// carries out of the landing station in this step, the host advects the rest.
+	divertInlets(river, dt) {
+		const reaches = river.reaches;
+		for (let r = 0; r < reaches.length; r++) {
+			const { samples, dock, routeQ, tailIn } = reaches[r];
+			if (!dock || !(routeQ > 0 || tailIn > 0)) continue;
+			const head = samples[0];
+			const tail = samples[samples.length - 1];
+			if (!head.back) WATER.divert(reaches[RIVER.dockFirst(dock)], head, routeQ, dt);
+			if (tailIn > 0) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tailIn, dt);
 		}
 		return river;
 	},
 
-	// a docked loop drains back into the target at the mouth it left from: the export stays
-	// inside the river, so no reach reports it and the ledger never double-counts it
+	divert(host, mouth, q, dt) {
+		if (!host || !(q > 0) || !(host.samples.length > 1)) return;
+		const at = FLOWGRAPH.landingStation(host.samples, mouth);
+		const src = host.samples[at];
+		const speed = Math.min(LAW.speed(q, src.w, src.d), WATER.FLOW_SPEED_CAP);
+		const span = Math.max(WATER.sectionLength(host.samples, at), WATER.MIN_SPAN);
+		const cut = src.load * Math.min(1, speed * dt / span);
+		src.load -= cut;
+		mouth.load += cut;
+	},
+
+	// what a docked end lets out stays inside the river, so no reach reports it
 	returnExports(river) {
-		for (let r = 0; r < river.reaches.length; r++) {
-			const reach = river.reaches[r];
-			const mouth = reach.routeMouth;
-			if (!reach.routeDone || !mouth) continue;
-			const amount = reach.lastExport;
-			if (!(amount > 0)) continue;
-			const target = river.reaches[mouth.ti];
-			if (!target || !target.samples.length) continue;
-			// the target may have been remeshed this step: re-find the mouth by geometry,
-			// at whichever end of this reach is the one docked to it
-			const list = reach.samples;
-			let idx = RIVER.nearestStation(target.samples, list[list.length - 1]);
-			if (idx < 0) idx = RIVER.nearestStation(target.samples, list[0]);
-			if (idx < 0) continue;
-			target.samples[idx].load += amount;
-			reach.lastExport = 0;
+		const reaches = river.reaches;
+		for (let r = 0; r < reaches.length; r++) {
+			const { samples, dock } = reaches[r];
+			if (!dock) continue;
+			const host = reaches[RIVER.dockLast(dock)];
+			if (!host || !(reaches[r].lastExport > 0)) continue;
+			host.samples[FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1])].load += reaches[r].lastExport;
+			reaches[r].lastExport = 0;
 		}
 		return river;
 	},

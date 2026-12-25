@@ -14,6 +14,8 @@ global.LAW = LAW;
 global.CURVE = CURVE;
 const BED = require('../bed.js');
 const RIVER = require('../river.js');
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 
 const close = (actual, expected, label, tol = 1e-6) =>
 	assert.ok(Math.abs(actual - expected) < tol, `${label}: ${actual} != ${expected}`);

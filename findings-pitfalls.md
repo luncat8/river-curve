@@ -247,3 +247,16 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 - "Not above the water" is no height limit on sloping ground: the next cell uphill always offers room, and bars grew into walls. New land closes in on the mean of the solid land around it.
 - The outlet only drains, so which edge cells drain depends on the level. Deciding that before the solve can leave a moved mouth without any outlet for a whole solve; check again after it.
 - Speed in a loop shrunk to nothing is a ratio of two tiny numbers. Anything that counts substeps from it needs the speed cap (one reach asked for 8e10 substeps).
+
+## Central-line flow graph — what connected curves taught
+
+- `routeFlow` in the notes above is gone; `flow_graph.js` and `flow_levels.js` solve all junctions together.
+- Lagged conductances oscillate over sills and in backwater. Walk each edge from its lower end up and solve one depth per station.
+- Resistance from the wet width feeds back into the share until a loop starves. Use the carved width.
+- Purely quadratic friction stalls the solver on idle curves; keep a small linear part.
+- A bed fixed to the ground under the centre line blocks a river that wanders onto higher ground. Tying the bed to the water line instead made the split flip every other step, because reversing a reach changed the water line. The bed must not depend on the order of the stations.
+- A solve can stop early; the water balance must not depend on it. The downhill sweep makes it exact.
+- NaN passes `Math.abs(x) > limit` as calm. Test for rest, not for movement.
+- Side curves that carry water also migrate and cross each other. Keeping every small wet piece between two curves grew the clear-water scene to the 256-reach cap; keeping only pieces another curve hangs on brought it to about 100. Folding pieces that lie inside their host's water did not lower the count.
+- `rings` in open mode ends with dry circles: its spring and outlet are two cells apart, so the circles touch the river at one point and have no drop.
+- 8000-step runs passed while faults waited at 16657 and 22099 steps. Run 30000, and `stall_diagnostic.js` as well.

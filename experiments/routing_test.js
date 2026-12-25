@@ -1,6 +1,6 @@
-// owns: junction routing fixtures — a cut leftover carries its conductance share, the
+// owns: junction routing fixtures — a cut leftover carries its share, the
 // through path keeps only the rest, and no water is created or lost
-// edit for: routeFlow, the junction dip, sediment split at a mouth
+// edit for: FLOWGRAPH on cut reaches, sediment ledger at a mouth
 
 const assert = require('node:assert/strict');
 const MAP = require('../map.js');
@@ -12,6 +12,8 @@ global.CURVE = CURVE;
 const BED = require('../bed.js');
 global.BED = BED;
 const RIVER = require('../river.js');
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
 
@@ -62,7 +64,7 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	assert.ok(ledger.eroded > 0 && ledger.deposited > 0, 'routing: both erodes and deposits while split');
 }
 
-// 2) the junction dip: a loop docked at two distinct stations takes its share out of the
+// 2) the split: a loop docked at two distinct stations takes its share out of the
 // through path between them, and what the loop gains is exactly what the through path lost
 {
 	// y grows downward, so this path falls: the reach carries a positive head
@@ -72,14 +74,10 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	loop.discharge = 0;
 	loop.dock = { to: 0, first: true, last: true };
 	const river = { reaches: [through, loop] };
-	RIVER.routeFlow(river);
+	FLOWGRAPH.route(map, river);
 
-	assert.ok(loop.routeDone && loop.routeQ > 0, `routing: the loop takes a share (${loop.routeQ})`);
+	assert.ok(loop.routeQ > 0, `routing: the loop takes a share (${loop.routeQ})`);
 	assert.ok(loop.routeQ < through.discharge, 'routing: the loop takes less than the whole discharge');
-	const dips = through.routeDips;
-	assert.ok(dips && dips.length === 1, `routing: the through path is dipped once (${dips && dips.length})`);
-	assert.equal(dips[0].from, 2, 'routing: the dip starts at the upstream mouth');
-	assert.equal(dips[0].to, 2, 'routing: the dip ends before the downstream mouth');
 
 	RIVER.refresh(map, through);
 	RIVER.refresh(map, loop);
@@ -102,7 +100,7 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	RIVER.resolveTopology(map, river);
 	assert.equal(river.reaches.length, 3, `dock: through + two halves (${river.reaches.length})`);
 	for (let step = 0; step < 200; step++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-	const halves = river.reaches.filter(r => r.closed);
+	const halves = river.reaches.filter(r => r.dock);
 	assert.ok(halves.length >= 1, `dock: a docked half survives (${halves.length})`);
 	for (const half of halves) {
 		assert.ok(maxQ(half) > 0, `routing: a docked half carries flow (q ${maxQ(half)})`);
@@ -156,12 +154,11 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	longLoop.discharge = 0;
 	longLoop.dock = { to: 0, first: true, last: true };
 	const river2 = { reaches: [through, shortLoop, longLoop] };
-	RIVER.routeFlow(river2);
-	assert.ok(shortLoop.routeMouth && longLoop.routeMouth, 'resistance: both loops dock at the junction');
-	assert.ok(shortLoop.routeMouth.share > longLoop.routeMouth.share,
-		`resistance: the shorter loop takes the bigger share (${shortLoop.routeMouth.share.toFixed(3)} > ${longLoop.routeMouth.share.toFixed(3)})`);
-	const dipped = (through.routeDips || []).reduce((sum, dip) => sum + dip.q, 0);
-	assert.ok(Math.abs(dipped - (shortLoop.routeQ + longLoop.routeQ)) < 1e-12,
+	FLOWGRAPH.route(map, river2);
+	assert.ok(longLoop.routeQ > 0 && shortLoop.routeQ > longLoop.routeQ,
+		`resistance: the shorter loop takes the bigger share (${shortLoop.routeQ} > ${longLoop.routeQ})`);
+	const given = through.discharge - through.samples[2].qBase;
+	assert.ok(Math.abs(given - (shortLoop.routeQ + longLoop.routeQ)) < 1e-12,
 		'resistance: the through path gives up exactly what the two loops took');
 }
 

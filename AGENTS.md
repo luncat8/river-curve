@@ -55,6 +55,8 @@ getObj().data().action()
 	law.js     — owns the law constants (`REF_DISCHARGE`) and the rates of one section (`flowScale`, `capacity`, `saturation`, `erosionDrive`, `depositionBudget`). edit for rate formulas, thresholds, turn damping.
 	bed.js     — owns the connection-map minimum path, the monotone initial channel dig and the geometric scene path builders (cross, rings). edit for path search rules, grade floor, channel band width, scene shapes.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
+	flow_levels.js — owns node levels of the central-line flow graph: Manning resistance over the heightmap, Newton solve. edit for channel resistance, solver limits.
+	flow_graph.js — owns the water split between connected central-line reaches: junction graph, downhill sweep, spring waves, results on reaches. edit for junction rules, which curves can carry water.
 	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
 	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.
 	shores.js  — owns shores as closed directed loops (water on the left): node pool, contour seed, contact/reconnect, crossing repair, spacing, loop cleanup. edit for contact rules, spacing band, seeding.
@@ -159,7 +161,7 @@ Central-line mode is live end to end on `index.html`: initial bed → reach seed
 
 - Two shores is live (`plan-two-shores.md`); open there: meander amplitude in long runs, clear upper reaches stay wide; other sediment models in `plan-shore-experiments.md`
 - further modes in the selector (`gas P1`, `water body`, `spline+contours`), next `plan-water-body.md` if chosen
-- full multi-node graph routing for live cross-bridges (currently `routeFlow` reads only the primary acyclic `dock.to` mouth)
+- central-line in clear water with high capacity (`experiments/stall_diagnostic.js`): live side curves weave into about 100 pieces after 30000 steps, 15-20 ms/step; once, one contact between two of them used up the 64 topology passes for about 80 steps before it cleared
 - multi-source add/remove/select (currently one source seeded at boot), erosion/deposition thresholds, tight-angle rule selector (`Sin law | Damp+cut`), and optional dynamic-bed E1
 
 if something is not clear or you have better idea than draft - ask user with few variants, do not guess what user mean.

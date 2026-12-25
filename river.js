@@ -154,6 +154,18 @@ const RIVER = {
 			joint: false,
 			bond: undefined,
 			jKeep: 0,
+			// carved width, bare ground, and what the junction solve left here
+			bed: 0,
+			ground: NaN,
+			// how far running water has cut its bed below higher ground it wandered onto
+			cut: 0,
+			flow: 0,
+			settled: 0,
+			level: -Infinity,
+			pin: false,
+			back: false,
+			shut: false,
+			land: null,
 		};
 		sample.fpOutL = RIVER.footprint();
 		sample.fpOutR = RIVER.footprint();
@@ -321,7 +333,7 @@ const RIVER = {
 		const dryOnly = RIVER.SHRINK_DRY_ONLY;
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
-			if (!reach.closed) continue;
+			if (!reach.closed || RIVER.isLink(river, reach)) continue;
 			if (dryOnly && reach.routeQ > 0) continue;
 			const samples = reach.samples;
 			const n = samples.length;
@@ -365,7 +377,7 @@ const RIVER = {
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
 			if (!reach.closed) continue;
-			if (dryOnly && reach.routeQ > 0) {
+			if ((dryOnly && reach.routeQ > 0) || RIVER.isLink(river, reach)) {
 				reach.smallTick = 0;
 				continue;
 			}
@@ -430,6 +442,10 @@ const RIVER = {
 			? (a.slopeRef + b.slopeRef) * 0.5
 			: (a.slopeRef > 0 ? a.slopeRef : b.slopeRef);
 		v.wl = (a.wl + b.wl) * 0.5;
+		v.bed = (a.bed + b.bed) * 0.5;
+		v.cut = (a.cut + b.cut) * 0.5;
+		v.flow = a.flow;
+		v.settled = (a.settled + b.settled) * 0.5;
 		v.slope = (a.slope + b.slope) * 0.5;
 		v.joint = false;
 		v.bond = undefined;
@@ -508,36 +524,29 @@ const RIVER = {
 		s.wExcess = s.w - s.wRef;
 	},
 
-	// Project undipped s.qBase minus routeDips onto effective s.q, and optionally shift wet
-	// width for stations whose effective discharge changed. Zero-head open reaches hold stored
-	// width/qRef instead of contracting to zero (and avoid double-adding when head returns).
+	// Hand s.qBase to s.q and optionally shift wet width for stations whose discharge changed.
+	// Zero-head open reaches hold stored width/qRef instead of contracting to zero (and avoid
+	// double-adding when head returns); so does still water in a leftover.
 	applyReachFlow(reach, respondWidth) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (!n) return;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		const hasHead = reach.closed || head > 0;
+		const hasHead = reach.closed || reach.routeQ !== undefined || head > 0;
 		const easing = reach.closed && reach.routeQ > 0 && !reach.widthSeeded && RIVER.WIDTH_SEED_BLEND < 1;
 		const doWidth = !!(respondWidth && hasHead && !easing);
-		const dips = reach.routeDips;
-		const dipCount = dips ? dips.length : 0;
 		const sReach = doWidth ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
 		const rough = reach.roughness;
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
-			const base = s.qBase >= 0 ? s.qBase : (s.q >= 0 ? s.q : 0);
-			let q = base;
-			for (let k = 0; k < dipCount; k++) {
-				const dip = dips[k];
-				if (i >= dip.from && i <= dip.to) q -= dip.q;
-			}
+			const q = s.qBase >= 0 ? s.qBase : s.q;
 			s.q = q > 0 ? q : 0;
-			if (doWidth) RIVER.syncWidthForFlow(s, s.q, rough, rough, sReach);
+			if (doWidth && (s.q > 0 || !reach.closed)) RIVER.syncWidthForFlow(s, s.q, rough, rough, sReach);
 			else if (!(s.qRef >= 0) && hasHead) s.qRef = s.q;
 		}
 	},
 
-	// Update geometry, waterline, slopes, and effective local discharge (qBase minus dips).
+	// Update geometry, waterline, slopes, and local discharge.
 	// Once a reach is seeded (qSeeded), only its inlet node samples[0].qBase takes the boundary
 	// discharge here; downstream stations receive changes via WATER.advectFlow. Unseeded reaches
 	// (e.g. a freshly routed test fixture or revived remnant) fill uniformly on first refresh.
@@ -555,10 +564,9 @@ const RIVER = {
 		RIVER.updateSlopes(samples);
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
-		// routeFlow owns inlet q for a reach it routed: a docked leftover is driven by the
-		// junction node, not by its own head, which is flat across a mouth by construction.
-		const qIn = reach.routeQ === undefined ? (head > 0 ? reach.discharge : 0) : reach.routeQ;
-		if (n > 0) {
+		// FLOWGRAPH owns q at the junction stations of a reach it routed
+		const qIn = head > 0 ? reach.discharge : 0;
+		if (n > 0 && reach.routeQ === undefined) {
 			if (!reach.qSeeded) {
 				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
 			} else if (!reach.closed && !(head > 0)) {
@@ -607,16 +615,16 @@ const RIVER = {
 	},
 
 	// Source Q change on an open reach: updates only the source boundary (samples[0].qBase);
-	// WATER.advectFlow carries the change downstream. Closed/docked leftovers are driven by
-	// routeFlow at their mouth and are never turned into independent sources.
+	// WATER.advectFlow carries the change downstream. Pieces without a spring get their water
+	// from FLOWGRAPH and never become sources of their own.
 	setReachQ(map, reach, q) {
-		if (!reach || reach.closed) return reach;
+		if (!reach || !FLOWGRAPH.isSpring(reach)) return reach;
 		const nextQ = q > 0 ? q : 0;
 		reach.discharge = nextQ;
 		const samples = reach.samples;
 		if (samples && samples.length) {
 			const head = samples.length > 1 ? samples[0].wl - samples[samples.length - 1].wl : 0;
-			const qIn = head > 0 ? nextQ : 0;
+			const qIn = head > 0 || reach.routeQ !== undefined ? nextQ : 0;
 			if (!reach.qSeeded) {
 				for (let i = 0; i < samples.length; i++) {
 					samples[i].qBase = samples[i].q >= 0 ? samples[i].q : 0;
@@ -695,7 +703,7 @@ const RIVER = {
 		let top = Infinity;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			const raw = MAP.sampleGround(map, s.x, s.y);
+			const raw = s.ground = MAP.sampleGround(map, s.x, s.y);
 			if (raw < top) top = raw;
 			s.wl = top;
 		}
@@ -1370,12 +1378,12 @@ const RIVER = {
 						const lastB = sb.length - 1;
 						const tfB = RIVER.dockFirst(reachB.dock);
 						const tlB = RIVER.dockLast(reachB.dock);
-						if (reachB.closed) {
+						if (reachB.closed || reachB.dock) {
 							if ((qx - sb[0].x) ** 2 + (qy - sb[0].y) ** 2 <= clearR2 ||
 								(qx - sb[lastB].x) ** 2 + (qy - sb[lastB].y) ** 2 <= clearR2) continue;
 							if ((tfB >= 0 && iB === 0) || (tlB >= 0 && iB + 1 === lastB)) continue;
 						}
-						if (reachA.closed) {
+						if (reachA.closed || reachA.dock) {
 							const tfA = RIVER.dockFirst(reachA.dock);
 							const tlA = RIVER.dockLast(reachA.dock);
 							if (tfA >= 0 && (px - sa[0].x) ** 2 + (py - sa[0].y) ** 2 <= clearR2) continue;
@@ -1414,6 +1422,10 @@ const RIVER = {
 			v.w = a.w + (b.w - a.w) * t;
 			v.d = a.d + (b.d - a.d) * t;
 			v.wl = a.wl + (b.wl - a.wl) * t;
+			v.bed = a.bed + (b.bed - a.bed) * t;
+			v.cut = a.cut + (b.cut - a.cut) * t;
+			v.flow = a.flow;
+			v.settled = a.settled + (b.settled - a.settled) * t;
 			v.wRef = a.wRef + (b.wRef - a.wRef) * t;
 			v.slope = a.slope + (b.slope - a.slope) * t;
 			v.slopeRef = a.slopeRef > 0 && b.slopeRef > 0
@@ -1437,6 +1449,11 @@ const RIVER = {
 		v.w = p.w;
 		v.d = p.d;
 		v.wl = p.wl;
+		v.bed = p.bed;
+		v.cut = p.cut;
+		v.flow = p.flow;
+		v.settled = p.settled;
+		v.level = p.level;
 		v.wRef = p.wRef;
 		v.slope = p.slope;
 		v.slopeRef = p.slopeRef > 0 ? p.slopeRef : 0;
@@ -1475,7 +1492,7 @@ const RIVER = {
 		// channel keeps only what the loop does not take. The mouths are anchored joints on
 		// the target's own vertices, so the pair still reads as a touch, not a crossing.
 		samples.splice(a + 1, b - a - 1);
-		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true, qSeeded: !!reach.qSeeded };
+		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true };
 		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
 		RIVER.refresh(map, ring);
 		LAW.updateReach(ring);
@@ -1490,7 +1507,7 @@ const RIVER = {
 		const reach = river.reaches[hit.rA];
 		// a leftover too small to cut: fold it into the reach it was cut from instead of
 		// fragmenting it into tinier pieces that then weld against each other
-		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1) {
+		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1 && !RIVER.isLink(river, reach)) {
 			const to = reach.dock && reach.dock.to >= 0 && reach.dock.to < river.reaches.length && river.reaches[reach.dock.to] !== reach
 				? reach.dock.to : 0;
 			if (to !== hit.rA) {
@@ -1535,7 +1552,7 @@ const RIVER = {
 			}
 			// if cutting a closed loop left only a tiny mouth cap, absorb it immediately
 			// so the detached body re-docks straight onto the cap's parent instead of a stub
-			if (reach.closed && samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1) {
+			if (reach.closed && samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1 && !RIVER.isLink(river, reach)) {
 				const rIdx = river.reaches.indexOf(reach);
 				const to = reach.dock && reach.dock.to >= 0 && reach.dock.to < river.reaches.length && river.reaches[reach.dock.to] !== reach
 					? reach.dock.to : (rIdx > 0 ? 0 : -1);
@@ -1556,7 +1573,7 @@ const RIVER = {
 	applyJunction(map, river, hit) {
 		const reach = river.reaches[hit.rA];
 		// same tiny-leftover rule as a cut: folding beats fragmenting
-		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1) {
+		if (reach.closed && reach.samples.length <= RIVER.ABSORB_MAX && river.reaches.length > 1 && !RIVER.isLink(river, reach)) {
 			const to = reach.dock && reach.dock.to >= 0 && reach.dock.to < river.reaches.length && river.reaches[reach.dock.to] !== reach
 				? reach.dock.to : 0;
 			if (to !== hit.rA) {
@@ -1584,7 +1601,7 @@ const RIVER = {
 		}
 		const through = river.reaches[hit.rA];
 		const split = river.reaches[hit.rB];
-		if (split !== through && split.samples.length <= RIVER.ABSORB_MAX) {
+		if (split.closed && split !== through && split.samples.length <= RIVER.ABSORB_MAX && !RIVER.isLink(river, split)) {
 			RIVER.absorbReach(river, hit.rB, hit.rA);
 			RIVER.topoStats.absorb++;
 			return true;
@@ -1612,12 +1629,12 @@ const RIVER = {
 		// an endpoint-only crossing/touch (within TOUCH of a mouth) is a T-junction, not an
 		// interior X-cut: snap and dock that mouth directly onto hit.rA instead of slicing off
 		// a tiny stub and shifting the surviving mouth ±WELD sideways across sibling reaches
-		if (split.closed && canDockA) {
+		if ((split.closed || split.dock) && canDockA) {
 			const touch2 = RIVER.TOUCH * RIVER.TOUCH;
 			const dF2 = hit.iB === 0 ? (list[0].x - hit.ax) ** 2 + (list[0].y - hit.ay) ** 2 : Infinity;
 			const dL2 = hit.iB + 1 === lastIdx ? (list[lastIdx].x - hit.ax) ** 2 + (list[lastIdx].y - hit.ay) ** 2 : Infinity;
-			const nearF = dF2 <= touch2;
-			const nearL = dL2 <= touch2;
+			const nearF = dF2 <= touch2 && !FLOWGRAPH.isSpring(split);
+			const nearL = dL2 <= touch2 && !FLOWGRAPH.isOutlet(split);
 			if (nearF || nearL) {
 				let changed = false;
 				if (nearF && (dF2 > 1e-12 || oldTf !== hit.rA || !list[0].joint)) {
@@ -1650,10 +1667,10 @@ const RIVER = {
 		partA[idx].y = a1y;
 		partB[0].x = a2x;
 		partB[0].y = a2y;
-		// both pieces inherit what the split reach was routed at: they replace it, so the
-		// frame after the cut still shows water instead of two dead stubs
-		const keep = { samples: partA, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true, qSeeded: !!split.qSeeded };
-		const extra = { samples: partB, path: null, roughness: split.roughness, discharge: 0, routeQ: split.routeQ, closed: true, qSeeded: !!split.qSeeded };
+		// the half with the spring keeps its discharge and the half with the outlet stays one;
+		// both carry on with the water they hold, so the frame after the cut shows no dead stubs
+		const keep = RIVER.cutPiece(split, partA, split.closed || split.cutFirst, true);
+		const extra = RIVER.cutPiece(split, partB, true, split.closed || split.cutLast);
 		if (split.recaptured) {
 			keep.recaptured = true;
 			extra.recaptured = true;
@@ -1673,6 +1690,56 @@ const RIVER = {
 			RIVER.remesh(both[i].samples);
 		}
 		return true;
+	},
+
+	// A small piece that carries water from one curve to another and has a curve docked on it
+	// is not folded away for its size: that curve lives on its water. A piece nothing hangs on
+	// goes, or crossing rivers pile up shavings until the reach cap.
+	isLink(river, reach) {
+		const dock = reach.dock;
+		if (!dock || !(reach.routeQ > 0)) return false;
+		const first = RIVER.dockFirst(dock);
+		const last = RIVER.dockLast(dock);
+		if (first < 0 || last < 0 || first === last) return false;
+		const s = reach.samples;
+		if (Math.hypot(s[s.length - 1].x - s[0].x, s[s.length - 1].y - s[0].y) <= RIVER.DOCK_R) return false;
+		const me = river.reaches.indexOf(reach);
+		for (const other of river.reaches) {
+			if (other === reach || !other.dock) continue;
+			if (RIVER.dockFirst(other.dock) === me || RIVER.dockLast(other.dock) === me) return true;
+		}
+		return false;
+	},
+
+	cutPiece(from, samples, cutFirst, cutLast) {
+		return {
+			samples,
+			path: null,
+			roughness: from.roughness,
+			discharge: cutFirst ? 0 : from.discharge,
+			closed: !!(cutFirst && cutLast),
+			cutFirst: !!cutFirst,
+			cutLast: !!cutLast,
+			routeQ: from.routeQ,
+			qSeeded: !!from.qSeeded,
+		};
+	},
+
+	// Run the stations the other way; docks and cut ends change places with them.
+	reverseReach(reach) {
+		const { samples, dock, cutFirst } = reach;
+		samples.reverse();
+		for (let i = 0; i < samples.length; i++) samples[i].flow = -samples[i].flow;
+		reach.cutFirst = reach.cutLast;
+		reach.cutLast = cutFirst;
+		if (!dock) return reach;
+		const first = RIVER.dockFirst(dock);
+		const last = RIVER.dockLast(dock);
+		dock.toFirst = last;
+		dock.toLast = first;
+		dock.first = dock.to >= 0 && last === dock.to;
+		dock.last = dock.to >= 0 && first === dock.to;
+		return reach;
 	},
 
 	// True when two remnant polylines trace the same channel (forward or reversed) within tol.
@@ -1709,7 +1776,7 @@ const RIVER = {
 				if (!(d > 1e-6)) continue;
 				len += d;
 			}
-			copy.push({ x: s.x, y: s.y, w: s.w, speed: s.speed, load: 0, kappa: s.kappa });
+			copy.push({ x: s.x, y: s.y, w: s.w, bed: s.bed, speed: s.speed, load: 0, kappa: s.kappa });
 		}
 		if (copy.length < 2 || len <= RIVER.WELD) return;
 		const remnants = river.remnants || (river.remnants = []);
@@ -1913,7 +1980,7 @@ const RIVER = {
 			const reach = river.reaches[r];
 			if (!reach.closed) continue;
 			const s = reach.samples;
-			if (s.length > RIVER.ABSORB_MAX) continue;
+			if (s.length > RIVER.ABSORB_MAX || RIVER.isLink(river, reach)) continue;
 			let joints = 0;
 			let len = 0;
 			for (let i = 0; i < s.length; i++) {
@@ -2055,6 +2122,7 @@ const RIVER = {
 				const s = RIVER.section(p.x, p.y);
 				s.w = p.w > 0 ? p.w : 1;
 				s.wRef = s.w;
+				s.bed = p.bed > s.w ? p.bed : s.w;
 				s.q = 0;
 				s.qBase = 0;
 				s.qRef = 0;
@@ -2072,10 +2140,10 @@ const RIVER = {
 				recaptured: true,
 			};
 			if (dFirst < dockR || dLast < dockR) {
-				const ts = target.samples;
-				const hitF = RIVER.snapStation(samples[0], ts) >= 0;
-				const hitL = RIVER.snapStation(samples[samples.length - 1], ts) >= 0;
-				RIVER.setDock(reach, hitF ? ti : -1, hitL ? ti : -1);
+				// each end opens into the reach it touches: an old curve between two rivers links them
+				const hitF = firstTi >= 0 && RIVER.snapStation(samples[0], reaches[firstTi].samples) >= 0;
+				const hitL = lastTi >= 0 && RIVER.snapStation(samples[samples.length - 1], reaches[lastTi].samples) >= 0;
+				RIVER.setDock(reach, hitF ? firstTi : -1, hitL ? lastTi : -1);
 				if (hitF) samples[0].joint = true;
 				if (hitL) samples[samples.length - 1].joint = true;
 				RIVER.refresh(map, reach);
@@ -2119,8 +2187,7 @@ const RIVER = {
 	resolveTopology(map, river) {
 		if (!river || !river.reaches || !river.reaches.length) return river;
 		// every splice below shifts station and reach indices: the routing computed for the
-		// old layout is void from here, and the next step's routeFlow starts over
-		RIVER.unroute(river);
+		// old layout is void from here, and finishRouting starts over
 		RIVER.absorbDegenerate(river);
 		RIVER.bondSnap(river);
 		RIVER.dockFollow(river);
@@ -2163,35 +2230,31 @@ const RIVER = {
 			if (RIVER.absorbDegenerate(river) || RIVER.releaseStaleJoints(river)) continue;
 			// the grid is only valid for the reaches it was built from: rebuild it after
 			// the final absorb so an outside findTopoWeld/findTopoCross sees this state
-			RIVER.buildTopoGrid(map, river);
 			RIVER.finishRouting(map, river);
+			RIVER.buildTopoGrid(map, river);
 			return river;
 		}
 		stats.cap++;
 		RIVER.absorbDegenerate(river);
 		RIVER.releaseStaleJoints(river);
-		RIVER.buildTopoGrid(map, river);
 		RIVER.finishRouting(map, river);
+		RIVER.buildTopoGrid(map, river);
 		return river;
 	},
 
 	// a reach born in this pass has no routed discharge yet, and a cut may have replaced a
-	// docked one with fresh stations: work the junction shares out now and refresh, so the
-	// frame rendered after this step shows live water instead of a loop waiting for the next
-	// step's routeFlow. The dips are index-based and consumed here — routeQ is a scalar and
-	// stays.
+	// docked one with fresh stations: solve the junctions now and refresh, so the frame
+	// rendered after this step shows live water instead of a loop waiting for the next step.
 	finishRouting(map, river) {
-		RIVER.routeFlow(river);
+		FLOWGRAPH.route(map, river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
-			// a reach is refreshed when routing moved its water: a share of its own, or a
-			// dip another reach took out of its span
-			if (reach.routeQ !== undefined || (reach.routeDips && reach.routeDips.length)) {
-				RIVER.refresh(map, reach, reach.routeQ !== undefined);
-				LAW.updateReach(reach);
-			}
+			if (reach.routeQ === undefined) continue;
+			// the next step refreshes everything; until then only a newcomer lacks its section
+			if (reach.routed) RIVER.applyReachFlow(reach, true);
+			else RIVER.refresh(map, reach, true);
+			LAW.updateReach(reach);
 		}
-		RIVER.unroute(river);
 		return river;
 	},
 
@@ -2221,7 +2284,7 @@ const RIVER = {
 		}
 	},
 
-	// Branch conductance: LAW.referenceWidth solved for Q over one unit of head,
+	// Branch conductance for the overlay: LAW.referenceWidth solved for Q over one unit of head,
 	// C = w·d^(5/3)/(n·√L_eff), so a split by C runs on the same law that already sizes
 	// the channel. L_eff is the arc length plus the bend budget: every radian of turn
 	// costs BEND_LOSS channel-widths of equivalent length, which is how curvature enters
@@ -2294,138 +2357,8 @@ const RIVER = {
 		return false;
 	},
 
-	// index of the polyline station a point sits on, -1 when nothing is within DOCK_R
-	nearestStation(poly, s) {
-		const limit = RIVER.DOCK_R * RIVER.DOCK_R;
-		let best = -1;
-		let bestD = limit;
-		for (let i = 0; i < poly.length; i++) {
-			const dx = poly[i].x - s.x;
-			const dy = poly[i].y - s.y;
-			const d = dx * dx + dy * dy;
-			if (d <= bestD) {
-				bestD = d;
-				best = i;
-			}
-		}
-		return best;
-	},
-
-	// what a reach actually carries at one of its stations: its routed discharge minus every
-	// junction split already taken out of that span
-	routedQAt(reach, i) {
-		const s = reach.samples[i];
-		let q = reach.qSeeded && s && s.qBase >= 0
-			? s.qBase
-			: (reach.routeQ === undefined ? reach.discharge : reach.routeQ);
-		const dips = reach.routeDips;
-		if (dips) {
-			for (let k = 0; k < dips.length; k++) {
-				const dip = dips[k];
-				if (i >= dip.from && i <= dip.to) q -= dip.q;
-			}
-		}
-		return q > 0 ? q : 0;
-	},
-
-	// junction routing — the draft's head-difference + conductance node. A leftover docked
-	// onto another reach takes a share of that reach's flow at its mouth instead of standing
-	// at Q = 0, and the target keeps only what the loop does not take (the dip subtracts the
-	// share from the stations between the mouths, so no water is created). Reaches that are
-	// not docked keep their own discharge: this only ever changes docked leftovers.
-	routeFlow(river) {
-		const reaches = river.reaches;
-		const n = reaches.length;
-		for (let r = 0; r < n; r++) {
-			const reach = reaches[r];
-			reach.routeQ = undefined;
-			reach.routeDone = false;
-			if (reach.routeDips) reach.routeDips.length = 0;
-		}
-		// one pass per dock level: a ring of a ring splits what its target already carries
-		for (let pass = 0; pass < n; pass++) {
-			let moved = false;
-			for (let r = 0; r < n; r++) {
-				const reach = reaches[r];
-				const dock = reach.dock;
-				if (!dock || reach.routeDone) continue;
-				const ti = dock.to;
-				if (!(ti >= 0 && ti < n) || ti === r) {
-					if (RIVER.dockFirst(dock) < 0 && RIVER.dockLast(dock) < 0) reach.dock = null;
-					continue;
-				}
-				const target = reaches[ti];
-				const ts = target.samples;
-				const list = reach.samples;
-				if (!ts.length || !list.length) continue;
-				// only the ends that actually dock count: a ring has two mouths, a split
-				// piece has one, and a piece with none is not attached to anything
-				const sFirst = dock.first ? RIVER.nearestStation(ts, list[0]) : -1;
-				const sLast = dock.last ? RIVER.nearestStation(ts, list[list.length - 1]) : -1;
-				if (sFirst < 0 && sLast < 0) continue;
-				const sUp = sFirst >= 0 && (sLast < 0 || sFirst <= sLast) ? sFirst : sLast;
-				const sDown = sFirst >= 0 && sLast >= 0 && sFirst !== sLast
-					? (sFirst < sLast ? sLast : sFirst) : sUp;
-				const qMouth = RIVER.routedQAt(target, sUp);
-				if (!(qMouth > 0)) continue;
-				const cLoop = RIVER.channelConductance(list, 0, list.length - 1, reach.roughness, 0);
-				if (!(cLoop > 0)) continue;
-				// the target's own channel between the mouths is the path the loop parallels;
-				// a single-mouth branch has no second contact, so it faces one weld cell
-				const cHere = RIVER.channelConductance(ts, sUp, sDown, target.roughness, RIVER.WELD);
-				// Both branches hang between the same two mouths, so the node head dH is the
-				// head on each of them: Q_i = C_i*sqrt(dH). The shared factor cancels in the
-				// share, which is why the split is a pure resistance ratio — but keeping dH in
-				// the arithmetic states what the share is a share of, and a flat or adverse
-				// node head falls back to that same ratio instead of inventing one.
-				const dH = ts[sUp].wl - ts[sDown].wl;
-				const root = dH > 0 ? Math.sqrt(dH) : 0;
-				const qLoop = cLoop * root;
-				const qSpan = cHere * root;
-				const share = qLoop + qSpan > 0 ? qLoop / (qLoop + qSpan)
-					: (cHere > 0 ? cLoop / (cLoop + cHere) : 1);
-				if (!(share > 0)) continue;
-				let mouth = reach.routeMouth;
-				if (!mouth) mouth = reach.routeMouth = { ti: 0, s1: 0, s2: 0, share: 0 };
-				mouth.ti = ti;
-				mouth.s1 = sUp;
-				mouth.s2 = sDown;
-				mouth.share = share;
-				reach.routeQ = qMouth * share;
-				reach.routeDone = true;
-				const lo = sUp;
-				const hi = sDown;
-				if (hi > lo) {
-					const dips = target.routeDips || (target.routeDips = []);
-					const pool = target.routeDipPool || (target.routeDipPool = []);
-					let dip = pool[dips.length];
-					if (!dip) dip = pool[dips.length] = { from: 0, to: 0, q: 0 };
-					dip.from = lo;
-					dip.to = hi - 1;
-					dip.q = reach.routeQ;
-					dips.push(dip);
-				}
-				moved = true;
-			}
-			if (!moved) break;
-		}
-		return river;
-	},
-
-	// topology splices reaches and stations. Only the junction dip is index-based, so only
-	// it is dropped: each reach keeps the scalar discharge routeFlow gave it, and the cuts
-	// below refresh their reaches with live water instead of resetting them to Q = 0.
-	unroute(river) {
-		for (let r = 0; r < river.reaches.length; r++) {
-			const reach = river.reaches[r];
-			reach.routeDone = false;
-			if (reach.routeDips) reach.routeDips.length = 0;
-		}
-		return river;
-	},
-
 	// Independent per-end dock accessors. Keeps legacy { to, first, last } fields synced to
-	// the lower-index primary target (for routeFlow, report.js, and tests) while storing
+	// the lower-index primary target (for absorbing, report.js, and tests) while storing
 	// optional toFirst / toLast so a bridge spanning two different reaches holds both mouths.
 	dockFirst(d) {
 		if (!d) return -1;
@@ -2447,7 +2380,7 @@ const RIVER = {
 			reach.dock = null;
 			return null;
 		}
-		// primary routing target prefers the lower reach index (main stem 0) while avoiding
+		// primary target prefers the lower reach index (main stem 0) while avoiding
 		// a cycle along dock.to; geometric mouth pins toFirst / toLast still stay active so
 		// sibling branches that mutually cross-connect never drop a T-junction mouth
 		const lo = a >= 0 && (b < 0 || a <= b) ? a : b;
@@ -2530,8 +2463,10 @@ const RIVER = {
 					else if (res > 0) moved = true;
 				}
 			}
-			if (reach.closed && list.length >= 2 && (tf < 0 || tl < 0)) {
-				if (tf < 0) {
+			const freeF = tf < 0 && !FLOWGRAPH.isSpring(reach);
+			const freeL = tl < 0 && !FLOWGRAPH.isOutlet(reach);
+			if (list.length >= 2 && (freeF || freeL)) {
+				if (freeF) {
 					const ti = RIVER.findDockTarget(reaches, r, list[0]);
 					if (ti >= 0 && RIVER.snapStation(list[0], reaches[ti].samples) >= 0) {
 						tf = ti;
@@ -2539,7 +2474,7 @@ const RIVER = {
 						moved = true;
 					}
 				}
-				if (tl < 0) {
+				if (freeL) {
 					const ti = RIVER.findDockTarget(reaches, r, list[list.length - 1]);
 					if (ti >= 0 && RIVER.snapStation(list[list.length - 1], reaches[ti].samples) >= 0) {
 						tl = ti;

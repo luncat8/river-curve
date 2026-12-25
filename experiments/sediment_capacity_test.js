@@ -10,6 +10,8 @@ global.LAW = LAW;
 global.CURVE = CURVE;
 const WATER = require('../water.js');
 const RIVER = require('../river.js');
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 
 const close = (actual, expected, label) =>

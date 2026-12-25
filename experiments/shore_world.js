@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict');
 
 const WORLD = {};
-for (const [name, file] of [['MAP', 'map'], ['LAW', 'law'], ['CURVE', 'curve'], ['BED', 'bed'], ['RIVER', 'river'],
+for (const [name, file] of [['MAP', 'map'], ['LAW', 'law'], ['CURVE', 'curve'], ['BED', 'bed'], ['RIVER', 'river'], ['FLOWGRAPH', 'flow_graph'], ['FLOWLEVELS', 'flow_levels'],
 	['WATER', 'water'], ['SHORE', 'shores'], ['SHORESOLVER', 'shore_solver'], ['SHOREFLOW', 'shore_flow'], ['SHORELAND', 'shore_land'], ['SHORESPILL', 'shore_spill'], ['TWOSHORES', 'two_shores']])
 	WORLD[name] = global[name] = require(`../${file}.js`);
 const { MAP, BED, RIVER, SHORE, TWOSHORES } = WORLD;

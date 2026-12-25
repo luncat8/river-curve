@@ -76,6 +76,8 @@ console.log('curve_flow_fixtures=pass');
 	const C2 = require('../curve.js');
 	global.CURVE = C2;
 	const RIVER = require('../river.js');
+	global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 	const BED = require('../bed.js');
 	const m = MAP.create(0.05);
 	MAP.generate(m, 7, 0.1);

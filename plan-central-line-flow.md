@@ -13,7 +13,7 @@ Goal: water entering at the springs leaves at the outlets, whatever the curves b
 7. **A curve with one open end holds still water.** It keeps its width and carries nothing.
 8. Mass ledger closed, no allocations per step once the graph has grown to size.
 
-## Graph (`flow_graph.js`, `FLOWGRAPH`)
+## Graph (`flow_graph.js`, `FLOWGRAPH`; levels in `flow_levels.js`, `FLOWLEVELS`)
 
 - Node: an end of a reach, or the station of another reach where an end is docked. Ends docked to the same station share a node. The landing station is the nearest one, at any distance: being docked is decided by the topology, not here.
 - Edge: the stations of one reach between two neighbouring nodes.
@@ -27,6 +27,8 @@ The bed lies `d` below the ground under the curve: `z = ground - d`. Water of le
 
 	q = B * h^(5/3) / n * sqrt((H_up - H_down) / L)
 
+Running water keeps its bed. Where its line moves onto higher ground, the bed is cut down to the lowest ground the water has already passed (`WATER.holdBed`, `cut` on a station, rate `BED_RATE`, fading with speed). A bed left dry goes back to the ground.
+
 `L` = distance plus the bend budget `BEND_LOSS * turn * B`. `h` is the upstream depth.
 
 `B` is the width of the carved channel (`bed` on a station), not the wet width. It grows with measured erosion, shrinks with measured fill, follows the wet width upward, and does not answer to discharge. That breaks the loop width -> share -> width.
@@ -35,7 +37,7 @@ An edge is evaluated for a given `q` and downstream level by walking upstream an
 
 ## Solve
 
-Unknown: level per node. Newton on the node balances with the edge slopes, dense, warm-started from the flow stored on the stations. An edge never carries more than all springs together. Outlets hold the ground level.
+Unknown: level per node. Newton on the node balances with the edge slopes, dense, warm-started from the flow stored on the stations. An edge never carries more than all springs together. Outlets hold the ground level. Around a half-closed section full Newton steps can go in circles, so late iterations are damped.
 
 Then one downhill sweep hands each node's inflow to its outgoing edges in the solved proportion. The balance is therefore exact even when the solve stops early.
 
@@ -49,11 +51,12 @@ Then one downhill sweep hands each node's inflow to its outgoing edges in the so
 
 - A leftover, or an archived remnant that meets the river again, docks each end to its own nearest reach.
 - With water at both ends it opens at its carved width at once.
+- A small piece between two curves is kept while another curve is docked on it, and folded away otherwise (`RIVER.isLink`).
 - Without flow the wet width holds; it is not recomputed for `q = 0`.
 
 ## Validation
 
-- `experiments/flow_graph_test.js`: symmetric split 50/50; longer branch less; silted branch less, sill above the water zero; reversed curve; curve between two reaches; three-way network against a brute-force solve; frozen terrain keeps its split for 6000 steps; sediment share = water share within 2%; dead end zero.
-- Scenes `cross`, `rings`, `curved`, `default` to 8000 steps: outlets = springs, ledger residual < 1e-7, no closed loop narrower than its carved bed allows.
+- `experiments/flow_graph_test.js`: symmetric split 50/50; longer branch less; silted branch less, sill above the water zero; reversed curve; curve between two reaches; three-way network against a brute-force solve; a bed kept over a hump; a small piece kept while it feeds a curve; random networks; sediment share = water share within 2%; dead end zero.
+- Scenes `cross`, `rings`, `curved`, `default` to 30000 steps (faults showed after 16000): outlets = springs, ledger residual < 1e-7, no closed loop narrower than its carved bed allows.
 - Existing suite. ms per step compared with the previous commit.
 - Manual pass: `cross` and `rings` in central-line mode, one cutoff in `curved`, an old curve met again.

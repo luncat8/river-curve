@@ -6,6 +6,8 @@ const CURVE = require('../curve.js');
 global.MAP = MAP; global.LAW = LAW; global.CURVE = CURVE;
 const BED = require('../bed.js');
 const RIVER = require('../river.js'); global.RIVER = RIVER;
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 const WATER = require('../water.js');
 LAW.ERODE_RATE = 0.05;
 LAW.BEND_CURVATURE_SCALE = 0.3;

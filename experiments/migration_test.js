@@ -9,6 +9,8 @@ global.MAP = MAP;
 global.LAW = LAW;
 global.CURVE = CURVE;
 const RIVER = require('../river.js');
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
 
