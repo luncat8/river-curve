@@ -29,3 +29,14 @@ validation: node --check flow_graph/river/water/main/wrap_test; wrap_test gains 
 decisions: no virtual seam edge in the level solve — the returned amount is state from the last pass, so q grows one source discharge per lap instead of jumping, and with source 0 the lap simply persists. This supersedes the map-wrap decision above that Y-wrap was not a through-flow loop.
 pitfalls: routed fixtures must balance on G.steady, not G.carried — carried intentionally lags while a wave travels, so node nets there are in-transit water, not leakage.
 next: long wrapped run (30k steps, X/Y wrap on) watching topoStats, ledger drift and unbounded Q growth with the source left on
+
+y-wrap-reentry (replaces y-wrap-recirculation)
+changed: flow_graph.js — removed planWrap/noteWrapped; a mouth no longer returns its discharge to the springs
+changed: river.js — ensureWrap moves bottom-exit water to the top. A channel that already starts on the top band receives it at that station (wrapIn); otherwise a wrapConduit reach carries it from y=0 down into the channel, one lap lower. Conduits are skipped by the topology grid and by reports. refresh no longer adds mouth qBase to the spring inflow
+changed: map.js — flowGround/reentryAt: a re-entered station (lap > 0, top row) reads the bottom row minus one continued step (heightmap last-row slope plus one row of tilt, or WRAP_DROP where that slope is flat or rising), so the seam stays downhill for both the heightmap and the tilt. Interior stations, including a source that starts at the top, keep the live ground and their head
+changed: water.js — the mouth load is moved to the re-entry station with the water; wrapY no longer shares it back to the springs. A conduit is not a user source
+changed: main.js — turning wrap on rebuilds the continuation; turning it off removes the conduit
+changed: experiments/wrap_test.js — spring-return assertions replaced by seam-drop, top-band re-entry and conduit re-entry
+validation: node --check map/river/water/flow_graph/main/report; wrap_test and the full experiments/*_test.js suite pass
+decisions: the continuation is spatial, not a spring bonus and not a closed ring. Water on the map grows while the source is on and holds at source 0. The stored heightmap and tilt ramp are not rewritten; only the elevation a re-entered station reads is shifted, so a channel that starts at the top keeps its source head.
+pitfalls: a conduit is an ordinary reach for the step loop, so refresh must not rebuild footprints on a station that has none (pasted rivers). Shore edge drain is unchanged.

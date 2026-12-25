@@ -374,10 +374,17 @@ function syncWrap() {
 }
 
 // turning an axis off clamps unwrapped stations back inside the border; footprints rebuild with the live river
+function refreshWrapped(map, river) {
+	if (!map || !river) return;
+	RIVER.ensureWrap(map, river);
+	for (const reach of (river.reaches || [])) RIVER.refresh(map, reach, false);
+}
+
 function applyWrap() {
 	syncWrap();
 	const map = activeMap();
 	const river = activeRiver();
+	if (map && river && !APP.wrapY) RIVER.ensureWrap(map, river);
 	if (map && river) {
 		const lists = (river.reaches || []).concat(river.remnants || []);
 		for (const item of lists) {
@@ -387,9 +394,8 @@ function applyWrap() {
 			}
 		}
 	}
-	if (APP.scene.river && APP.map) {
-		for (const reach of (APP.scene.river.reaches || [])) RIVER.refresh(APP.map, reach, false);
-	}
+	refreshWrapped(APP.map, APP.scene.river);
+	if (river && river !== APP.scene.river) refreshWrapped(map, river);
 }
 
 function buildWorld() {
@@ -572,7 +578,7 @@ function applyPastedText(text) {
 		UI.setSliderValue('discharge', header.q);
 		if (!parsed.length && APP.scene.river) {
 			for (const reach of APP.scene.river.reaches) {
-				if (!reach.closed) RIVER.setReachQ(APP.map, reach, header.q);
+				if (!reach.closed && !reach.wrapConduit) RIVER.setReachQ(APP.map, reach, header.q);
 			}
 		}
 	}
@@ -917,7 +923,7 @@ function wire() {
 		format: v => v.toFixed(3),
 		onInput: v => {
 			for (const reach of APP.scene.river.reaches) {
-				if (!reach.closed) RIVER.setReachQ(APP.map, reach, v);
+				if (!reach.closed && !reach.wrapConduit) RIVER.setReachQ(APP.map, reach, v);
 			}
 			refreshView();
 		},

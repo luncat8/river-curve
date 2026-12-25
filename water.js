@@ -154,8 +154,8 @@ const WATER = {
 		reach.qSeeded = true;
 		if (!(maxDiff > 1e-15)) return false;
 		const head = samples[0].wl - samples[n - 1].wl;
-		// a Y-wrapped loop carries its wave even with no source head and the source set to zero
-		const wrapFlow = typeof RIVER !== 'undefined' && RIVER.WRAP_Y && FLOWGRAPH.isSpring(reach) && FLOWGRAPH.isOutlet(reach) && samples[0].qBase > 0;
+		// water that re-entered at the top, and the conduit carrying it, still travels at source 0
+		const wrapFlow = reach.wrapIn > 0 || reach.wrapConduit;
 		if (!reach.closed && reach.routeQ === undefined && !(head > 0) && !wrapFlow) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
@@ -689,8 +689,8 @@ const WATER = {
 		out.exported = exported;
 		reach.lastExport = exported;
 		const spring = FLOWGRAPH.isSpring(reach);
-		const wrapLoop = !!map.wrapY && FLOWGRAPH.isOutlet(reach);
-		if (spring) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
+		// a wrap conduit is not a user source: it only carries water that already left the bottom
+		if (spring && !reach.wrapConduit) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
 		// remap carries geometry, width and load onto the moved grid with the conserved sum intact
 		// every reach is live water — a detached side path erodes and relaxes like the main channel
@@ -700,10 +700,13 @@ const WATER = {
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
 		// a docked end drains into the reach it sits on (returnExports), so only a free end
-		// loses sediment; in loop mode, and on a Y-wrapped map where the mouth returns to
-		// the top, the load goes back to the springs with the water
+		// loses sediment. Y-wrap moves that load to the top with the water; it does not leave the map
 		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
-		if (opts.recycle || wrapLoop) {
+		const wrapped = reach.wrapFeed && (reach.wrapConduit || (map.wrapY && RIVER.bottomExit(map, reach)));
+		if (wrapped) {
+			reach.wrapFeed.load += lost;
+			out.exported = 0;
+		} else if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
 			L.recycled += out.recycled;
@@ -778,9 +781,10 @@ const WATER = {
 		if (!(dt > 0) || !river) return out;
 		// the junctions first: every reach learns its share of the water, and the sediment
 		// at a mouth splits by that share before anything moves
+		RIVER.ensureWrap(map, river);
 		FLOWGRAPH.route(map, river);
 		WATER.divertInlets(river, dt);
-		if ((options && options.recycle) || map.wrapY) WATER.sharePending(river);
+		if (options && options.recycle) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
 			out.eroded += step.eroded;

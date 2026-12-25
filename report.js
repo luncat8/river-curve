@@ -43,7 +43,9 @@ const REPORT = {
 	// river snapshot: summary line, then fixed keys and compact per-section series.
 	// The viewer also draws retired remnants, so the copied geometry includes those paths.
 	river(map, river) {
-		const reaches = river && river.reaches ? river.reaches : [];
+		const all = river && river.reaches ? river.reaches : [];
+		const reaches = [];
+		for (let r = 0; r < all.length; r++) if (!all[r].wrapConduit) reaches.push(all[r]);
 		const remnants = river && river.remnants ? river.remnants : [];
 		const reach = reaches[0];
 		if (!reach) {

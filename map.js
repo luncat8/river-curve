@@ -157,6 +157,49 @@ const MAP = {
 		return map.wrapY ? dy - map.ny * Math.round(dy / map.ny) : dy;
 	},
 
+	// extra drop so a flat or rising border still falls; a falling border uses its own slope
+	WRAP_DROP: 1e-4,
+
+	// elevation of the re-entry at one column: the bottom row, one continued step lower. The step is
+	// the heightmap's own last-row slope plus one row of tilt; a flat or rising seam still drops by
+	// WRAP_DROP, so a cliff at the top enters below the bottom instead of jumping up to it.
+	reentryAt(map, col) {
+		const ny = map.ny;
+		const nx = map.nx;
+		const last = ny - 1;
+		const bot = map.heights[col + last * nx];
+		const above = map.heights[col + (ny - 2) * nx];
+		const step = bot - above;
+		const tiltSlope = map.tilt && last > 0 ? -2 * map.tilt / last : 0;
+		const natural = step + tiltSlope;
+		const fall = natural < -MAP.WRAP_DROP ? -natural : MAP.WRAP_DROP;
+		const tilt = map.tilt && last > 0 ? map.tilt * (1 - 2 * last / last) : 0;
+		return bot + tilt - fall;
+	},
+
+	// elevation water uses. A station with no lap is the live ground, so a channel that starts on
+	// the top row keeps its head. lap > 0 is water that left the bottom and came back in at the
+	// top: that station reads the continued border, not the high top, and each later lap drops by
+	// the same border step again. Heights and the tilt ramp stay stored; only this reading shifts.
+	flowGround(map, x, y, lap) {
+		if (!map.wrapY || !(map.ny > 1) || !(lap > 0)) return MAP.sampleGround(map, x, y);
+		const ny = map.ny;
+		const nx = map.nx;
+		const row = y - Math.floor(y / ny) * ny;
+		if (!(row < 1)) return MAP.sampleGround(map, x, y);
+		const cx = map.wrapX ? MAP.mod(x, nx) : x < 0 ? 0 : x > nx - 1 ? nx - 1 : x;
+		const x0 = Math.floor(cx);
+		const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
+		const fx = cx - x0;
+		let g = MAP.reentryAt(map, x0) * (1 - fx) + MAP.reentryAt(map, x1) * fx;
+		const extra = lap > 1 ? lap - 1 : 0;
+		if (extra > 0) {
+			const step = MAP.sampleGround(map, x, ny - 1) - g;
+			g -= extra * step;
+		}
+		return g;
+	},
+
 	// bilinear live ground at a cell-coordinate point; waterlines follow the terrain, never the grid
 	sampleGround(map, x, y) {
 		const nx = map.nx;
