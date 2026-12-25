@@ -343,16 +343,18 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 }
 
 {
+	// unwrapped stations cross the seam as ordinary neighbours: banks stay continuous
+	// through the joint with no periodic jump
 	const pts = [
-		{ x: 10, y: -1 }, { x: 12, y: 0 }, { x: 14, y: 10 },
-		{ x: 12, y: 25 }, { x: 10, y: 31 },
+		{ x: 10, y: 28 }, { x: 10, y: 30 }, { x: 10, y: 32 },
+		{ x: 10, y: 34 }, { x: 10, y: 36 },
 	];
-	RENDER.computeBanks(pts, () => 4, 1, pts.length, true);
-	const dx = pts[pts.length - 1].x - pts[0].x;
-	const dy = pts[pts.length - 1].y - pts[0].y;
-	close(RENDER.bankLX[pts.length - 1] - RENDER.bankLX[0], dx, 'the left bank closes across Y-wrap');
-	close(RENDER.bankLY[pts.length - 1] - RENDER.bankLY[0], dy, 'the left bank closes across Y-wrap');
-	close(RENDER.bankRX[pts.length - 1] - RENDER.bankRX[0], dx, 'the right bank closes across Y-wrap');
-	close(RENDER.bankRY[pts.length - 1] - RENDER.bankRY[0], dy, 'the right bank closes across Y-wrap');
+	RENDER.computeBanks(pts, () => 4, 1, pts.length);
+	for (let i = 1; i < pts.length; i++) {
+		close(RENDER.bankLY[i] - RENDER.bankLY[i - 1], pts[i].y - pts[i - 1].y, 'the left bank flows across the seam joint');
+		close(RENDER.bankRY[i] - RENDER.bankRY[i - 1], pts[i].y - pts[i - 1].y, 'the right bank flows across the seam joint');
+		close(RENDER.bankLX[i], RENDER.bankLX[i - 1], 'the left bank holds its line across the seam');
+		close(RENDER.bankRX[i], RENDER.bankRX[i - 1], 'the right bank holds its line across the seam');
+	}
 }
 console.log('render_fixtures=pass');

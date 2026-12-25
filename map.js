@@ -159,13 +159,9 @@ const MAP = {
 
 	// the smallest seam step, so a flat or rising tile still falls where water re-enters
 	WRAP_DROP: 1e-4,
-	// Below this distance from a tile boundary the bottom-cell interpolation is ill-conditioned.
-	// Treat that exit as the border reading so a seam solve cannot demand an enormous lap drop.
-	WRAP_EDGE_EPS: 1e-7,
 
-	// one row of the endless ramp through the tile: the heightmap's own mean grade plus the tilt
-	// ramp, floored so a flat or rising tile still falls at the seam
-	rowStep(map) {
+	// whole-tile descent in live ground: mean top row to mean bottom row, tilt ramp included
+	tileDrop(map) {
 		const last = map.ny - 1;
 		if (!(last > 0)) return 0;
 		const { nx, heights } = map;
@@ -175,54 +171,63 @@ const MAP = {
 			top += heights[x];
 			bottom += heights[x + last * nx];
 		}
-		const descent = (2 * (map.tilt || 0) + (top - bottom) / nx) / last;
+		return (top - bottom) / nx + 2 * (map.tilt || 0);
+	},
+
+	// one row of the endless ramp through the tile: the heightmap's own mean grade plus the tilt
+	// ramp, floored so a flat or rising tile still falls at the seam
+	rowStep(map) {
+		const last = map.ny - 1;
+		if (!(last > 0)) return 0;
+		const descent = MAP.tileDrop(map) / last;
 		return descent > MAP.WRAP_DROP ? descent : MAP.WRAP_DROP;
 	},
 
-	// elevation one lap costs the water: the whole relief from the top row it enters to the row it
-	// left, plus one row of the ramp. The top of the next tile therefore sits exactly one row below
-	// the bottom of this one, so the seam keeps falling and the tile repeats unchanged.
-	seamDifference(map, entryX, entryY, exitX, exitY, drop) {
-		return MAP.flowGround(map, exitX, exitY, 0, drop) - MAP.flowGround(map, entryX, entryY, drop, drop);
-	},
-
-	seamDrop(map, entryX, entryY, exitX, exitY) {
-		const step = MAP.rowStep(map);
-		const one = MAP.seamDifference(map, entryX, entryY, exitX, exitY, 1);
-		const two = MAP.seamDifference(map, entryX, entryY, exitX, exitY, 2);
-		const slope = two - one;
-		let drop = step;
-		if (slope > 1e-12) drop = 1 + (step - one) / slope;
-		else {
-			const top = MAP.sampleGround(map, entryX, entryY);
-			const out = MAP.sampleGround(map, exitX, exitY);
-			drop = top - out + step;
+	// elevation one whole lap costs the water, one number for the whole tile: the largest
+	// top-to-bottom column relief (or the mean descent, if larger) plus one row of the ramp.
+	// Every column therefore re-enters at least one row below the row it left, the stored
+	// relief keeps its shape lap after lap, and the lap frame is the same for every reach.
+	lapDrop(map) {
+		const last = map.ny - 1;
+		if (!(last > 0)) return 0;
+		const { nx } = map;
+		let maxDiff = -Infinity;
+		for (let x = 0; x < nx; x++) {
+			const diff = MAP.ground(map, x) - MAP.ground(map, x + last * nx);
+			if (diff > maxDiff) maxDiff = diff;
 		}
-		return drop > step ? drop : step;
+		const mean = MAP.tileDrop(map);
+		const step = MAP.rowStep(map);
+		const lap = (mean > maxDiff ? mean : maxDiff) + step;
+		return lap > step ? lap : step;
 	},
 
-	// elevation water uses. No shift is the live ground; a wrapped station reads the same tile a
-	// whole lap down, so the stored heights repeat as one endless downhill ramp. Heights and the
-	// tilt ramp stay stored; only this reading shifts.
+	// whole laps between the stored tile and an unwrapped row
+	lapOf(map, y) {
+		return map.wrapY && map.ny > 1 ? Math.floor(y / map.ny) : 0;
+	},
+
+	// elevation water uses. No shift is the live ground; a station one lap down reads the same
+	// tile lowered by one lapDrop, so the stored heights repeat as one endless downhill ramp.
+	// Heights and the tilt ramp stay stored; only this reading shifts.
 	flowGround(map, x, y, shift, drop) {
 		if (!map.wrapY || !(map.ny > 1)) return MAP.sampleGround(map, x, y);
-		if (!(drop > 0)) {
-			const ground = MAP.sampleGround(map, x, y);
-			return shift ? ground - shift : ground;
-		}
 		const nx = map.nx;
 		const ny = map.ny;
 		const cx = MAP.coordX(map, x);
 		let cy = MAP.coordY(map, y);
-		if (cy > ny - MAP.WRAP_EDGE_EPS) cy = 0;
+		let lapShift = shift || 0;
+		if (!(cy < ny)) {
+			cy -= ny;
+			lapShift += drop || 0;
+		}
 		const x0 = Math.floor(cx);
 		const y0 = Math.floor(cy);
 		const x1 = x0 < nx - 1 ? x0 + 1 : map.wrapX ? 0 : x0;
 		const y1 = y0 < ny - 1 ? y0 + 1 : 0;
 		const fx = cx - x0;
 		const fy = cy - y0;
-		const lapShift = shift || 0;
-		const nextShift = y0 === ny - 1 ? lapShift + drop : lapShift;
+		const nextShift = y0 === ny - 1 ? lapShift + (drop || 0) : lapShift;
 		const a = MAP.ground(map, x0 + y0 * nx) - lapShift;
 		const b = MAP.ground(map, x1 + y0 * nx) - lapShift;
 		const c = MAP.ground(map, x0 + y1 * nx) - nextShift;

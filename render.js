@@ -635,38 +635,24 @@ const RENDER = {
 		}
 	},
 
-	computeBanks(pts, wAt, ws, n, periodic) {
+	computeBanks(pts, wAt, ws, n) {
 		this.ensureBankScratch(n);
 		const lx = this.bankLX;
 		const ly = this.bankLY;
 		const rx = this.bankRX;
 		const ry = this.bankRY;
 		const last = n - 1;
-		const wrapDX = periodic && n > 2 ? pts[last].x - pts[0].x : 0;
-		const wrapDY = periodic && n > 2 ? pts[last].y - pts[0].y : 0;
 		for (let i = 0; i < n; i++) {
 			let ax;
 			let ay;
 			let bx;
 			let by;
-			if (periodic && n > 2 && i === 0) {
-				ax = pts[n - 2].x - wrapDX;
-				ay = pts[n - 2].y - wrapDY;
-				bx = pts[1].x;
-				by = pts[1].y;
-			} else if (periodic && n > 2 && i === last) {
-				ax = pts[n - 2].x;
-				ay = pts[n - 2].y;
-				bx = pts[1].x + wrapDX;
-				by = pts[1].y + wrapDY;
-			} else {
-				const a = pts[i > 0 ? i - 1 : 0];
-				const b = pts[i < last ? i + 1 : last];
-				ax = a.x;
-				ay = a.y;
-				bx = b.x;
-				by = b.y;
-			}
+			const a = pts[i > 0 ? i - 1 : 0];
+			const b = pts[i < last ? i + 1 : last];
+			ax = a.x;
+			ay = a.y;
+			bx = b.x;
+			by = b.y;
 			let dx = bx - ax;
 			let dy = by - ay;
 			const len = Math.hypot(dx, dy) || 1;
@@ -974,8 +960,7 @@ const RENDER = {
 			const sm = reach.samples || [];
 			if (sm.length < 2) continue;
 			const f = this.reachFactors[r];
-			const wrapped = !!(reach.wrapFed && sm.length > 2 && sm[0].wrapSeg);
-			const pts = useSub ? NETWORK.smoothPts(sm, this.layers.subdiv, wrapped) : sm;
+			const pts = useSub ? NETWORK.smoothPts(sm, this.layers.subdiv) : sm;
 			const sub = useSub ? this.layers.subdiv : 1;
 			const sampleK = j => (j + 0.5) / sub;
 			const segColor = j => {
@@ -998,7 +983,7 @@ const RENDER = {
 					const i1 = i0 + 1 < sm.length ? i0 + 1 : i0;
 					return (sm[i0].w || 1) + ((sm[i1].w || 1) - (sm[i0].w || 1)) * (k - i0);
 				};
-				this.computeBanks(pts, wAt, this.layers.widthScale, pts.length, wrapped);
+				this.computeBanks(pts, wAt, this.layers.widthScale, pts.length);
 				this.drawBankRibbon(ctx, pts, pts.length, segColor, fit, bankOutline);
 				if (this.layers.center) {
 					ctx.save();

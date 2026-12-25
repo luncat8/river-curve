@@ -5,6 +5,7 @@ const BED = {
 	MIN_GRADE: 1e-4,
 	// 8-neighbour scan order: below first, then diagonals, sides, above
 	NEIGHBORS: Int32Array.of(0, 1, -1, 1, 1, 1, -1, 0, 1, 0, -1, -1, 0, -1, 1, -1),
+	dug: 0,
 	bed: null,
 	bedAt: null,
 	dist: null,
@@ -181,6 +182,7 @@ const BED = {
 		const nx = map.nx;
 		const ny = map.ny;
 		const size = nx * ny;
+		BED.dug = 0;
 		const grade = BED.grade(map);
 		const band = halfBand > 1 ? halfBand : 1.5;
 		const reach = Math.ceil(band);
@@ -229,7 +231,7 @@ const BED = {
 			const bed = near[j];
 			if (bed === Infinity) continue;
 			const ground = MAP.ground(map, j);
-			if (ground > bed) MAP.carve(map, j, bed, ground - bed, 1);
+			if (ground > bed) { const r = MAP.carve(map, j, bed, ground - bed, 1); BED.dug += r.visible + r.virtual; }
 		}
 		return count;
 	},

@@ -60,6 +60,7 @@ const FLOWGRAPH = {
 	},
 
 	route(map, river) {
+		this.wrapMap = map;
 		const reaches = river.reaches;
 		this.noteSprings(reaches);
 		for (let r = 0; r < reaches.length; r++) {
@@ -121,14 +122,18 @@ const FLOWGRAPH = {
 	landing(host, s) {
 		let best = Infinity;
 		let at = 0;
+		const wm = this.wrapMap;
 		for (let i = 0; i + 1 < host.length; i++) {
 			const p = host[i];
-			const dx = host[i + 1].x - p.x;
-			const dy = host[i + 1].y - p.y;
+			let dx = host[i + 1].x - p.x;
+			let dy = host[i + 1].y - p.y;
+			let sx = s.x - p.x;
+			let sy = s.y - p.y;
+			if (wm) { dx = MAP.deltaX(wm, dx); dy = MAP.deltaY(wm, dy); sx = MAP.deltaX(wm, sx); sy = MAP.deltaY(wm, sy); }
 			const len2 = dx * dx + dy * dy;
-			const t = len2 > 0 ? Math.max(0, Math.min(1, ((s.x - p.x) * dx + (s.y - p.y) * dy) / len2)) : 0;
-			const ex = p.x + dx * t - s.x;
-			const ey = p.y + dy * t - s.y;
+			const t = len2 > 0 ? Math.max(0, Math.min(1, (sx * dx + sy * dy) / len2)) : 0;
+			const ex = dx * t - sx;
+			const ey = dy * t - sy;
 			const d = ex * ex + ey * ey;
 			if (d < best) {
 				best = d;
@@ -145,9 +150,12 @@ const FLOWGRAPH = {
 
 	settleAt(host, s, at) {
 		let to = Math.round(at);
-		const reach = Math.hypot(host[to].x - s.x, host[to].y - s.y) + this.HOLD;
+		const wm = this.wrapMap;
+		const dxOf = v => wm ? MAP.deltaX(wm, v) : v;
+		const dyOf = v => wm ? MAP.deltaY(wm, v) : v;
+		const reach = Math.hypot(dxOf(host[to].x - s.x), dyOf(host[to].y - s.y)) + this.HOLD;
 		for (let i = Math.max(0, to - 2); i <= to + 2 && i < host.length; i++) {
-			if (host[i] === s.land && Math.hypot(host[i].x - s.x, host[i].y - s.y) <= reach) to = i;
+			if (host[i] === s.land && Math.hypot(dxOf(host[i].x - s.x), dyOf(host[i].y - s.y)) <= reach) to = i;
 		}
 		s.land = host[to];
 		return to;
@@ -250,7 +258,11 @@ const FLOWGRAPH = {
 			const s = list[i];
 			if (!(s.bed >= s.w)) s.bed = s.w;
 			// a station made since the last refresh has not met the map yet
-			if (Number.isNaN(s.ground)) s.ground = MAP.flowGround(map, s.x, s.y, s.shift, reach.wrapDrop);
+			if (Number.isNaN(s.ground)) {
+				const drop = map.wrapY ? MAP.lapDrop(map) : 0;
+				s.shift = map.wrapY ? Math.floor(s.y / map.ny) * drop : 0;
+				s.ground = MAP.flowGround(map, s.x, s.y, s.shift, drop);
+			}
 			z[g + i] = s.ground - s.d - s.cut;
 			if (i) drag[g + i - 1] = rough * this.runLength(list, i) / this.bedSquared(list[i - 1], s);
 			const v = nodeAt[g + i];
@@ -262,15 +274,10 @@ const FLOWGRAPH = {
 		if (this.isSpring(reach)) {
 			const source = RIVER.sourceIndex(reach);
 			const sourceNode = nodeAt[g + source];
-			const qSource = reach.discharge > 0 ? reach.discharge : 0;
-			if (qSource > 0 && sourceNode >= 0) {
-				spring[sourceNode] += qSource;
-				this.total += qSource;
-			}
-			const qWrap = reach.wrapIn > 0 ? reach.wrapIn : 0;
-			if (qWrap > 0 && nodeAt[g] >= 0) {
-				spring[nodeAt[g]] += qWrap;
-				this.total += qWrap;
+			const qSpring = (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0);
+			if (qSpring > 0 && sourceNode >= 0) {
+				spring[sourceNode] += qSpring;
+				this.total += qSpring;
 			}
 		}
 		if (!this.isOutlet(reach)) return;

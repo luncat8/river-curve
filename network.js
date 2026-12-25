@@ -61,22 +61,20 @@ const NETWORK = {
 		return out;
 	},
 
-	smoothPts(pts, sub, periodic) {
+	smoothPts(pts, sub) {
 		const n = pts.length;
 		if (sub <= 1 || n < 3) return pts;
 		const out = [];
 		const last = n - 1;
-		const wrapDX = periodic ? pts[last].x - pts[0].x : 0;
-		const wrapDY = periodic ? pts[last].y - pts[0].y : 0;
 		for (let i = 0; i < last; i++) {
 			const p0 = pts[i > 0 ? i - 1 : 0];
 			const p1 = pts[i];
 			const p2 = pts[i + 1];
 			const p3 = pts[i + 2 < n ? i + 2 : last];
-			const p0x = periodic && i === 0 ? pts[n - 2].x - wrapDX : p0.x;
-			const p0y = periodic && i === 0 ? pts[n - 2].y - wrapDY : p0.y;
-			const p3x = periodic && i === last - 1 ? pts[1].x + wrapDX : p3.x;
-			const p3y = periodic && i === last - 1 ? pts[1].y + wrapDY : p3.y;
+			const p0x = p0.x;
+			const p0y = p0.y;
+			const p3x = p3.x;
+			const p3y = p3.y;
 			for (let s = 0; s < sub; s++) {
 				const t = s / sub;
 				const t2 = t * t;

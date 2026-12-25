@@ -261,12 +261,11 @@ const WATER = {
 	// drive, capacity-limited against the section's suspended load
 	erosionDrives(sample, i, samples, gains, step, out) {
 		// A lagged bend cannot steer a locally straight section by itself.
-		const wrappedMouth = i === samples.length - 1 && samples[0].wrapSeg;
 		const localTurn = Math.abs(sample.kappa);
 		const lagTurn = Math.abs(sample.kappaLag);
 		const localShare = localTurn > 0 ? localTurn / (localTurn + 0.1 * lagTurn) : 0;
 		const kappa = sample.kappaLag * gains[i] * localShare;
-		const interior = i > 0 && (i < samples.length - 1 || wrappedMouth);
+		const interior = i > 0 && (i < samples.length - 1);
 		sample.kappaEff = interior ? kappa : 0;
 		const span = WATER.sectionLength(samples, i);
 		const saturation = LAW.saturation(sample.load, span, sample.q);
@@ -518,7 +517,7 @@ const WATER = {
 		}
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			if (i === source || i === 0 || (i === n - 1 && !reach.wrapFed) || sample.wrapSeg) continue;
+			if (i === source || i === 0 || (i === n - 1 && !reach.wrapFed)) continue;
 			let dx = sample.nx * disp[i] * gain;
 			let dy = sample.ny * disp[i] * gain;
 			const len = Math.sqrt(dx * dx + dy * dy);
@@ -570,7 +569,6 @@ const WATER = {
 	CLOSED_KINK_GUARD: true,
 	CLOSED_KINK_SCALE: 1,
 	elasticScratch: null,
-	elasticWrap: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
 	// bilaplacian on curvature change, anti-kink past ~45°, tangential slide; endpoints and joints held
 	elasticReach(reach) {
 		const samples = reach.samples;
@@ -591,31 +589,29 @@ const WATER = {
 		if (!scratch || scratch.length < n * 2) scratch = WATER.elasticScratch = new Float64Array(n * 2);
 		const ly = n;
 		const last = n - 1;
-		const wrapped = n > 2 && samples[0].wrapSeg;
-		const periodic = wrapped ? CURVE.wrapNeighbors(samples, last, WATER.elasticWrap) : null;
 		for (let i = 1; i < n; i++) {
-			if (i === last && !wrapped) break;
+			if (i === last) break;
 			const a = samples[i - 1];
 			const b = samples[i];
-			const c = i === last && periodic ? periodic[2] : samples[i + 1];
+			const c = samples[i + 1];
 			scratch[i] = (a.x + c.x) * 0.5 - b.x;
 			scratch[ly + i] = (a.y + c.y) * 0.5 - b.y;
 		}
 		scratch[0] = scratch[ly] = 0;
-		if (!wrapped) scratch[last] = scratch[ly + last] = 0;
+		scratch[last] = scratch[ly + last] = 0;
 		for (let i = 1; i < n; i++) {
-			if (i === last && !wrapped) break;
+			if (i === last) break;
 			const sample = samples[i];
 			// junction visits stay anchored: the two arms of a crossing meet at one point
 			// that bond snapping and dock projection own
-			if (i === source || sample.joint || sample.wrapSeg) continue;
+			if (i === source || sample.joint) continue;
 			const activity = WATER.elasticActivity(samples, i);
 			if (!(activity > 0)) continue;
 			const lx = scratch[i];
 			const lyy = scratch[ly + i];
-			const next = i === last && periodic ? periodic[2] : samples[i + 1];
-			const nextScratch = i === last && periodic ? scratch[1] : scratch[i + 1];
-			const nextYScratch = i === last && periodic ? scratch[ly + 1] : scratch[ly + i + 1];
+			const next = samples[i + 1];
+			const nextScratch = scratch[i + 1];
+			const nextYScratch = scratch[ly + i + 1];
 			let dx = WATER.ELASTIC_SCALE * activity * (lx - (scratch[i - 1] + nextScratch) * 0.5);
 			let dy = WATER.ELASTIC_SCALE * activity * (lyy - (scratch[ly + i - 1] + nextYScratch) * 0.5);
 			const tx = next.x - samples[i - 1].x;
@@ -659,31 +655,11 @@ const WATER = {
 	},
 
 	cutBed(s, back, line, move) {
-		if (s.wrapSeg || s.back !== back) return Infinity;
+		if (s.back !== back) return Infinity;
 		const low = s.ground < line ? s.ground : line;
 		const flow = s.speed > 0 ? s.speed / (s.speed + LAW.MIN_SPEED) : 0;
 		s.cut += (flow * (s.ground - low) - s.cut) * move;
 		return low;
-	},
-
-	advanceWrap(map, reach, dt) {
-		const samples = reach.samples;
-		const mouth = samples[samples.length - 1];
-		const q = mouth.qBase >= 0 ? mouth.qBase : mouth.q;
-		if (!(q > 0) || !(dt > 0)) return;
-		let travel = 0;
-		for (let i = 0; i < samples.length; i++) {
-			const speed = samples[i].speed > LAW.MIN_SPEED ? samples[i].speed : LAW.MIN_SPEED;
-			travel += WATER.sectionLength(samples, i) / speed;
-		}
-		const volume = q * travel;
-		if (!(volume > 1e-9)) return;
-		reach.wrapVolume = (reach.wrapVolume || 0) + q * dt;
-		const laps = Math.floor(reach.wrapVolume / volume);
-		if (laps < 1) return;
-		reach.wrapOffset = (reach.wrapOffset || 0) + laps * (reach.wrapLaps || 1);
-		reach.wrapVolume -= laps * volume;
-		RIVER.updateWrapShift(map, reach);
 	},
 
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
@@ -734,11 +710,10 @@ const WATER = {
 		// a docked end drains into the reach it sits on (returnExports), so only a free end
 		// loses sediment. Y-wrap moves that load to the top with the water; it does not leave the map
 		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
-		const wrapped = reach.wrapFeed && RIVER.bottomExit(map, reach);
-		if (wrapped) {
-			reach.wrapFeed.load += lost;
+		if (reach.wrapIn > 0) {
+			// wrapped water re-enters at the source with its load; nothing leaves the tile
+			samples[0].load += lost;
 			out.exported = 0;
-			WATER.advanceWrap(map, reach, dt);
 		} else if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;

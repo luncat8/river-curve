@@ -13,7 +13,9 @@ global.FLOWGRAPH = require('../flow_graph.js');
 global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
+global.WATER = WATER;
 const BED = require('../bed.js');
+global.BED = BED;
 
 const close = (actual, expected, label, tol = 1e-9) =>
 	assert.ok(Math.abs(actual - expected) < tol, `${label}: ${actual} != ${expected}`);
@@ -110,82 +112,77 @@ assert.ok(seededSamples.every(s => Number.isFinite(s.ds) && s.ds > 0 && s.ds < 3
 tm.wrapX = false;
 RIVER.WRAP_X = false;
 
-
-// the seam is one lap of an endless ramp: the tile repeats one row-step lower, so water entering
-// the top always falls and the top keeps its own relief instead of being levelled to the bottom
+// the seam is one lap of an endless ramp: every lap reads the same stored tile one global
+// lapDrop lower, so water re-entering the top always falls at least one row below the bottom
+// it left, in every column, while the stored relief keeps its shape lap after lap
 {
 	const seam = MAP.create(0.05, 8, 8);
 	seam.wrapY = true;
 	seam.tilt = 0.1;
 	const step = MAP.rowStep(seam);
-	close(step, 2 * 0.1 / 7, 'a flat tile falls one row of tilt');
-	const drop = MAP.seamDrop(seam, 3, 0, 3, 7);
+	close(step, 2 * 0.1 / 7, 'a flat tile falls one row of the tilt ramp per row');
+	const drop = MAP.lapDrop(seam);
 	close(drop, 2 * 0.1 + step, 'the lap drop is the whole tilt span plus one row');
-	close(MAP.flowGround(seam, 3, 7, 0) - MAP.flowGround(seam, 3, 0, drop), step, 'the seam falls exactly one row');
-	close(MAP.flowGround(seam, 3, 7, drop) - MAP.flowGround(seam, 3, 0, 2 * drop), step, 'the next lap entry falls below this lap bottom by the same row');
-	// a flat ramp repeats exactly: lap n is lap zero, n whole spans lower
-	close(MAP.flowGround(seam, 3, 0, 3 * drop), MAP.flowGround(seam, 3, 0, 0) - 3 * drop, 'laps are whole copies of the tile');
-	for (let x = 0; x < seam.nx; x++) close(MAP.flowGround(seam, x, 0, MAP.seamDrop(seam, x, 0, x, 7)), MAP.flowGround(seam, x, 7, 0) - step, 'every column enters one row below the bottom it left');
+	close(MAP.flowGround(seam, 3, 7, 0, drop) - MAP.flowGround(seam, 3, 0, drop, drop), step, 'the seam falls exactly one row');
+	close(MAP.flowGround(seam, 3, 7, drop, drop) - MAP.flowGround(seam, 3, 0, 2 * drop, drop), step, 'the next lap entry falls below this lap bottom by the same row');
+	// a flat ramp repeats exactly: lap n is lap zero, n whole lapDrops lower
+	close(MAP.flowGround(seam, 3, 0, 3 * drop, drop), MAP.flowGround(seam, 3, 0, 0, drop) - 3 * drop, 'laps are whole copies of the tile');
+	close(MAP.flowGround(seam, 3, 8, 0, drop), MAP.flowGround(seam, 3, 0, 0, drop), 'the row folds into the tile; the caller shift carries the lap');
+	for (let x = 0; x < seam.nx; x++) close(MAP.flowGround(seam, x, 7, 0, drop) - MAP.flowGround(seam, x, 0, drop, drop), step, 'every column enters one row below the bottom it left');
 	// real relief at the border: the top keeps its hill, the entry is a whole lap down and still
-	// falls, instead of being dug down to the bottom row's level
+	// falls at least one row, instead of being dug down to the bottom row's level
 	for (let i = 0; i < seam.heights.length; i++) seam.heights[i] = 0.2 * MAP.hash(i, 3, 11);
 	seam.heights[3] = 0.5;
-	const deep = MAP.seamDrop(seam, 3, 0, 3, 7);
-	const entry = MAP.flowGround(seam, 3, 0, deep);
+	const deep = MAP.lapDrop(seam);
+	const entry = MAP.flowGround(seam, 3, 0, deep, deep);
 	assert.ok(entry < MAP.sampleGround(seam, 3, 0) - 2 * 0.1, `a top cliff still enters a whole tilt span lower: ${entry}`);
-	close(entry, MAP.flowGround(seam, 3, 7, 0) - MAP.rowStep(seam), 'the entry is one row below the bottom it left');
-	close(MAP.flowGround(seam, 3, 3, deep), MAP.sampleGround(seam, 3, 3) - deep, 'the shifted tile keeps its own relief');
+	assert.ok(entry <= MAP.flowGround(seam, 3, 7, 0, deep) - MAP.rowStep(seam) + 1e-9, 'the cliff column re-enters at least one row below its bottom');
+	close(MAP.flowGround(seam, 3, 3, deep, deep), MAP.sampleGround(seam, 3, 3) - deep, 'the shifted tile keeps its own relief');
 	seam.wrapY = false;
-	close(MAP.flowGround(seam, 3, 7.75, deep), MAP.sampleGround(seam, 3, 7), 'unwrapped flow ground ignores the lap');
+	close(MAP.flowGround(seam, 3, 7.75, deep, deep), MAP.sampleGround(seam, 3, 7), 'unwrapped flow ground ignores the lap');
 }
 
 {
 	const lap = MAP.create(0.05, 8, 8);
 	lap.wrapY = true;
 	lap.tilt = 0.1;
-	const drop = MAP.seamDrop(lap, 3, 0, 3, 7.25);
-	const bottom = MAP.ground(lap, 3 + 7 * lap.nx);
+	const drop = MAP.lapDrop(lap);
+	// a reading just past the bottom row interpolates into the next lap: the bottom row at
+	// this lap's shift blends toward the top row one lapDrop lower
 	const top = MAP.ground(lap, 3);
-	const expected = bottom * 0.75 + (top - drop) * 0.25;
-	close(MAP.flowGround(lap, 3, 7.25, 0, drop), expected, 'fractional bottom interpolation lowers the next lap');
-	close(MAP.flowGround(lap, 3, 7.25, 0, drop) - MAP.flowGround(lap, 3, 0, drop, drop), MAP.rowStep(lap), 'fractional exit keeps the seam downhill');
-	close(MAP.flowGround(lap, 3, 8, drop, drop), top - drop, 'the next lap starts at the lowered top row');
+	const bottom = MAP.ground(lap, 3 + 7 * lap.nx);
+	close(MAP.flowGround(lap, 3, 7.25, 0, drop), bottom * 0.75 + (top - drop) * 0.25, 'fractional exit interpolates into the lowered next lap');
+	close(bottom - MAP.flowGround(lap, 3, 0, drop, drop), MAP.rowStep(lap), 'the next lap top sits one row below the bottom it left');
+	assert.ok(MAP.flowGround(lap, 3, 7.25, 0, drop) <= MAP.flowGround(lap, 3, 7, 0, drop) + 1e-9, 'fractional exit never rises into the next lap');
 }
 
-// A rising exit may require a larger lap drop. Never accept an uphill seam, but require the
-// exact one-row ramp whenever the relief does not hit that lower bound.
+// one global lapDrop per tile: on random relief every column re-enters at least one row below
+// its own bottom row, the drop is floored by one row step, and border readings stay finite
 {
-	let clamped = 0;
 	for (let k = 0; k < 200; k++) {
 		const map = MAP.create(0.05, 16, 32);
 		map.wrapY = true;
 		map.tilt = (k % 7) * 0.03;
 		for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, k, 17) * 0.2;
-		const x = MAP.hash(k, 2, 9) * 16;
-		const y = 31 - MAP.hash(k, 3, 10) * 3;
 		const step = MAP.rowStep(map);
-		const raw = MAP.sampleGround(map, 3, 0) - MAP.sampleGround(map, x, y) + step;
-		const drop = MAP.seamDrop(map, 3, 0, x, y);
-		const actual = MAP.flowGround(map, x, y, 0, drop) - MAP.flowGround(map, 3, 0, drop, drop);
-		assert.ok(actual >= step - 1e-7, `random seam must not rise: ${actual} < ${step}`);
-		if (raw > step) close(actual, step, 'unclamped random seam is one row', 1e-7);
-		else clamped++;
+		const drop = MAP.lapDrop(map);
+		assert.ok(Number.isFinite(drop) && drop >= step, 'lap drop is floored by one row step');
+		for (let x = 0; x < map.nx; x++) {
+			const fall = MAP.flowGround(map, x, map.ny - 1, 0, drop) - MAP.flowGround(map, x, 0, drop, drop);
+			assert.ok(fall >= step - 1e-7, `random seam column ${x} must not rise: ${fall} < ${step}`);
+		}
 	}
-	assert.ok(clamped > 0, 'the random fixture exercises the downhill lower bound');
-	// The last bottom-cell fraction is numerically singular. The border reading must still
-	// produce a finite, downhill lap rather than falling back to an uphill raw relief value.
+	// the last bottom-cell fraction is numerically singular; the reading must stay finite
 	for (let k = 0; k < 20; k++) {
 		const map = MAP.create(0.05, 16, 32);
 		map.wrapY = true;
 		map.tilt = (k % 7) * 0.03;
 		for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, k, 17) * 0.2;
-		const x = MAP.hash(k, 2, 9) * 16;
-		const y = map.ny - 1e-10;
 		const step = MAP.rowStep(map);
-		const drop = MAP.seamDrop(map, 3, 0, x, y);
-		const actual = MAP.seamDifference(map, 3, 0, x, y, drop);
-		assert.ok(Number.isFinite(drop) && drop < 1000, 'border seam drop stays well conditioned');
-		assert.ok(actual >= step - 1e-7, `border seam must not rise: ${actual} < ${step}`);
+		const drop = MAP.lapDrop(map);
+		const v = MAP.flowGround(map, 3, map.ny - 1e-10, 0, drop);
+		assert.ok(Number.isFinite(v) && drop < 1000, 'border lap reading stays well conditioned');
+		assert.ok(MAP.flowGround(map, 3, map.ny - 1, 0, drop) - MAP.flowGround(map, 3, 0, drop, drop) >= step - 1e-7, 'border seam must not rise');
 	}
 }
 
@@ -207,7 +204,10 @@ const run = (map, river, steps) => {
 	return river;
 };
 
-// a top-starting channel gets a continuous previous-mouth run and keeps its source at the head
+const seamIndex = (map, reach) => reach.samples.findIndex(s => s.y >= map.ny);
+
+// a bottom-exiting channel grows appended continuation stations one lap down: the source stays
+// station zero, the waterline keeps falling across the seam, and the mouth water recirculates
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -218,8 +218,7 @@ const run = (map, river, steps) => {
 	const q0 = reach.discharge;
 	const head = reach.samples[0];
 	const mouth = reach.samples[reach.samples.length - 1];
-	const headPlain = MAP.sampleGround(map, head.x, head.y);
-	const topBefore = Float32Array.from(map.heights.slice(0, map.nx));
+	const n0 = reach.samples.length;
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	mouth.load += 1;
@@ -227,38 +226,26 @@ const run = (map, river, steps) => {
 	const sum0 = waterOn(river);
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
-	const border = reach.samples.find(s => s.y === 0);
-	assert.ok(border, 'the continuation has an explicit top-border station');
-	assert.ok(reach.samples[0].y < 0, 'the run starts at the previous mouth, not at an artificial row-zero sink');
-	assert.equal(reach.samples[RIVER.sourceIndex(reach)], head, 'the user source stays at the original head');
-	assert.ok(head.shift > 0, 'the current lap is below the stored tile');
-	close(head.ground, headPlain - head.shift, 'the head keeps its stored relief in the lap reading', 1e-9);
-	close(reach.samples[0].ground - border.ground, MAP.rowStep(map), 'the previous mouth falls one row into the top lap', 1e-6);
-	close(mouth.ground - MAP.flowGround(map, border.x, border.y, mouth.shift + reach.wrapDrop), MAP.rowStep(map), 'the next lap enters one row below the mouth', 1e-6);
+	assert.ok(reach.wrapFed, 'a bottom exit feeds a continuation');
+	assert.equal(RIVER.sourceIndex(reach), 0, 'the user source stays station zero');
+	assert.equal(reach.samples[0], head, 'the original head is still the source station');
+	assert.equal(head.shift, 0, 'the source lap reads the stored tile');
+	const at = seamIndex(map, reach);
+	assert.ok(at > 0 && at < reach.samples.length, 'continuation stations are appended after the mouth');
+	assert.equal(reach.samples[at - 1], mouth, 'the continuation starts right after the original mouth');
+	assert.ok(reach.samples.length > n0, 'the continuation adds stations');
+	for (let i = at; i < reach.samples.length; i++) close(reach.samples[i].shift, MAP.lapDrop(map), 'continuation stations read one lap down', 1e-9);
 	assert.ok(reach.samples.every(s => Number.isFinite(s.ground) && Number.isFinite(s.wl)), 'wrapped geometry remains finite');
-	assert.deepEqual(Array.from(map.heights.slice(0, map.nx)), Array.from(topBefore), 'wrapping does not dig the stored top row');
+	for (let i = 1; i < reach.samples.length; i++) assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-9, 'the pooled waterline never rises across the seam');
+	assert.ok(reach.samples[at].wl <= mouth.wl - MAP.rowStep(map) + 1e-6, 'the next lap enters below the mouth');
 	assert.ok(reach.wrapIn > 0, 'mouth water is moved onto the continuation');
-	assert.equal(reach.wrapFeed, reach.samples[0], 'mouth load follows the continuous previous-mouth station');
 	assert.ok(head.qBase > q0, 'the original head receives source plus returning water');
-	const periodic = reach.samples;
-	const pn = periodic.length;
-	const firstPeriodic = periodic[0];
-	const lastPeriodic = periodic[pn - 1];
-	const wrapX = lastPeriodic.x - firstPeriodic.x;
-	const wrapY = lastPeriodic.y - firstPeriodic.y;
-	const tangentX = periodic[1].x - (periodic[pn - 2].x - wrapX);
-	const tangentY = periodic[1].y - (periodic[pn - 2].y - wrapY);
-	const tangentLength = Math.hypot(tangentX, tangentY);
-	close(firstPeriodic.tx, tangentX / tangentLength, 'the first periodic tangent uses the translated previous station');
-	close(firstPeriodic.ty, tangentY / tangentLength, 'the first periodic tangent uses the translated previous station');
-	close(lastPeriodic.tx, firstPeriodic.tx, 'the mouth tangent matches the previous mouth');
-	close(lastPeriodic.ty, firstPeriodic.ty, 'the mouth tangent matches the previous mouth');
 	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-	assert.ok(reach.samples[0].load > 0, 'mouth sediment re-enters with the water');
 	const led = WATER.ledgerReconcile(map, river);
 	assert.equal(led.exported, 0, 'wrapped mouth exports no sediment off the map');
 	assert.ok(Math.abs(led.residual) < 1e-9, `wrapped ledger closes: ${led.residual}`);
 	run(map, river, 800);
+	assert.ok(reach.samples[0].qBase > q0, `the re-entered water reaches the source: ${reach.samples[0].qBase} vs ${q0}`);
 	assert.ok(mouth.qBase > q0, `the re-entered water reaches the mouth: ${mouth.qBase} vs ${q0}`);
 	assert.ok(waterOn(river) > sum0, `water on the map grows while the source adds: ${sum0} -> ${waterOn(river)}`);
 	run(map, river, 1000);
@@ -270,13 +257,15 @@ const run = (map, river, steps) => {
 	assert.ok(waterOn(river) < held * 1.1, 'source zero stops the growth');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
-	assert.equal(reach.samples.filter(s => s.wrapSeg).length, 0, 'turning wrap off removes the run');
+	RIVER.refresh(map, reach, false);
+	assert.equal(reach.samples.filter(s => s.y >= map.ny).length, 0, 'turning wrap off removes the continuation');
 	assert.ok(reach.samples.every(s => s.shift === 0), 'turning wrap off restores the plain tile');
+	assert.equal(reach.wrapIn, 0, 'turning wrap off stops the recirculation');
 	RIVER.WRAP_Y = false;
 }
 
-// The continuation stations precede the inlet. Geometry passes must keep that actual source,
-// not merely pin array index zero, and must not fold it away beside a joint.
+// the user source is station zero under every geometry pass: remesh, migration and elastic
+// relaxation keep it first, and a source change still lands on it
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -286,27 +275,18 @@ const run = (map, river, steps) => {
 	const reach = river.reaches[0];
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
-	const source = reach.samples[RIVER.sourceIndex(reach)];
-	assert.ok(reach.samples.indexOf(source) > 0, 'fixture has virtual stations before its source');
-	let at = reach.samples.indexOf(source);
-	const previous = reach.samples[at - 1];
-	const next = reach.samples[at + 1];
-	previous.x = source.x - 0.1;
-	previous.y = source.y;
-	next.x = source.x + 0.1;
-	next.y = source.y;
-	next.joint = true;
+	assert.equal(RIVER.sourceIndex(reach), 0, 'wrapped source is station zero');
+	assert.ok(seamIndex(map, reach) > 0, 'fixture has continuation stations after the source');
 	RIVER.remesh(reach.samples);
-	assert.ok(reach.samples.includes(source), 'short-span folding preserves the wrapped source');
+	assert.equal(RIVER.sourceIndex(reach), 0, 'remesh keeps the source first');
+	const source = reach.samples[0];
 	const x = source.x;
 	const y = source.y;
 	source.dnL = 1;
 	source.dnR = 0;
 	WATER.migrateReach(reach, 1);
-	close(source.x, x, 'wrapped source stays fixed during bank migration', 1e-9);
-	close(source.y, y, 'wrapped source stays fixed during bank migration', 1e-9);
-	at = reach.samples.indexOf(source);
-	assert.ok(at > 0 && at < reach.samples.length - 1, 'source remains an interior wrapped station');
+	close(source.x, x, 'source stays fixed during bank migration', 1e-9);
+	close(source.y, y, 'source stays fixed during bank migration', 1e-9);
 	const beforeElastic = { x: source.x, y: source.y };
 	const activity = WATER.elasticActivity;
 	const scale = WATER.ELASTIC_SCALE;
@@ -317,19 +297,22 @@ const run = (map, river, steps) => {
 		WATER.ELASTIC_SCALE = 1;
 		WATER.ELASTIC_TANGENT = 1;
 		WATER.ELASTIC_KINK = 0;
-		reach.samples[at - 1].x = source.x - 2;
-		reach.samples[at - 1].y = source.y + 1;
-		reach.samples[at + 1].x = source.x + 2;
-		reach.samples[at + 1].y = source.y - 1;
+		if (reach.samples.length > 2) {
+			reach.samples[1].x = source.x + 2;
+			reach.samples[1].y = source.y - 1;
+			reach.samples[reach.samples.length - 1].x = source.x - 2;
+			reach.samples[reach.samples.length - 1].y = source.y + 1;
+		}
 		WATER.elasticReach(reach);
-		close(source.x, beforeElastic.x, 'elastic relaxation keeps the wrapped source fixed', 1e-9);
-		close(source.y, beforeElastic.y, 'elastic relaxation keeps the wrapped source fixed', 1e-9);
+		close(reach.samples[0].x, beforeElastic.x, 'elastic relaxation keeps the source fixed', 1e-9);
+		close(reach.samples[0].y, beforeElastic.y, 'elastic relaxation keeps the source fixed', 1e-9);
 	} finally {
 		WATER.elasticActivity = activity;
 		WATER.ELASTIC_SCALE = scale;
 		WATER.ELASTIC_TANGENT = tangent;
 		WATER.ELASTIC_KINK = kink;
 	}
+	assert.equal(RIVER.sourceIndex(reach), 0, 'elastic relaxation keeps the source first');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -349,7 +332,8 @@ const run = (map, river, steps) => {
 	close(reach.samples[n - 1].qBase, reach.discharge, 'unwrapped mouth leaves at the source discharge');
 }
 
-// a meandering source below the top must re-enter at the mouth's x, not at the source column
+// a meandering source below the top must re-enter at the mouth's x, not at the source column:
+// the continuation traces the heightmap one lap down from the seam entry at the mouth's x
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -370,39 +354,45 @@ const run = (map, river, steps) => {
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, host, false);
-	const first = host.samples[0];
-	const border = host.samples.find(s => s.y === 0);
-	assert.ok(border, 'the meandering continuation crosses the top border');
-	assert.ok(Math.abs(border.x - mouth.x) > 1e-6, 'fixture has an x offset at the border');
-	close(first.x, mouth.x, 'Y-only wrap preserves the mouth x coordinate', 1e-9);
-	close(first.y, mouth.y - map.ny, 'the run starts one lap above the mouth', 1e-9);
+	const at = seamIndex(map, host);
+	assert.ok(at > 0, 'the meandering continuation crosses the top border');
+	const entry = host.samples[at];
+	assert.ok(Math.abs(MAP.deltaX(map, entry.x - mouth.x)) < 3, 'the continuation enters near the mouth x, not the source column');
 	assert.equal(host.samples[RIVER.sourceIndex(host)], head, 'the meandering source remains at its original head');
-	close(host.samples[0].ground - border.ground, MAP.rowStep(map), 'the meandering seam still falls by one row', 1e-6);
-	close(mouth.ground - MAP.flowGround(map, border.x, border.y, mouth.shift + host.wrapDrop), MAP.rowStep(map), 'the next meandering lap is below the mouth', 1e-6);
-	assert.deepEqual(Array.from(map.heights.slice(0, map.nx)), Array.from(topBefore), 'the virtual run does not carve the cliff');
-	assert.ok(host.samples.every(s => !s.wrapSeg || (s.fpOutL.n === 0 && s.fpOutR.n === 0)), 'virtual stations own no bank footprints');
-	run(map, river, 400);
-	assert.deepEqual(Array.from(map.heights.slice(0, map.nx)), Array.from(topBefore), 'the bottom footprint cannot dig the stored top row');
+	for (let i = 1; i < host.samples.length; i++) assert.ok(host.samples[i].wl <= host.samples[i - 1].wl + 1e-9, 'the meandering seam never rises');
+	const entryCol0 = MAP.mod(Math.round(entry.x), map.nx);
+	assert.ok(MAP.flowGround(map, entryCol0, 0, MAP.lapDrop(map), MAP.lapDrop(map)) <= MAP.flowGround(map, entryCol0, map.ny - 1, 0, MAP.lapDrop(map)) - MAP.rowStep(map) + 1e-9, 'the meandering next lap top sits a row below the bottom it left');
+	// only the traced channel is dug into the stored tile; the rest of the top row is untouched
+	const dugCols = host.samples.slice(at).map(s => MAP.mod(Math.round(s.x), map.nx));
+	for (let x = 0; x < map.nx; x++) {
+		const near = dugCols.some(c => { const d = Math.min(Math.abs(x - c), map.nx - Math.abs(x - c)); return d <= RIVER.BAND; });
+		if (!near) assert.equal(map.heights[x], topBefore[x], 'wrapping digs only the traced channel');
+	}
+	assert.ok(entry.fpOutL.n > 0 || entry.fpOutR.n > 0, 'continuation stations own bank footprints');
 	assert.ok(host.wrapIn > 0, 'the meandering mouth keeps feeding the top');
-	assert.equal(host.wrapFeed, host.samples[0], 'the meandering load follows the same continuous station');
 	assert.equal(host.discharge, 0.02, 're-entry does not rewrite the user source');
-	assert.ok(host.samples.every(s => !s.wrapSeg || (s.fpOutL.n === 0 && s.fpOutR.n === 0)), 'the virtual run never cuts during migration');
-	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, host, false);
-	const currentHead = host.samples[RIVER.sourceIndex(host)];
-	const currentMouth = host.samples[host.samples.length - 1];
-	close(host.samples[0].w, currentMouth.w, 'the previous mouth keeps the bottom-exit width', 1e-6);
-	close(host.samples[RIVER.sourceIndex(host) - 1].w, currentHead.w, 'the continuation meets the head width', 1e-6);
+	close(entry.w, mouth.w, 'the continuation starts at the mouth width', 1e-6);
+	run(map, river, 400);
+	// a rim on the next-lap route is dug through like any local minimum, never a row-zero sink
+	const dugColsLater = host.samples.slice(seamIndex(map, host)).map(s => MAP.mod(Math.round(s.x), map.nx));
+	for (let x = 0; x < map.nx; x++) {
+		const near = dugColsLater.some(c => { const d = Math.min(Math.abs(x - c), map.nx - Math.abs(x - c)); return d <= RIVER.BAND; });
+		if (!near) assert.equal(map.heights[x], topBefore[x], 'the bottom footprint cannot dig the stored top row away from the channel');
+	}
+	assert.ok(host.wrapIn > 0, 'the meandering mouth keeps feeding the top after steps');
 	const led = WATER.ledgerReconcile(map, river);
 	assert.equal(led.exported, 0, 'the meandering wrapped mouth exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-6, `meandering ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
-	assert.equal(host.samples.filter(s => s.wrapSeg).length, 0, 'turning wrap off removes the meandering run');
+	RIVER.refresh(map, host, false);
+	assert.equal(host.samples.filter(s => s.y >= map.ny).length, 0, 'turning wrap off removes the meandering continuation');
 	assert.ok(host.samples.every(s => s.shift === 0), 'the plain meandering tile is restored');
 	RIVER.WRAP_Y = false;
 }
 
+// stripping the continuation returns its suspended load to the mouth, so the ledger keeps
+// every grain across a wrap toggle
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -412,51 +402,29 @@ const run = (map, river, steps) => {
 	const reach = river.reaches[0];
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
-	const mouth = reach.samples[reach.samples.length - 1];
-	const beforeX = mouth.x;
-	const beforeY = mouth.y;
-	mouth.dnL = 1;
-	mouth.dnR = 0;
-	WATER.migrateReach(reach, 1);
-	assert.ok(Math.hypot(mouth.x - beforeX, mouth.y - beforeY) > 1e-6, 'a wrapped mouth migrates freely');
-	mouth.y = map.ny + 2;
-	reach.samples[0].load += 0.75;
-	mouth.load += 0.25;
+	assert.ok(reach.wrapFed, 'fixture starts wrapped');
+	const at = seamIndex(map, reach);
+	assert.ok(at > 0, 'fixture has continuation stations');
+	const segIn = { x: reach.samples[at].x - reach.samples[at - 1].x, y: reach.samples[at].y - reach.samples[at - 1].y };
+	const segOut = { x: reach.samples[at + 1].x - reach.samples[at].x, y: reach.samples[at + 1].y - reach.samples[at].y };
+	assert.ok(segIn.x * segOut.x + segIn.y * segOut.y > 0, 'the seam join does not fold back');
+	for (let i = 0; i < reach.samples.length; i++) reach.samples[i].load = 0.1 + i * 0.01;
 	WATER.ledgerStart(map, river);
 	const load = RIVER.massOf(reach.samples);
-	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, reach, false);
-	assert.ok(reach.wrapFed, 'a border crossing keeps the continuation wrapped');
-	assert.equal(reach.wrapFeed, reach.samples[0], 'the crossing feeds the previous-mouth station');
-	const samples = reach.samples;
-	const first = samples[0];
-	const last = samples[samples.length - 1];
-	const previous = samples[samples.length - 2];
-	const next = samples[1];
-	const dx = last.x - first.x;
-	const dy = last.y - first.y;
-	const inX = last.x - previous.x;
-	const inY = last.y - previous.y;
-	const outX = next.x + dx - last.x;
-	const outY = next.y + dy - last.y;
-	const dot = inX * outX + inY * outY;
-	assert.ok(first.wrapSeg, 'the crossing has a virtual continuation');
-	assert.ok(dot > 0.5 * Math.hypot(inX, inY) * Math.hypot(outX, outY), 'the seam join does not fold back');
-	close(last.y - first.y, reach.wrapLaps * map.ny, 'the continuation closes by whole laps', 1e-6);
-	assert.ok(Math.abs(RIVER.massOf(samples) - load) < 1e-8, 'connector rebuild conserves suspended load');
-	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'connector rebuild closes the ledger');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
+	assert.ok(Math.abs(RIVER.massOf(reach.samples) - load) < 1e-8, 'strip returns the continuation load to the mouth');
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'strip closes the ledger');
 	RIVER.WRAP_Y = false;
 }
 
-// A lap rebased without a row-zero station must find the next entry on the actual periodic
-// polyline. This random-terrain crossing used to read the wrong x and could make the seam rise.
-{
+// random-terrain crossings: the continuation is dug one lap down from the mouth exit, the
+// seam never rises, and the ledger closes
+for (const seed of [3, 8]) {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
 	map.wrapY = true;
-	for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, 3, 17) * 0.2;
+	for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, seed, 17) * 0.2;
 	const path = BED.curvePath(map, 4, 12, 0);
 	BED.dig(map, path, 1);
 	const river = RIVER.create(map, path);
@@ -465,45 +433,12 @@ const run = (map, river, steps) => {
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
 	assert.ok(reach.wrapFed, 'random crossing starts wrapped');
-	reach.samples[reach.samples.length - 1].y = map.ny + 2;
-	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, reach, false);
-	const entry = RIVER.wrapEntry(map, reach);
-	assert.ok(entry, 'the rebased periodic path has a next-lap entry');
-	const mouth = reach.samples[reach.samples.length - 1];
-	const seam = mouth.ground - MAP.flowGround(map, entry.x, entry.y, mouth.shift + reach.wrapDrop);
-	close(seam, MAP.rowStep(map), 'rebased seam uses the actual next-lap entry', 1e-6);
+	const at = seamIndex(map, reach);
+	assert.ok(at > 0, 'random crossing has a continuation');
+	for (let i = 1; i < reach.samples.length; i++) assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-9, 'random seam never rises');
+	assert.ok(reach.samples[at].wl <= reach.samples[at - 1].wl - MAP.rowStep(map) + 1e-6, 'random next lap enters a row below the mouth');
 	assert.ok(reach.wrapFed, 'the random crossing remains wrapped');
-	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'rebased crossing closes the ledger');
-	map.wrapY = false;
-	RIVER.ensureWrap(map, river);
-	RIVER.WRAP_Y = false;
-}
-
-// This crossing clamps the lap drop to one row. Its terrain relief makes the actual fall
-// larger than rowStep; that is downhill and valid, while the old row-zero entry used a larger drop.
-{
-	const map = MAP.create(0.05, 16, 32);
-	map.tilt = 0.1;
-	map.wrapY = true;
-	for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, 8, 17) * 0.2;
-	const path = BED.curvePath(map, 4, 12, 0);
-	BED.dig(map, path, 1);
-	const river = RIVER.create(map, path);
-	const reach = river.reaches[0];
-	WATER.ledgerStart(map, river);
-	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, reach, false);
-	reach.samples[reach.samples.length - 1].y = map.ny + 2;
-	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, reach, false);
-	const entry = RIVER.wrapEntry(map, reach);
-	assert.ok(entry, 'clamped crossing has a next-lap entry');
-	const mouth = reach.samples[reach.samples.length - 1];
-	const seam = mouth.ground - MAP.flowGround(map, entry.x, entry.y, mouth.shift + reach.wrapDrop);
-	close(reach.wrapDrop, MAP.rowStep(map), 'clamped crossing uses the one-row lower bound', 1e-6);
-	assert.ok(seam >= MAP.rowStep(map) - 1e-6, 'clamped crossing never rises at the seam');
-	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'clamped crossing closes the ledger');
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'random crossing closes the ledger');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;

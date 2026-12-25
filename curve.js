@@ -2,8 +2,6 @@
 // edit for: sampling, geometry measurements, curve resampling
 
 const CURVE = {
-	normalWrap: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
-	curvatureWrap: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }],
 	// The open outlet uses the last interval; isolated samples have no transport length.
 	measureSpacing(samples) {
 		let s = 0;
@@ -16,41 +14,12 @@ const CURVE = {
 		}
 	},
 
-	wrapNeighbors(samples, i, out) {
-		const n = samples.length;
-		if (n < 3 || !out || !samples[0].wrapSeg) return null;
-		const first = samples[0];
-		const last = samples[n - 1];
-		const dx = last.x - first.x;
-		const dy = last.y - first.y;
-		if (i === 0) {
-			out[0].x = samples[n - 2].x - dx;
-			out[0].y = samples[n - 2].y - dy;
-			out[1].x = first.x;
-			out[1].y = first.y;
-			out[2].x = samples[1].x;
-			out[2].y = samples[1].y;
-			return out;
-		}
-		if (i === n - 1) {
-			out[0].x = samples[n - 2].x;
-			out[0].y = samples[n - 2].y;
-			out[1].x = last.x;
-			out[1].y = last.y;
-			out[2].x = samples[1].x + dx;
-			out[2].y = samples[1].y + dy;
-			return out;
-		}
-		return null;
-	},
-
 	// Unit tangents and left normals from central differences; a 1-2 sample curve has no bend but still a heading.
 	updateNormals(samples) {
 		const n = samples.length;
 		for (let i = 0; i < n; i++) {
-			const periodic = CURVE.wrapNeighbors(samples, i, CURVE.normalWrap);
-			const a = periodic ? periodic[0] : samples[i > 0 ? i - 1 : 0];
-			const b = periodic ? periodic[2] : samples[i < n - 1 ? i + 1 : n - 1];
+			const a = samples[i > 0 ? i - 1 : 0];
+			const b = samples[i < n - 1 ? i + 1 : n - 1];
 			let tx = b.x - a.x;
 			let ty = b.y - a.y;
 			const len = Math.hypot(tx, ty);
@@ -77,14 +46,13 @@ const CURVE = {
 		const n = samples.length;
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			const periodic = CURVE.wrapNeighbors(samples, i, CURVE.curvatureWrap);
-			if (!periodic && (i === 0 || i === n - 1)) {
+			if (i === 0 || i === n - 1) {
 				sample.kappa = 0;
 				continue;
 			}
-			const a = periodic ? periodic[0] : samples[i - 1];
+			const a = samples[i - 1];
 			const b = sample;
-			const c = periodic ? periodic[2] : samples[i + 1];
+			const c = samples[i + 1];
 			const abx = b.x - a.x;
 			const aby = b.y - a.y;
 			const bcx = c.x - b.x;
