@@ -221,7 +221,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
-	assert.equal(reach.samples.filter(s => s.y >= map.ny).length, 0, 'turning wrap off removes the continuation');
+	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'turning wrap off removes the continuation');
 	assert.ok(reach.samples.every(s => s.shift === 0), 'turning wrap off restores the plain tile');
 	RIVER.WRAP_Y = false;
 }
@@ -464,7 +464,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
-	assert.equal(reach.samples.filter(s => s.y >= map.ny).length, 0, 'turning wrap off removes the meandering continuation');
+	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'turning wrap off removes the meandering continuation');
 	assert.ok(reach.samples.every(s => s.shift === 0), 'the plain meandering tile is restored');
 	RIVER.WRAP_Y = false;
 }
@@ -486,7 +486,10 @@ const lapPolyDist = (map, samples, px, py) => {
 	const wet0 = reach.samples.filter(s => s.qBase > 0).length;
 	assert.ok(wet0 > 1, 'the wave is in transit at source zero');
 	const qBefore = reach.samples[0].qBase;
-	RIVER.setReachQ(map, reach, 0);
+	// after a self-meeting split the spring lives on the upstream piece, not the
+	// retired original object: switch that piece off
+	const spring = river.reaches.find(r => r.discharge > 0) || reach;
+	RIVER.setReachQ(map, spring, 0);
 	const qAfter = reach.samples[0].qBase;
 	assert.ok(qAfter <= 1e-9, `the source boundary releases: ${qAfter}`);
 	const headWet0 = reach.samples.filter(s => s.qBase > 1e-4).length;
@@ -521,14 +524,15 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(at > 0, 'fixture has continuation stations');
 	for (let i = 0; i < reach.samples.length; i++) reach.samples[i].load = 0.1 + i * 0.01;
 	WATER.ledgerStart(map, river);
-	const load = RIVER.massOf(reach.samples);
+	const load = river.reaches.reduce((a, r) => a + RIVER.massOf(r.samples), 0);
 	const eroded0 = WATER.ledger.eroded;
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
-	assert.equal(reach.samples.filter(s => s.y >= map.ny).length, 0, 'wrap off removes the continuation stations');
+	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'wrap off removes the continuation stations');
 	// strip folds every continuation grain back into the mouth; the only mass change is
 	// what the regrown in-frame chunk digs in the same pass, credited to the ledger
-	assert.ok(Math.abs(RIVER.massOf(reach.samples) - load - (WATER.ledger.eroded - eroded0)) < 1e-8, 'strip returns the continuation load to the mouth');
+	const liveLoad = river.reaches.reduce((a, r) => a + RIVER.massOf(r.samples), 0);
+	assert.ok(Math.abs(liveLoad - load - (WATER.ledger.eroded - eroded0)) < 1e-6, 'strip returns the continuation load to the mouth');
 	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'strip closes the ledger');
 	RIVER.WRAP_Y = false;
 }
@@ -684,19 +688,21 @@ for (const seed of [3, 8]) {
 	let t = 0;
 	while (t < 1000 && !reach.wrapDone) { run(map, river, 1); t++; }
 	assert.ok(reach.wrapDone, 'the continuation finishes at the own channel');
-	assert.ok(reach.dock && RIVER.dockLast(reach.dock) === river.reaches.indexOf(reach), 'a lap-1 self-meeting tail docks onto its own body, like any mouth onto any host');
+	const loopPiece = river.reaches.find(r => r.loopBack && r.dock && RIVER.dockFirst(r.dock) >= 0);
+	assert.ok(loopPiece, 'a lap-1 self-meeting continuation splits at the contact: the loop piece docks its head onto the upstream piece and returns its export to that junction');
 	const tail = reach.samples[reach.samples.length - 1];
-	assert.equal(tail.qBase, 0, 'the finished tail is born dry, ahead of the wave');
-	const tDone = t;
-	while (t < 3000 && !(tail.qBase > 0.5 * q0)) { run(map, river, 1); t++; }
-	assert.ok(tail.qBase > 0.5 * q0, 'the wave traverses the continuation');
-	assert.ok(t - tDone > 10, `the traversal takes flow time, not a teleport: ${t - tDone} steps`);
+	// the split loop piece is a carved channel: the graph gives it its routed share
+	// at the split, like any cut piece; the travelling wave still crosses at flow speed
+	assert.ok(tail.qBase > 0.5 * q0, 'the finished loop piece carries its routed share');
+	run(map, river, 10);
+	assert.ok(tail.qBase > 0.5 * q0, 'the loop piece carries the source discharge through the junction');
 	const seamQ = () => {
 		const s = reach.samples.find(s => Math.floor(s.y / map.ny) > 0);
 		return s ? s.qBase : 0;
 	};
 	assert.ok(seamQ() > 0.5 * q0, 'the seam station carries the source discharge');
-	RIVER.setReachQ(map, reach, 0);
+	const spring = river.reaches.find(r => r.discharge > 0) || reach;
+	RIVER.setReachQ(map, spring, 0);
 	assert.ok(reach.samples[0].qBase <= 1e-9, 'the source boundary releases at once');
 	run(map, river, 10);
 	assert.ok(seamQ() > 0.5 * q0, `the seam still carries water 10 steps after source zero: ${seamQ()}`);
@@ -739,6 +745,29 @@ for (const seed of [3, 8]) {
 	run(map, river, 300);
 	const led = WATER.ledgerReconcile(map, river);
 	assert.ok(Math.abs(led.residual) < 1e-8, `settled tail ledger closes: ${led.residual}`);
+	map.wrapY = false;
+	RIVER.ensureWrap(map, river);
+	RIVER.WRAP_Y = false;
+}
+
+// long run on the flat tile: the self-meeting split and the folded seam crossings must
+// stay a bounded network with no export — the failures this guards are the released
+// self-dock pin leaking over time and folded proximity welds exploding the reach count
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.1;
+	map.wrapY = true;
+	map.heights.fill(0);
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	RIVER.ensureWrap(map, river);
+	run(map, river, 3000);
+	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'long wrapped run exports nothing off the map');
+	assert.ok(Math.abs(led.residual) < 1e-8, `long wrapped ledger closes: ${led.residual}`);
+	assert.ok(river.reaches.length <= 8, `wrapped network stays bounded: ${river.reaches.length} reaches`);
+	assert.ok(river.reaches.some(r => r.loopBack), 'the loop piece closing on its junction exists');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;

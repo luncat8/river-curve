@@ -715,7 +715,11 @@ const WATER = {
 		// loses sediment. A wrap tail is never a map exit: mid-growth its load waits at the
 		// tip, a closed lap returns it to the source with the water, a dock hands it over
 		const dockedLast = reach.dock && RIVER.dockLast(reach.dock) >= 0;
-		let lost = dockedLast ? 0 : exported;
+		// a loop piece ends on the junction its head docked to: what it lets out returns
+		// there (returnExports), so only a genuinely free end loses sediment off the map
+		const loopBack = !!reach.loopBack;
+		const loopForward = !!reach.loopForward;
+		let lost = (dockedLast || loopBack || loopForward) ? 0 : exported;
 		// a growing continuation is never a map exit: its water waits at the tip, and the
 		// mouth of the next lap picks it up as the water falls. A continuation stalled in a pit
 		// with digging off pools its water at the tip the same way, until lakes exist
@@ -724,6 +728,7 @@ const WATER = {
 			lost = 0;
 			out.exported = 0;
 		}
+		if (loopBack || loopForward) out.exported = 0;
 		if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
@@ -870,12 +875,32 @@ const WATER = {
 	returnExports(river) {
 		const reaches = river.reaches;
 		for (let r = 0; r < reaches.length; r++) {
-			const { samples, dock } = reaches[r];
-			if (!dock) continue;
-			const host = reaches[RIVER.dockLast(dock)];
-			if (!host || !(reaches[r].lastExport > 0)) continue;
-			host.samples[FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1])].load += reaches[r].lastExport;
-			reaches[r].lastExport = 0;
+			const reach = reaches[r];
+			if (!(reach.lastExport > 0)) continue;
+			const { samples, dock } = reach;
+			const host = dock ? reaches[RIVER.dockLast(dock)] : null;
+			if (host) {
+				host.samples[FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1])].load += reach.lastExport;
+				reach.lastExport = 0;
+				continue;
+			}
+			// a junction tail (loop piece closing on its junction, or an upstream piece
+			// ending at the junction its successor docks to) returns its export to that
+			// junction's station, found by identity so renumbered reaches cannot strand it
+			const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
+			if (!backAt) continue;
+			let target = null;
+			for (let h = 0; h < reaches.length && !target; h++) {
+				const at = reaches[h].samples.indexOf(backAt);
+				if (at >= 0) target = reaches[h].samples[at];
+			}
+			if (!target && dock && RIVER.dockFirst(dock) >= 0) {
+				const first = reaches[RIVER.dockFirst(dock)];
+				if (first) target = first.samples[FLOWGRAPH.landingStation(first.samples, samples[0])];
+			}
+			if (target) target.load += reach.lastExport;
+			else WATER.ledger.pending += reach.lastExport;
+			reach.lastExport = 0;
 		}
 		return river;
 	},
