@@ -160,10 +160,19 @@ const WATER = {
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
 		const mult = WATER.WAVE_CELERITY;
 		const cap = WATER.FLOW_SPEED_CAP;
+		const sReach = typeof RIVER !== 'undefined' && RIVER.reachSlope ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
 		let maxRate = 0;
 		for (let i = 0; i < n; i++) {
 			const s = samples[i];
 			let c = LAW.speed(s.qBase, s.w, s.d) * mult;
+			// wave celerity is dQ/dA, not particle speed: eroded excess width is a static area
+			// offset and only the reference width responds to Q, so the normal-flow velocity at
+			// the anchored slope stays finite as Q recedes instead of decaying with q/(w·d)
+			if (s.qBase > 0 && reach.roughness > 0 && s.d > 0 && typeof RIVER !== 'undefined' && RIVER.sampleSlopeRef) {
+				const sRef = RIVER.sampleSlopeRef(s, s.qRef > 0 ? s.qRef : s.qBase, reach.roughness, sReach);
+				const cw = mult * Math.pow(s.d, 2 / 3) * Math.sqrt(sRef) / reach.roughness;
+				if (cw > c) c = cw;
+			}
 			if (c > cap) c = cap;
 			cel[i] = c;
 			if (i > 0) {
