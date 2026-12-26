@@ -15,6 +15,7 @@ A river that reaches a local minimum of the heightmap (plus global tilt) fills t
 4. **Stationary lake.** A lake whose inflow is zero keeps its volume and surface, and it keeps losing water only by seepage at a fixed rate (default zero).
 5. **Merging.** Two lakes whose surfaces reach the same spill merge into one basin at that level.
 6. **Rendering.** Lake cells draw as water at the surface level. Their outline is the shore contour at that level.
+7. **Pit hold without lakes.** Where no basin state exists yet and digging is off, a tail stalled in a pit holds its water at the tip instead of exporting it: the pit reads as a pool waiting for a lake, never as a drain. Every free tail follows this rule alike — seam tails, in-frame tails, and cut pieces with a free tail (a cut head is where water arrives; it never stops tail growth).
 
 ## State
 
@@ -49,4 +50,4 @@ Lake volume is water; lake sediment is load held in the basin. Both enter the ex
 ## Open questions
 
 - Whether a lake's surface should be drawn as the flat level or the shore contour at that level. Decision: the flat level, since it matches the existing waterline rule.
-- Whether a lake should count as a valid dock host for a self-rejoining continuation. Decision: yes, once lakes exist; until then a self-meeting tail settles as a free end.
+- Dock hosts are uniform: a tail meeting any host — another reach, its own body one lap down, or a lake surface — docks onto that host by the same mouth rule, and what the tail exports returns to the host's landing station. A self-meeting tail therefore never settles as a free end while a host lies within touch; the short-loop fold (arc ≤ `COLLAPSE_MERGE`) is decided before docking, whatever the host. A lake is a dock host on the same terms.

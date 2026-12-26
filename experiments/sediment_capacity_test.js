@@ -8,6 +8,7 @@ const CURVE = require('../curve.js');
 global.MAP = MAP;
 global.LAW = LAW;
 global.CURVE = CURVE;
+global.BED = require('../bed.js');
 const WATER = require('../water.js');
 const RIVER = require('../river.js');
 global.FLOWGRAPH = require('../flow_graph.js');

@@ -169,7 +169,7 @@ const FLOWGRAPH = {
 		let f = first >= 0 ? this.settleAt(reaches[first].samples, list[0], atF) : -1;
 		let l = last >= 0 ? this.settleAt(reaches[last].samples, list[list.length - 1], atL) : -1;
 		// both mouths at one station still leave a way past each other along the host
-		if (first === last && f === l && reaches[first].samples.length > 1) {
+		if (first >= 0 && first === last && f === l && reaches[first].samples.length > 1) {
 			const top = reaches[first].samples.length - 1;
 			const lower = atF <= atL;
 			const side = (lower ? l : f) < top ? 1 : -1;
@@ -282,8 +282,11 @@ const FLOWGRAPH = {
 		}
 		if (!this.isOutlet(reach)) return;
 		// a docked mouth ends inside the reach it opens into: the shared node is a
-		// junction to flow through, not an outlet the water can drain away at
-		if (RIVER.dockLast(reach.dock) >= 0) return;
+		// junction to flow through, not an outlet the water can drain away at. A mouth
+		// docked on its own body never unions (host() refuses self), so its station is a
+		// plain path end and stays an outlet where the water leaves the graph.
+		const dockL = RIVER.dockLast(reach.dock);
+		if (dockL >= 0 && dockL !== r) return;
 		const v = nodeAt[g + n - 1];
 		outlet[v] = 1;
 		if (!list[n - 1].shut) drains[v] = 1;
