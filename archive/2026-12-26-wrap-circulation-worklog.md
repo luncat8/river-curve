@@ -1,0 +1,11 @@
+plan: plan-central-line-flow.md (Y-wrap continuation), findings-pitfalls.md (Y-wrap continuation rework)
+changed: flow_graph.js — closed-lap circulation return: a loopBack piece whose tail sits a lap below its junction marks its tail node; what arrives there on one pass (sweep arrivals, already wave-lagged) returns to the springs on the next, shared by discharge/last-live-discharge; steady solve still drains at the outlet, so the settled share grows one source discharge per lap and holds at source zero
+changed: experiments/wrap_test.js — source-off-in-transit asserts fresh input stops (discharge 0, graph total never above pre-disable) instead of the source station reading zero; self-meeting fixture asserts lap-paced accumulation past the source discharge and hold-not-drain at source zero
+changed: plan-central-line-flow.md, findings-pitfalls.md — closed-lap return documented (gated exception to the open-mouth no-return rule)
+validation: node --check flow_graph.js wrap_test.js ok; wrap/topology/routing/flow_graph/sediment/erosion/hydraulics pass; full suite PASS=26 FAIL=0
+validation: small flat scene 6000 steps: graph total 0.02 -> 0.38 (lap-paced, ~one Q per lap), volume grows with it; source off: total holds 0.37, main pieces stay uniform
+validation: default 64x128 wrapY 20000 steps: exported=0, total 0.02 -> 0.57 at ~one Q per ~570-step lap, no per-step runaway; source off: total holds ~0.56, solver converged, lost=0
+decisions: return enters at the springs (the cycle's graph entry), not at the junction station: after later topology cuts the junction node is often the drain node itself or a bypassed stub, while the spring-to-drain path is always the cycle the accumulated flow must travel
+decisions: amount is last-pass sweep arrivals at the wrap outlet, not the tail station's qBase: arrivals already lag at the travelling wave, and they survive the loop piece being cut into closed pieces whose tail station may carry nothing
+pitfalls: injecting the return without the springsMoved flag lets apply() multiply a stale wave factor onto the new settled share and the discharge jumps per route call instead of per lap
+next step suggestion: visual check of the default wrapped scene — downstream width should keep growing lap by lap with Source Q on and hold when it is set to zero

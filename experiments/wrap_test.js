@@ -469,8 +469,9 @@ const lapPolyDist = (map, samples, px, py) => {
 	RIVER.WRAP_Y = false;
 }
 
-// turning source Q off must stop water from leaving the source: the existing wave keeps
-// flowing, but the continuation never receives fresh water
+// turning source Q off must stop fresh water from the source: the discharge boundary
+// releases and the graph total never rises past its pre-disable value, while the
+// existing wave — and, once the lap has closed, the recirculating water — keeps flowing
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -489,6 +490,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	// after a self-meeting split the spring lives on the upstream piece, not the
 	// retired original object: switch that piece off
 	const spring = river.reaches.find(r => r.discharge > 0) || reach;
+	const totalBefore = FLOWGRAPH.total;
 	RIVER.setReachQ(map, spring, 0);
 	const qAfter = reach.samples[0].qBase;
 	assert.ok(qAfter <= 1e-9, `the source boundary releases: ${qAfter}`);
@@ -498,7 +500,9 @@ const lapPolyDist = (map, samples, px, py) => {
 	const tailQ1 = reach.samples[reach.samples.length - 1].qBase;
 	const sourceQ1 = reach.samples[0].qBase;
 	const headWet1 = reach.samples.filter(s => s.qBase > 1e-4).length;
-	assert.ok(sourceQ1 <= 1e-9, `the source never re-fills once Q is zero: ${sourceQ1}`);
+	assert.equal(spring.discharge, 0, 'the source discharge stays switched off');
+	assert.ok(FLOWGRAPH.total <= totalBefore + 1e-9, `no fresh water enters once Q is zero: total ${FLOWGRAPH.total} vs ${totalBefore}`);
+	assert.ok(sourceQ1 <= totalBefore + 1e-9, `the source station carries at most the standing circulation: ${sourceQ1}`);
 	assert.ok(headWet1 > 0 && (tailQ1 > tailQ0 || headWet1 >= headWet0), 'the wave keeps flowing with no source');
 	assert.ok(waterOn(river) > 0, 'existing water persists on the map');
 	map.wrapY = false;
@@ -671,8 +675,9 @@ for (const seed of [3, 8]) {
 }
 
 // the wave reaches the end of a finished continuation at the flow speed, not at
-// once, and a source switched off afterwards recedes through the seam the same way:
-// the seam station keeps its water long after the source releases, then drains
+// once. Once the lap has closed, every further lap returns its arriving discharge
+// to the springs, so the loop discharge grows by about one source discharge per lap
+// while the source is on — and holds, instead of draining, once it is switched off
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -701,17 +706,29 @@ for (const seed of [3, 8]) {
 		return s ? s.qBase : 0;
 	};
 	assert.ok(seamQ() > 0.5 * q0, 'the seam station carries the source discharge');
+	// with the source left on, the closed lap accumulates: the seam discharge grows
+	// past the source discharge, at a lap-paced rate (not per step)
+	run(map, river, 1500);
+	const seamGrown = seamQ();
+	assert.ok(seamGrown > 1.5 * q0, `the loop discharge grows past the source discharge: ${seamGrown} vs ${q0}`);
+	assert.ok(seamGrown < 20 * q0, `growth is lap-paced, not per-step: ${seamGrown}`);
+	run(map, river, 1500);
+	const seamLater = seamQ();
+	assert.ok(seamLater > seamGrown + 0.5 * q0, `the loop keeps accumulating while the source is on: ${seamLater} vs ${seamGrown}`);
+	assert.ok(seamLater - seamGrown < 6 * q0, `accumulation stays lap-paced: ${seamLater - seamGrown}`);
+	const volOn = waterOn(river);
+	assert.ok(volOn > 0, 'the accumulated loop holds water on the map');
 	const spring = river.reaches.find(r => r.discharge > 0) || reach;
 	RIVER.setReachQ(map, spring, 0);
 	assert.ok(reach.samples[0].qBase <= 1e-9, 'the source boundary releases at once');
 	run(map, river, 10);
 	assert.ok(seamQ() > 0.5 * q0, `the seam still carries water 10 steps after source zero: ${seamQ()}`);
-	let drained = false;
-	for (let k = 0; k < 4000 && !drained; k++) {
-		run(map, river, 1);
-		drained = seamQ() < 0.1 * q0;
-	}
-	assert.ok(drained, 'the recession crosses the seam and drains the seam station');
+	// the closed map has nowhere for the water to go: with the source off the
+	// circulation holds its discharge instead of draining through the seam
+	const seamOff = seamQ();
+	run(map, river, 2000);
+	assert.ok(seamQ() > 0.5 * seamOff, `the circulation holds at source zero: ${seamQ()} vs ${seamOff}`);
+	assert.ok(Math.abs(waterOn(river) - volOn) < 0.5 * volOn, 'the accumulated water stays on the map at source zero');
 	const led = WATER.ledgerReconcile(map, river);
 	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing continuation exports nothing');
 	assert.equal(led.exported, 0, 'a self-docked tail exports no sediment off the map, dig on');

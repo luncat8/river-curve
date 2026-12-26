@@ -38,6 +38,9 @@ const FLOWGRAPH = {
 	inflow: null,
 	held: null,
 
+	returnNode: null,
+	returnShares: null,
+	returnQ: 0,
 	reachOf: null,
 	i0: null,
 	i1: null,
@@ -62,7 +65,9 @@ const FLOWGRAPH = {
 	route(map, river) {
 		this.wrapMap = map;
 		const reaches = river.reaches;
+		this.planWrapReturn(map, river, reaches);
 		this.noteSprings(reaches);
+		if (Math.abs(this.returnQ - (river._wrapReturnUsed || 0)) > 1e-12) this.springsMoved = true;
 		for (let r = 0; r < reaches.length; r++) {
 			reaches[r].routed = reaches[r].routeQ !== undefined;
 			reaches[r].routeQ = undefined;
@@ -81,6 +86,7 @@ const FLOWGRAPH = {
 		this.settled = this.steady;
 		this.sweep(reaches);
 		this.apply(reaches);
+		this.noteWrapReturn(river);
 		return river;
 	},
 
@@ -102,7 +108,7 @@ const FLOWGRAPH = {
 			const n = nodes * 2;
 			for (const key of ['level', 'spring', 'inflow', 'held']) this[key] = new Float64Array(n);
 			for (const key of ['degree', 'order']) this[key] = new Int32Array(n);
-			for (const key of ['outlet', 'drains', 'live']) this[key] = new Uint8Array(n);
+			for (const key of ['outlet', 'drains', 'live', 'returnNode']) this[key] = new Uint8Array(n);
 		}
 		if (this.flow && this.flow.length >= edges) return;
 		const n = edges * 2;
@@ -236,6 +242,7 @@ const FLOWGRAPH = {
 		for (let i = 0; i < this.stations; i++) {
 			if (nodeAt[i] < 0 || this.find(i) !== i) continue;
 			spring[n] = outlet[n] = drains[n] = 0;
+			if (this.returnNode) this.returnNode[n] = 0;
 			level[n] = NaN;
 			nodeAt[i] = n++;
 		}
@@ -275,10 +282,15 @@ const FLOWGRAPH = {
 			const source = RIVER.sourceIndex(reach);
 			const sourceNode = nodeAt[g + source];
 			const qSpring = reach.discharge > 0 ? reach.discharge : 0;
-			if (qSpring > 0 && sourceNode >= 0) {
-				spring[sourceNode] += qSpring;
-				this.total += qSpring;
+			const qReturn = this.returnShares ? (this.returnShares[r] || 0) : 0;
+			if ((qSpring > 0 || qReturn > 0) && sourceNode >= 0) {
+				spring[sourceNode] += qSpring + qReturn;
+				this.total += qSpring + qReturn;
 			}
+		}
+		if (this.isWrapLoop(map, reach)) {
+			const tailNode = nodeAt[g + n - 1];
+			if (tailNode >= 0 && this.returnNode) this.returnNode[tailNode] = 1;
 		}
 		if (!this.isOutlet(reach)) return;
 		// a docked mouth ends inside the reach it opens into: the shared node is a
@@ -290,6 +302,73 @@ const FLOWGRAPH = {
 		const v = nodeAt[g + n - 1];
 		outlet[v] = 1;
 		if (!list[n - 1].shut) drains[v] = 1;
+	},
+
+	// A closed Y-wrap loop: the loop piece's tail sits one lap below the junction station
+	// its export returns to (loopBackAt), so what the graph drains at that tail is not
+	// leaving the map — on the torus it is back at the junction, one lap down. Plane
+	// junction tails (loopBackAt in the tail's own lap) are ordinary docks, not this.
+	isWrapLoop(map, reach) {
+		if (!map || !map.wrapY || !reach || !reach.loopBack || !reach.loopBackAt) return false;
+		const list = reach.samples;
+		if (!list || list.length < 2) return false;
+		return Math.floor(list[list.length - 1].y / map.ny) !== Math.floor(reach.loopBackAt.y / map.ny);
+	},
+
+	// The water arriving at a wrap loop's outlet on the last pass comes back to the
+	// springs on this pass, shared by discharge (by the last live discharge when every
+	// source is off, so a standing circulation keeps circulating). The amount is state
+	// from the last sweep — whose arrivals already lag at the travelling wave — so the
+	// settled share rises by one source discharge per lap instead of jumping, and with
+	// the source at zero the lap simply persists. No virtual seam edge enters the solve:
+	// the outlet still drains in the graph, and the return is the next pass's inflow.
+	planWrapReturn(map, river, reaches) {
+		this.returnQ = 0;
+		let shares = this.returnShares;
+		if (!shares || shares.length < reaches.length) shares = this.returnShares = new Float64Array(reaches.length * 2 + 2);
+		shares.fill(0, 0, reaches.length);
+		let loops = false;
+		for (let r = 0; r < reaches.length; r++) {
+			if (this.isWrapLoop(map, reaches[r])) { loops = true; break; }
+		}
+		if (!loops) {
+			river._wrapReturnNext = 0;
+			river._wrapReturnUsed = 0;
+			return;
+		}
+		const amount = river._wrapReturnNext > 0 ? river._wrapReturnNext : 0;
+		this.returnQ = amount;
+		if (!(amount > 0)) return;
+		let totalW = 0;
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			if (reach.discharge > 0) reach._wrapLastQ = reach.discharge;
+			if (!this.isSpring(reach)) continue;
+			const w = reach.discharge > 0 ? reach.discharge : (reach._wrapLastQ > 0 ? reach._wrapLastQ : 0);
+			shares[r] = w;
+			totalW += w;
+		}
+		if (!(totalW > 0)) {
+			for (let r = 0; r < reaches.length; r++) if (this.isSpring(reaches[r])) { shares[r] = amount; return; }
+			return;
+		}
+		for (let r = 0; r < reaches.length; r++) shares[r] *= amount / totalW;
+	},
+
+	// what arrived at the wrap outlets this pass is next pass's return; inflow[] holds
+	// spring plus arrivals, so arrivals are what is left after the spring share
+	noteWrapReturn(river) {
+		let next = 0;
+		const rn = this.returnNode;
+		if (rn) {
+			for (let v = 0; v < this.nodes; v++) {
+				if (!rn[v] || !this.outlet[v]) continue;
+				const arrived = (this.inflow[v] || 0) - this.spring[v];
+				if (arrived > 0) next += arrived;
+			}
+		}
+		river._wrapReturnNext = next;
+		river._wrapReturnUsed = this.returnQ || 0;
 	},
 
 	bedSquared(p, s) {
