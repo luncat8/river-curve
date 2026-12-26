@@ -67,7 +67,7 @@ The spring station takes a new discharge at once; downstream stations keep the w
 ## Validation
 
 - `experiments/flow_graph_test.js`: symmetric split 50/50; longer branch less; silted branch less, sill above the water zero; reversed curve; curve between two reaches; three-way network against a brute-force solve; a bed kept over a hump; a small piece kept while it feeds a curve; random networks; sediment share = water share within 2%; dead end zero.
-- `experiments/wrap_test.js`: seam never rises; dig through a rim only as the wave arrives; dock at the true crossing with the reached curve, the host resolved as an object after array renumbering and after the host moved into the path; self-rejoin bounded stations with sediment hand-off; wave traversal and source-zero recession through the seam at flow speed; a routed network switched to zero keeps its water in transit instead of draining in one step.
+- `experiments/wrap_test.js`: seam never rises; dig through a rim only as the wave arrives; dock at the true crossing with the reached curve, the host resolved as an object after array renumbering and after the host moved into the path; self-rejoin bounded stations with sediment hand-off; wave traversal; a closed lap accumulates one source discharge per lap while the source is on and holds at source zero; a routed network switched to zero keeps its water in transit instead of draining in one step.
 - Scenes `cross`, `rings`, `curved`, `default` to 30000 steps (faults showed after 16000): outlets = springs, ledger residual < 1e-7, no closed loop narrower than its carved bed allows.
 - Existing suite. ms per step compared with the previous commit.
 - Manual pass: `cross` and `rings` in central-line mode, one cutoff in `curved`, an old curve met again.
