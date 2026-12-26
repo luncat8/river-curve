@@ -31,6 +31,7 @@ Lake volume is water; lake sediment is load held in the basin. Both enter the ex
 
 - The Y-wrap seam: a lake on the bottom band spills through the seam like any other outflow.
 - Docking: a reach whose tail sits in a lake is docked to the lake, the same as a dock onto another reach. The lake is the host.
+- Intersections across the seam: the topology grid carries lap copies of every segment, so a continuation crossing its own body one lap down resolves through the same cut/dock paths as a plane crossing, and a self-meeting continuation splits at the contact into an upstream piece and a loop piece docked back onto it. Proximity welds stay plane-only: a lap-1 channel running along its lap-0 channel in the same dug cells is overlap, not a pinch.
 - Sources: a spring whose outlet is inside a lake reports its discharge to the lake, not to the reach.
 
 ## Validation
