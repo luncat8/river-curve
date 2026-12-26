@@ -216,7 +216,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	// the continuation completed a lap and wrapped again: the growth passed lap 1
 	assert.ok(reach.wrapFed || reach.wrapDone, 'the continuation is still growing or settled');
 	led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'the traversing wrap still exports nothing off the map');
+	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing wrap exports nothing off the map');
 	assert.ok(Math.abs(led.residual) < 1e-8, `traversing ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -252,7 +252,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	}
 	assert.ok(grew > 0, 'the continuation grows during the run');
 	assert.ok(lead <= RIVER.WRAP_LEAD + 4, `the dig stays a lead ahead of the water: ${lead}`);
-	assert.ok(WATER.ledgerReconcile(map, river).exported === 0, 'the long route exports nothing');
+	if (reach.wrapFed) assert.ok(WATER.ledgerReconcile(map, river).exported === 0, 'a growing long route exports nothing');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -287,7 +287,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(rimStations.every(s => s.qBase === 0 && s.speed === 0), 'no water at the rim before the wave arrives');
 	run(map, river, 900);
 	assert.ok(rimStations.every(s => s.qBase > 0), 'the wave carries the water through the dug rim');
-	assert.equal(WATER.ledgerReconcile(map, river).exported, 0, 'the rim crossing exports nothing');
+	if (reach.wrapFed) assert.equal(WATER.ledgerReconcile(map, river).exported, 0, 'a growing rim crossing exports nothing');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -362,9 +362,9 @@ const lapPolyDist = (map, samples, px, py) => {
 	RIVER.WRAP_Y = false;
 }
 
-// a route that meets no other curve re-enters the own channel one lap down: the
-// continuation stops at that crossing and hands its export back there, instead of
-// growing ghost laps over the same tile forever; stations stay bounded
+// a route that meets no other curve re-enters the own channel one lap down and keeps wrapping;
+// after WRAP_LAPS laps with no crossing the tail settles as a free end, its water leaving the
+// map through the open mouth, and stations stay bounded. No hand-off station is recorded.
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -372,7 +372,6 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.heights.fill(0);
 	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
 	const reach = river.reaches[0];
-	const mouth = reach.samples[reach.samples.length - 1];
 	const n0 = reach.samples.length;
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -380,17 +379,14 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.equal(reach.wrapHostReach, reach, 'an empty lap reaches the own channel one lap down');
 	const lap0 = Math.floor(reach.samples[0].y / map.ny);
 	assert.ok(reach.wrapLap > lap0, 'the continuation grows one lap below the mouth');
-	run(map, river, 900);
+	run(map, river, 1500);
 	const tail = reach.samples[reach.samples.length - 1];
-	assert.ok(reach.wrapDone && !reach.wrapFed, 'reaching the own channel finishes the continuation');
-	assert.ok(reach.wrapHandX !== undefined, 'the finished lap hands its export back to the crossing station');
-	assert.equal(Math.floor(tail.y / map.ny), 1, 'the continuation stops in the first lap, at the channel it rejoined');
-	assert.ok(reach.samples.length < n0 + map.ny, `stations stay bounded: ${reach.samples.length} vs seeded ${n0}`);
-	const at = RIVER.wrapLanding(reach);
-	assert.ok(at >= 0 && at < reach.samples.length - 1, 'the hand-off lands on the own channel, not the tail');
+	assert.ok(reach.wrapDone && !reach.wrapFed, 'the continuation settles once the lap limit is spent');
+	assert.equal(reach.wrapHandX, undefined, 'a settled continuation records no hand-off station');
+	assert.ok(Math.floor(tail.y / map.ny) <= 1 + RIVER.WRAP_LAPS, 'the continuation stops within the lap limit');
+	assert.ok(reach.samples.length < n0 + (RIVER.WRAP_LAPS + 1) * map.ny, `stations stay bounded: ${reach.samples.length} vs seeded ${n0}`);
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'the wrapping continuation exports nothing off the map');
-	assert.ok(Math.abs(led.residual) < 1e-8, `self-rejoined ledger closes: ${led.residual}`);
+	assert.ok(Math.abs(led.residual) < 1e-8, `settled ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -431,7 +427,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	const wet = reach.samples.slice(at).filter(s => s.qBase > 0.3 * reach.discharge);
 	assert.ok(wet.length > 1, 'the wave fills the meandering continuation');
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'the meandering wrapped mouth exports nothing');
+	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing meandering mouth exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-6, `meandering ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -674,16 +670,16 @@ for (const seed of [3, 8]) {
 	}
 	assert.ok(drained, 'the recession crosses the seam and drains the seam station');
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'the traversed continuation exports nothing');
+	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing continuation exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-8, `traversed ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
 }
 
-// a finished self-rejoin keeps its tail on the migrating body: the body stations
-// move every step while the tail is pinned, so without re-projection the junction
-// gap opens within hundreds of steps and the river ends in nowhere
+// a settled continuation is a normal tail: no re-projection onto the body and no pinned
+// landing. Its station migrates with the body, the metrics pass leaves it where it is,
+// and the ledger keeps closing while the river runs
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -695,24 +691,33 @@ for (const seed of [3, 8]) {
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
 	let t = 0;
-	while (t < 1000 && !reach.wrapDone) { run(map, river, 1); t++; }
-	assert.ok(reach.wrapDone && reach.wrapHandX !== undefined, 'the continuation rejoined the own channel');
+	while (t < 1500 && !reach.wrapDone) { run(map, river, 1); t++; }
+	assert.ok(reach.wrapDone, 'the continuation settles');
+	assert.equal(reach.wrapHandX, undefined, 'no hand-off field exists on a settled continuation');
 	const tail = reach.samples[reach.samples.length - 1];
-	assert.ok(lapPolyDist(map, reach.samples, tail.x, tail.y) < 1e-6, 'the tail lies on the body at the crossing');
-	const at = RIVER.wrapLanding(reach);
-	assert.ok(at >= 0, 'the hand-off station is on the body');
-	reach.samples[at].x += 2;
-	assert.ok(lapPolyDist(map, reach.samples, tail.x, tail.y) > 0.5, 'the displaced body leaves the pinned tail behind');
+	const before = { x: tail.x, y: tail.y };
 	RIVER.refreshWrapMetrics(map, reach);
-	assert.ok(lapPolyDist(map, reach.samples, tail.x, tail.y) < 1e-6, 'the metrics pass re-projects the tail onto the body');
+	assert.ok(tail.x === before.x && tail.y === before.y, 'the metrics pass does not re-project the tail');
 	run(map, river, 300);
-	assert.ok(lapPolyDist(map, reach.samples, tail.x, tail.y) < 1e-6, 'the tail stays on the body while the river runs');
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'the re-projected tail still hands its export back');
-	assert.ok(Math.abs(led.residual) < 1e-8, `re-projected ledger closes: ${led.residual}`);
+	assert.ok(Math.abs(led.residual) < 1e-8, `settled tail ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
+}
+
+// dig to nearest lower point: with the checkbox off a walk that reaches a pit stops there,
+// with it on the walk digs out of the pit and reaches the sink row
+{
+	const map = MAP.create(0.05, 8, 16);
+	map.heights.fill(0.5);
+	for (let y = 0; y <= 5; y++) map.heights[3 + y * map.nx] = 0.5 - 0.02 * y;
+	const off = BED.trace(map, 3, 0, false);
+	assert.equal(BED.stalled, true, 'a pit stops the walk when digging is off');
+	assert.ok(Math.floor(off[off.length - 1] / map.nx) < map.ny - 1, 'the stopped walk does not reach the sink row');
+	const on = BED.trace(map, 3, 0, true);
+	assert.equal(BED.stalled, false, 'digging on never stalls');
+	assert.equal(Math.floor(on[on.length - 1] / map.nx), map.ny - 1, 'digging on reaches the sink row');
 }
 
 // a routed network whose springs are switched off does not drain in one step: the

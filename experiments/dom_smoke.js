@@ -161,7 +161,7 @@ walk(document.body, element => {
 const sliders = inputs.filter(input => input.type === 'range');
 const checkboxes = inputs.filter(input => input.type === 'checkbox');
 assert.equal(sliders.length, 28, 'panel has 15 sim, 8 loop and 5 draw/overlay sliders');
-assert.equal(checkboxes.length, 15, 'layout has 8 layer, 3 loop, recycle, compare and 2 wrap checkboxes');
+assert.equal(checkboxes.length, 16, 'layout has 8 layer, 3 loop, recycle, compare, 2 wrap and dig-to-lower checkboxes');
 const findButton = label => buttons.find(button => button.textContent === label);
 const rowInput = id => vm.runInContext(`UI.rows.get(${JSON.stringify(id + '-input')})`, scope);
 

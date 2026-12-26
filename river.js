@@ -779,7 +779,8 @@ const RIVER = {
 	wrapRoute(map, river, reach, entryX, lap, entryCellX) {
 		const nx = map.nx;
 		const ny = map.ny;
-		const cells = BED.trace(map, entryCellX, 0);
+		const cells = BED.trace(map, entryCellX, 0, BED.digToLower);
+		reach.wrapStalled = BED.stalled;
 		const occupied = new Int32Array(nx * ny).fill(-1);
 		const markCell = (px, py, r) => {
 			const c = MAP.mod(Math.round(px), nx) + MAP.mod(Math.round(py), ny) * nx;
@@ -936,7 +937,9 @@ const RIVER = {
 
 	// end the continuation at its crossing point: stations past it fold their load into
 	// the crossing station, which takes the point itself
-	wrapTruncate(reach, j, u, x, y) {
+	// a crossing with the own body keeps its end station where it lies: the segment must stay a
+	// true X for the topology pass to cut it, a station moved onto the line would only touch
+	wrapTruncate(reach, j, u, x, y, host) {
 		const samples = reach.samples;
 		if (u <= 1e-9) {
 			const keep = samples[j];
@@ -945,110 +948,43 @@ const RIVER = {
 			return keep;
 		}
 		const keep = samples[j + 1];
-		keep.x = x;
-		keep.y = y;
+		if (host !== reach) {
+			keep.x = x;
+			keep.y = y;
+		}
 		for (let k = j + 2; k < samples.length; k++) keep.load += samples[k].load || 0;
 		samples.length = j + 2;
 		return keep;
 	},
 
-	// the continuation met a curve at (x, y) in the reach frame: another reach takes the
-	// water through a dock on the host as it stands now; the own channel takes it back at
-	// the crossing station — a reach cannot dock onto itself, so the sediment hand-off
-	// recorded here is what WATER.stepReach returns the tail's export to
-	wrapMeet(map, river, reach, host, x, y) {
+	// the continuation met a curve at the crossing: another reach takes the water through a
+	// dock on the host as it stands now. A crossing with the own body is a plain junction:
+	// the tail stops there and the topology pass splits the reach at that point.
+	wrapMeet(map, river, reach, host) {
+		if (host === reach) return RIVER.wrapSettle(reach);
 		const tail = reach.samples[reach.samples.length - 1];
-		if (host === reach) {
-			reach.wrapHandX = MAP.mod(x, map.nx);
-			reach.wrapHandY = MAP.mod(y, map.ny);
-		} else {
-			const idx = river.reaches.indexOf(host);
-			const selfIdx = river.reaches.indexOf(reach);
-			if (idx >= 0 && selfIdx >= 0) {
-				RIVER.setDock(reach, -1, idx, river.reaches, selfIdx);
-				if (reach.dock && RIVER.dockLast(reach.dock) === idx) tail.joint = true;
-			}
-			reach.wrapHandX = undefined;
-			reach.wrapHandY = undefined;
+		const idx = river.reaches.indexOf(host);
+		const selfIdx = river.reaches.indexOf(reach);
+		if (idx >= 0 && selfIdx >= 0) {
+			RIVER.setDock(reach, -1, idx, river.reaches, selfIdx);
+			if (reach.dock && RIVER.dockLast(reach.dock) === idx) tail.joint = true;
 		}
+		return RIVER.wrapSettle(reach);
+	},
+
+	// the continuation stops growing and keeps the water it carries as a free tail; a settled
+	// tail is never restarted from the bottom band
+	wrapSettle(reach) {
 		reach.wrapFed = false;
 		reach.wrapDone = true;
 		reach.wrapHostReach = null;
 		return reach;
 	},
 
-	// station nearest the hand-off point in the tile frame, the tail excluded: the load a
-	// finished continuation exports returns to the channel it rejoined, never to itself
-	wrapLanding(reach) {
-		const samples = reach.samples;
-		const n = samples.length;
-		if (!n || reach.wrapHandX === undefined) return -1;
-		let best = Infinity;
-		let at = -1;
-		const lim = n > 2 ? n - 1 : n;
-		for (let i = 0; i < lim; i++) {
-			const s = samples[i];
-			let dx = s.x - reach.wrapHandX;
-			let dy = s.y - reach.wrapHandY;
-			if (RIVER.WRAP_X) dx -= RIVER.MAP_NX * Math.round(dx / RIVER.MAP_NX);
-			if (RIVER.WRAP_Y) dy -= RIVER.MAP_NY * Math.round(dy / RIVER.MAP_NY);
-			const d = dx * dx + dy * dy;
-			if (d < best) { best = d; at = i; }
-		}
-		return at;
-	},
-
-	// a finished continuation that rejoined the own channel keeps its tail on that
-	// channel while the body migrates: project the tail onto the nearest body segment
-	// (the stations before the seam) in the tail's lap frame; beyond a few cells the
-	// body moved on for real and the tail stays put — the hand-off projection in
-	// wrapLanding still finds the channel for the sediment
-	reprojectWrapTail(map, reach) {
-		const samples = reach.samples;
-		const n = samples.length;
-		if (n < 3 || reach.wrapHandX === undefined) return reach;
-		const ny = map.ny;
-		const nx = map.nx;
-		const headLap = Math.floor(samples[0].y / ny);
-		let contFrom = n;
-		for (let i = 0; i < n; i++) {
-			if (Math.floor(samples[i].y / ny) > headLap) { contFrom = i; break; }
-		}
-		if (contFrom < 2) return reach;
-		const tail = samples[n - 1];
-		let best = Infinity;
-		let bx = tail.x;
-		let by = tail.y;
-		for (let i = 0; i + 1 < contFrom; i++) {
-			const a = samples[i];
-			const b = samples[i + 1];
-			const ox = map.wrapX ? Math.round((tail.x - (a.x + b.x) * 0.5) / nx) * nx : 0;
-			const oy = map.wrapY ? Math.round((tail.y - (a.y + b.y) * 0.5) / ny) * ny : 0;
-			const ax = a.x + ox;
-			const ay = a.y + oy;
-			const dx = b.x + ox - ax;
-			const dy = b.y + oy - ay;
-			const len2 = dx * dx + dy * dy;
-			if (!(len2 > 0)) continue;
-			let t = ((tail.x - ax) * dx + (tail.y - ay) * dy) / len2;
-			t = t < 0 ? 0 : t > 1 ? 1 : t;
-			const px = ax + dx * t - tail.x;
-			const py = ay + dy * t - tail.y;
-			const d = px * px + py * py;
-			if (d < best) { best = d; bx = tail.x + px; by = tail.y + py; }
-		}
-		if (best > 16) return reach;
-		tail.x = bx;
-		tail.y = by;
-		reach.wrapHandX = MAP.mod(bx, nx);
-		reach.wrapHandY = MAP.mod(by, ny);
-		return reach;
-	},
-
 	// the stored route ran out with no crossing on the grown segments: meet the curve the
 	// route aimed at where the tail ended (a cell touch the segments only grazed), or
-	// re-enter the next lap — unless two laps already ran with no meeting, which closes
-	// the loop at the seam by hand-off instead of growing ghost laps forever
+	// re-enter the next lap — unless two laps already ran with no meeting, which settles
+	// the tail instead of growing ghost laps forever
 	wrapFinish(map, river, reach, headLap) {
 		const samples = reach.samples;
 		let fromSeg = 0;
@@ -1057,34 +993,17 @@ const RIVER = {
 		}
 		const hit = RIVER.wrapScan(map, river, reach, fromSeg);
 		if (hit.host) {
-			RIVER.wrapTruncate(reach, hit.j, hit.u, hit.x, hit.y);
-			RIVER.wrapMeet(map, river, reach, hit.host, hit.x, hit.y);
-			return reach;
+			RIVER.wrapTruncate(reach, hit.j, hit.u, hit.x, hit.y, hit.host);
+			return RIVER.wrapMeet(map, river, reach, hit.host);
 		}
 		const tail = samples[samples.length - 1];
 		const host = reach.wrapHostReach;
-		if (host === reach) {
-			reach.wrapHandX = MAP.mod(tail.x, map.nx);
-			reach.wrapHandY = MAP.mod(tail.y, map.ny);
-			reach.wrapFed = false;
-			reach.wrapDone = true;
-			reach.wrapHostReach = null;
-			RIVER.reprojectWrapTail(map, reach);
-			return reach;
+		if (host && host !== reach && river.reaches.indexOf(host) >= 0 && RIVER.snapStation(tail, host.samples) >= 0) {
+			return RIVER.wrapMeet(map, river, reach, host);
 		}
-		if (host && river.reaches.indexOf(host) >= 0 && RIVER.snapStation(tail, host.samples) >= 0) {
-			RIVER.wrapMeet(map, river, reach, host, tail.x, tail.y);
-			return reach;
-		}
-		if (reach.wrapLap - headLap >= RIVER.WRAP_LAPS) {
-			reach.wrapHandX = MAP.mod(tail.x, map.nx);
-			reach.wrapHandY = MAP.mod(tail.y, map.ny);
-			reach.wrapFed = false;
-			reach.wrapDone = true;
-			reach.wrapHostReach = null;
-			RIVER.reprojectWrapTail(map, reach);
-			return reach;
-		}
+		// a route that only grazed its own body keeps wrapping like any other: the body copy
+		// one lap down is not a crossing, and the lap limit settles the tail as a free end
+		if (reach.wrapLap - headLap >= RIVER.WRAP_LAPS) return RIVER.wrapSettle(reach);
 		RIVER.wrapAgain(map, river, reach);
 		return reach;
 	},
@@ -1190,11 +1109,14 @@ const RIVER = {
 		// frame the topology grid cannot see; the end segment is cut at the crossing
 		const hit = RIVER.wrapScan(map, river, reach, Math.max(0, rawStart - 1));
 		if (hit.host) {
-			RIVER.wrapTruncate(reach, hit.j, hit.u, hit.x, hit.y);
-			RIVER.wrapMeet(map, river, reach, hit.host, hit.x, hit.y);
+			RIVER.wrapTruncate(reach, hit.j, hit.u, hit.x, hit.y, hit.host);
+			RIVER.wrapMeet(map, river, reach, hit.host);
 			return reach;
 		}
-		if (reach.wrapAt >= reach.wrapJoin) RIVER.wrapFinish(map, river, reach, headLap);
+		if (reach.wrapAt >= reach.wrapJoin) {
+			if (reach.wrapStalled) RIVER.wrapSettle(reach);
+			else RIVER.wrapFinish(map, river, reach, headLap);
+		}
 		return reach;
 	},
 
@@ -1243,8 +1165,7 @@ const RIVER = {
 			reach.wrapSeam = false;
 			reach.wrapHost = -1;
 			reach.wrapHostReach = null;
-			reach.wrapHandX = undefined;
-			reach.wrapHandY = undefined;
+			reach.wrapStalled = false;
 			reach.wrapLap = 0;
 			reach.wrapAt = 0;
 			reach.wrapJoin = 0;
@@ -1290,7 +1211,6 @@ const RIVER = {
 
 	refreshWrapMetrics(map, reach) {
 		const samples = reach.samples;
-		if (reach.wrapDone && reach.wrapHandX !== undefined) RIVER.reprojectWrapTail(map, reach);
 		CURVE.measureSpacing(samples);
 		CURVE.updateNormals(samples);
 		RIVER.updateWaterline(map, samples);
@@ -2332,8 +2252,7 @@ const RIVER = {
 			piece.wrapSeam = from.wrapSeam;
 			piece.wrapWRef = from.wrapWRef;
 			piece.wrapQ = from.wrapQ;
-			piece.wrapHandX = from.wrapHandX;
-			piece.wrapHandY = from.wrapHandY;
+			piece.wrapStalled = from.wrapStalled;
 		}
 		return piece;
 	},

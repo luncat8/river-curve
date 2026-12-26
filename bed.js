@@ -6,6 +6,10 @@ const BED = {
 	// 8-neighbour scan order: below first, then diagonals, sides, above
 	NEIGHBORS: Int32Array.of(0, 1, -1, 1, 1, 1, -1, 0, 1, 0, -1, -1, 0, -1, 1, -1),
 	dug: 0,
+	// the "dig to nearest lower point" checkbox: off, a continuation stops at a local minimum
+	digToLower: true,
+	// set by trace: the walk ended at a pit it was not allowed to dig out of
+	stalled: false,
 	bed: null,
 	bedAt: null,
 	dist: null,
@@ -19,14 +23,15 @@ const BED = {
 
 	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row
 	generate(map, sx, sy, halfBand) {
-		const path = BED.trace(map, sx, sy);
+		const path = BED.trace(map, sx, sy, true);
 		BED.dig(map, path, halfBand);
 		return path;
 	},
 
-	trace(map, sx, sy) {
+	trace(map, sx, sy, digPits) {
 		const nx = map.nx;
 		const ny = map.ny;
+		BED.stalled = false;
 		const seen = new Uint8Array(nx * ny);
 		const cells = [];
 		const add = (x, y) => {
@@ -60,6 +65,10 @@ const BED = {
 				cy += BED.NEIGHBORS[best + 1];
 				if (!seen[cx + cy * nx]) add(cx, cy);
 				continue;
+			}
+			if (!digPits) {
+				BED.stalled = true;
+				break;
 			}
 			const target = BED.lowerTarget(map, seen, cx, cy);
 			const tx = target.x;

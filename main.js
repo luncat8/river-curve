@@ -1015,6 +1015,10 @@ function wire() {
 		id: 'wrap-y', label: 'Y-wrap', value: APP.wrapY,
 		onInput: v => { APP.wrapY = v; applyWrap(); draw(); renderDataTab(false); },
 	});
+	UI.checkbox({
+		id: 'dig-lower', label: 'Dig to nearest lower point', value: BED.digToLower,
+		onInput: v => { BED.digToLower = v; draw(); },
+	});
 	UI.slider({
 		id: 'tilt', label: 'Global tilt (±)', min: 0, max: 0.2, step: 0.01, value: APP.tilt,
 		format: v => `±${v.toFixed(2)}`,
