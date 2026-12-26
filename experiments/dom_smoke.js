@@ -295,7 +295,7 @@ vm.runInContext('advance()', scope);
 assert.equal(vm.runInContext('RIVER.sourceIndex(APP.scene.river.reaches[0])', scope), 0, 'the user source stays station zero');
 assert.ok(yReach.samples.some(s => s.shift > 0), 'a step re-enters the bottom exit a lap down at the top');
 assert.ok(yReach.samples[yReach.samples.length - 1].y >= app.map.ny, 'a step appends the continuation one lap down');
-assert.ok(yReach.wrapIn > 0, 'the mouth discharge keeps flowing on the map');
+assert.ok(yReach.wrapFed || yReach.wrapDone, 'a step stores the continuation route');
 assert.ok(yMouth.y >= app.map.ny - 1 - vm.runInContext('RIVER.WRAP_BAND', scope), 'the wrapped mouth sits on the bottom band');
 const yLed = vm.runInContext('WATER.ledgerReconcile(APP.map, APP.scene.river)', scope);
 assert.equal(yLed.exported, 0, 'a wrapped mouth exports nothing off the map');

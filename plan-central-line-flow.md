@@ -47,6 +47,16 @@ Then one downhill sweep hands each node's inflow to its outgoing edges in the so
 - The inlet gets the flow of the first edge; every other edge is a dip or a gain against it. The existing discharge wave carries inlet changes.
 - Junction sediment: what leaves the landing station in this step splits by water share. What a docked end exports lands on its landing station.
 
+## Y-wrap continuation
+
+An open mouth on the bottom band re-enters at the top, one lap down. The route is traced on the stored tile from the seam entry at the mouth's x and stops at the first channel it reaches — another reach's, or the own body's copy one lap down, which is the channel the water re-enters. Growth digs and appends a chunk ahead of the wet front (`WRAP_LEAD`); stations are born dry at the mouth's current reference width and discharge. The monotone dig (`BED.dig`) cuts the traced bed through rims and pit jumps, so the continuation falls gradually along the heightmap. Stations read the tile lowered by `lapDrop` per lap, so the pooled waterline falls across the seam.
+
+The route's host is a prediction. As each chunk is appended, the new segments are tested against every reach's segments in the lap frame (the topology grid cannot see stations one lap down), and the first true crossing ends the continuation exactly there: the tail is truncated at the crossing point, load folded into the crossing station. Another reach takes the water through a dock resolved at meeting time. The own channel cannot be docked onto, so the tail's sediment export returns to the crossing station (`wrapHand`/`wrapLanding`) and recirculates with the water. A route that meets nothing wraps again; after `WRAP_LAPS` laps with no meeting the seam closes by the same hand-off. Station count stays bounded by about two laps.
+
+## Source changes travel as waves, including to zero
+
+The spring station takes a new discharge at once; downstream stations keep the water they hold until the change arrives at the flow speed. This must hold when the settled share becomes zero: zero has no wave factor to scale, so non-junction stations keep their in-transit discharge and the recession advects from the spring. Multiplying by the settled share instead drains a routed network in a single step.
+
 ## Old curves
 
 - A leftover, or an archived remnant that meets the river again, docks each end to its own nearest reach.
@@ -57,6 +67,7 @@ Then one downhill sweep hands each node's inflow to its outgoing edges in the so
 ## Validation
 
 - `experiments/flow_graph_test.js`: symmetric split 50/50; longer branch less; silted branch less, sill above the water zero; reversed curve; curve between two reaches; three-way network against a brute-force solve; a bed kept over a hump; a small piece kept while it feeds a curve; random networks; sediment share = water share within 2%; dead end zero.
+- `experiments/wrap_test.js`: seam never rises; dig through a rim only as the wave arrives; dock at the true crossing with the reached curve, the host resolved as an object after array renumbering and after the host moved into the path; self-rejoin bounded stations with sediment hand-off; wave traversal and source-zero recession through the seam at flow speed; a routed network switched to zero keeps its water in transit instead of draining in one step.
 - Scenes `cross`, `rings`, `curved`, `default` to 30000 steps (faults showed after 16000): outlets = springs, ledger residual < 1e-7, no closed loop narrower than its carved bed allows.
 - Existing suite. ms per step compared with the previous commit.
 - Manual pass: `cross` and `rings` in central-line mode, one cutoff in `curved`, an old curve met again.

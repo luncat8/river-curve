@@ -274,13 +274,16 @@ const FLOWGRAPH = {
 		if (this.isSpring(reach)) {
 			const source = RIVER.sourceIndex(reach);
 			const sourceNode = nodeAt[g + source];
-			const qSpring = (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0);
+			const qSpring = reach.discharge > 0 ? reach.discharge : 0;
 			if (qSpring > 0 && sourceNode >= 0) {
 				spring[sourceNode] += qSpring;
 				this.total += qSpring;
 			}
 		}
 		if (!this.isOutlet(reach)) return;
+		// a docked mouth ends inside the reach it opens into: the shared node is a
+		// junction to flow through, not an outlet the water can drain away at
+		if (RIVER.dockLast(reach.dock) >= 0) return;
 		const v = nodeAt[g + n - 1];
 		outlet[v] = 1;
 		if (!list[n - 1].shut) drains[v] = 1;
@@ -493,7 +496,13 @@ const FLOWGRAPH = {
 
 	waveAt(s, q, reach) {
 		const was = this.springsMoved ? q : s.settled;
-		if (!reach.routed || !(was > 0) || !(s.qBase >= 0)) return 1;
+		if (!(s.qBase >= 0)) return 1;
+		// a station the solve never settled reads its own arrival: dry stays dry until the
+		// wave reaches it, so appended wrap stations and docked hosts fill gradually.
+		// Closed curves and mouths docked into another reach are carved channels already
+		// carrying their solved share, and a station holding water has already been
+		// arrived at: those pass at once.
+		if (!(was > 0)) return s.qBase > 0 || s.q > 0 || reach.closed || RIVER.dockFirst(reach.dock) >= 0 ? 1 : 0;
 		return Math.min(this.WAVE_MAX, s.qBase / was);
 	},
 
@@ -502,7 +511,7 @@ const FLOWGRAPH = {
 		this.springsMoved = false;
 		for (let r = 0; r < reaches.length; r++) {
 			const reach = reaches[r];
-			const q = this.isSpring(reach) ? (reach.discharge > 0 ? reach.discharge : 0) + (reach.wrapIn > 0 ? reach.wrapIn : 0) : 0;
+			const q = this.isSpring(reach) ? (reach.discharge > 0 ? reach.discharge : 0) : 0;
 			if (reach.routed && reach.springQ !== q) this.springsMoved = true;
 			reach.springQ = q;
 		}
@@ -531,7 +540,10 @@ const FLOWGRAPH = {
 					// a junction sends its load on with the edge below it
 					s.back = i > 0 && i === i0[e] ? backBefore : back;
 					s.pin = back || i === i0[e];
-					s.qBase = s.pin ? q : calm * this.waveAt(s, calm, reach);
+					// a settled share of zero has no wave factor to scale: stations keep the
+					// water already there and the recession travels from the spring at the
+					// flow speed (WATER.advectFlow), instead of the whole curve draining at once
+					s.qBase = s.pin ? q : calm > 0 ? calm * this.waveAt(s, calm, reach) : (s.qBase >= 0 ? s.qBase : 0);
 					s.settled = calm;
 				}
 				backBefore = back;

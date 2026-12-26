@@ -154,9 +154,8 @@ const WATER = {
 		reach.qSeeded = true;
 		if (!(maxDiff > 1e-15)) return false;
 		const head = samples[0].wl - samples[n - 1].wl;
-		// water that re-entered at the top, and the conduit carrying it, still travels at source 0
-		const wrapFlow = reach.wrapIn > 0;
-		if (!reach.closed && reach.routeQ === undefined && !(head > 0) && !wrapFlow) return false;
+		// water that re-entered at the top still travels at source 0 along the same channel
+		if (!reach.closed && reach.routeQ === undefined && !(head > 0)) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
 		const mult = WATER.WAVE_CELERITY;
@@ -515,9 +514,14 @@ const WATER = {
 		for (let pass = 0; pass < RIVER.MIGRATION_SMOOTH_PASSES; pass++) {
 			WATER.smoothDisplacement(disp, n);
 		}
+		// the growing tip, and the tail once the wrap has settled (docked or done), stay
+		// anchored: everything else migrates with its neighbours, and the dock re-snaps the tail
+		const pinnedTail = reach.wrapFed === true || reach.wrapDone === true;
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			if (i === source || i === 0 || (i === n - 1 && !reach.wrapFed)) continue;
+			// the growing tip stays anchored to its route; once the route is complete
+			// the tail migrates with its neighbours (dockFollow keeps it on the line it joined)
+			if (i === source || i === 0 || (i === n - 1 && pinnedTail)) continue;
 			let dx = sample.nx * disp[i] * gain;
 			let dy = sample.ny * disp[i] * gain;
 			const len = Math.sqrt(dx * dx + dy * dy);
@@ -708,13 +712,27 @@ const WATER = {
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
 		// a docked end drains into the reach it sits on (returnExports), so only a free end
-		// loses sediment. Y-wrap moves that load to the top with the water; it does not leave the map
-		const lost = reach.dock && RIVER.dockLast(reach.dock) >= 0 ? 0 : exported;
-		if (reach.wrapIn > 0) {
-			// wrapped water re-enters at the source with its load; nothing leaves the tile
-			samples[0].load += lost;
+		// loses sediment. A wrap tail is never a map exit: mid-growth its load waits at the
+		// tip, a closed lap returns it to the source with the water, a dock hands it over
+		const dockedLast = reach.dock && RIVER.dockLast(reach.dock) >= 0;
+		let lost = dockedLast ? 0 : exported;
+		// a growing continuation is never a map exit: its water waits at the tip, and the
+		// mouth of the next lap picks it up as the water falls
+		if (reach.wrapFed && !reach.cutLast && !dockedLast) {
+			reach.samples[reach.samples.length - 1].load += lost;
+			lost = 0;
 			out.exported = 0;
-		} else if (opts.recycle) {
+		} else if (reach.wrapHandX !== undefined && !dockedLast) {
+			// a finished continuation that rejoined its own channel hands the tail's
+			// export back to the crossing station, so the load recirculates with the water
+			const at = RIVER.wrapLanding(reach);
+			if (at >= 0) reach.samples[at].load += lost;
+			else reach.samples[reach.samples.length - 1].load += lost;
+			lost = 0;
+			out.exported = 0;
+			reach.lastExport = 0;
+		}
+		if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
 			L.recycled += out.recycled;
