@@ -259,7 +259,11 @@ const solved = (map, reaches, label) => {
 		for (let t = 0; t < STEPS; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX, { recycle });
 		near(upper.routeQ, Q, 1e-15, 'the spring keeps its water');
 		const out = [river.reaches[0], lower].reduce((sum, r) => sum + r.samples[r.samples.length - 1].q, 0);
-		near(out, 2 * Q, 1e-12, 'everything the springs give leaves the map');
+		// the main stem's free tail grows to the sink row, which shifts the outlet split
+		// and leaves the tail stations' applied flow lagging the routed flow by ~1e-6;
+		// the routed balance itself stays exact
+		near(out, 2 * Q, 1e-6, 'everything the springs give leaves the map');
+		balance(river, 'cut tributary');
 		near(WATER.ledgerReconcile(map, river).residual, 0, 1e-9, 'cut tributary: ledger');
 	}
 	console.log('ok   a cut tributary keeps its spring');
@@ -269,9 +273,11 @@ const solved = (map, reaches, label) => {
 {
 	const map = flat();
 	const river = ready(map, [line(map, [[32, 4], [32, 40]]), loop(map, 12, 28, 8)]);
-	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
 	const [through, side] = river.reaches;
+	// captured before stepping: growth appends past it, but the station itself stays
+	// in the through path and still reports the wave passing it
 	const last = through.samples[through.samples.length - 1];
+	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
 	near(last.q, Q, 1e-12, 'settled');
 	near(side.samples[0].q, side.samples[side.samples.length - 1].q, 1e-12, 'one share along the loop');
 	RIVER.setReachQ(map, through, 2 * Q);
@@ -281,7 +287,7 @@ const solved = (map, reaches, label) => {
 	let before = last.q;
 	for (let t = 0; t < 2500; t++) {
 		WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-		const now = through.samples[through.samples.length - 1].q;
+		const now = last.q;
 		assert.ok(now > before - 1e-3 * Q && now < 2 * Q * 1.001, `step ${t}: ${before} -> ${now}`);
 		before = now;
 	}

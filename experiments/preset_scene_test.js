@@ -135,11 +135,21 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	const filled = new Set();
 	const carve = MAP.carve;
 	const fillCapped = MAP.fillCapped;
+	// growth digging (BED.dig, the channel-extension edit) also carves through MAP.carve;
+	// it is a separate mechanism from the flow bank edits this invariant is about
+	let digging = false;
+	const digFn = BED.dig;
+	BED.dig = function (m, cells, halfBand) {
+		digging = true;
+		const r = digFn.call(BED, m, cells, halfBand);
+		digging = false;
+		return r;
+	};
 	MAP.carve = function (m, i, wl, demand, cov) {
 		const h = m.heights[i];
 		const r = m.reserve[i];
 		const out = carve.call(MAP, m, i, wl, demand, cov);
-		if (m.heights[i] !== h || m.reserve[i] !== r) carved.add(i);
+		if (!digging && (m.heights[i] !== h || m.reserve[i] !== r)) carved.add(i);
 		return out;
 	};
 	MAP.fillCapped = function (m, i, target, cov, fraction) {
@@ -165,6 +175,7 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	}
 	MAP.carve = carve;
 	MAP.fillCapped = fillCapped;
+	BED.dig = digFn;
 }
 
 // loop mode is a closed basin: no fresh source input, the source sediment slider is bypassed

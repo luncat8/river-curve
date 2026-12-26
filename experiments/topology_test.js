@@ -14,6 +14,7 @@ global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
 const BED = require('../bed.js');
+global.BED = BED;
 
 const map = MAP.create(0.05);
 map.tilt = 0.2;

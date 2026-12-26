@@ -110,16 +110,19 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	assert.ok(Math.abs(ledger.residual) < 1e-9, `routing: dock ledger closes (${ledger.residual})`);
 }
 
-// 4) a reach that is not docked is untouched by routing: it keeps its own discharge
+// 4) a reach that is not docked is untouched by routing: it keeps its own discharge,
+// and its free tail simply grows downhill in-frame (dry stations ahead of the front)
 {
 	const river = { reaches: [mkReach([[20, 60], [40, 60], [60, 60], [80, 60]])] };
 	WATER.ledgerStart(map, river);
 	for (let step = 0; step < 50; step++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
 	const main = river.reaches[0];
 	assert.equal(river.reaches.length, 1, 'plain: nothing to cut');
-	assert.ok(main.samples.every(s => Math.abs(s.q - main.discharge) < 1e-12),
-		'routing: an undocked reach keeps its own discharge');
 	assert.equal(main.routeQ, undefined, 'routing: an undocked reach is never routed');
+	assert.ok(main.samples.every(s => s.q >= 0 && s.q <= main.discharge + 1e-12),
+		'routing: an undocked reach keeps its own discharge ceiling');
+	assert.ok(Math.abs(main.samples[0].q - main.discharge) < 1e-12, 'routing: the source station keeps full flow');
+	assert.ok(main.samples[main.samples.length - 1].y > 60, 'plain: the free tail grows downhill with the ground');
 }
 
 // 5) resistance: conductance falls with length and with curvature, and the junction hands
