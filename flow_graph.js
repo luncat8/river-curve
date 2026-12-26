@@ -315,23 +315,25 @@ const FLOWGRAPH = {
 		return Math.floor(list[list.length - 1].y / map.ny) !== Math.floor(reach.loopBackAt.y / map.ny);
 	},
 
-	// The water arriving at a wrap loop's outlet on the last pass comes back to the
-	// springs on this pass, shared by discharge (by the last live discharge when every
-	// source is off, so a standing circulation keeps circulating). The amount is state
-	// from the last sweep — whose arrivals already lag at the travelling wave — so the
-	// settled share rises by one source discharge per lap instead of jumping, and with
-	// the source at zero the lap simply persists. No virtual seam edge enters the solve:
-	// the outlet still drains in the graph, and the return is the next pass's inflow.
+	// The water arriving at a wrap loop's outlet on the last pass is the lap's circulating
+	// discharge: while external inflow is live it comes back to the springs on this pass,
+	// shared by discharge, so the settled share rises by one source discharge per lap as
+	// the wave completes each circuit. It is internal state, not a spring — with every
+	// source at zero there is no return: the lap drains at its outlet and the in-transit
+	// discharge recedes, instead of the drain being fed back as a perpetual inflow. No
+	// virtual seam edge enters the solve: the outlet still drains in the graph.
 	planWrapReturn(map, river, reaches) {
 		this.returnQ = 0;
 		let shares = this.returnShares;
 		if (!shares || shares.length < reaches.length) shares = this.returnShares = new Float64Array(reaches.length * 2 + 2);
 		shares.fill(0, 0, reaches.length);
 		let loops = false;
+		let inflow = 0;
 		for (let r = 0; r < reaches.length; r++) {
-			if (this.isWrapLoop(map, reaches[r])) { loops = true; break; }
+			if (this.isWrapLoop(map, reaches[r])) loops = true;
+			if (this.isSpring(reaches[r]) && reaches[r].discharge > 0) inflow += reaches[r].discharge;
 		}
-		if (!loops) {
+		if (!loops || !(inflow > 0)) {
 			river._wrapReturnNext = 0;
 			river._wrapReturnUsed = 0;
 			return;
@@ -339,20 +341,9 @@ const FLOWGRAPH = {
 		const amount = river._wrapReturnNext > 0 ? river._wrapReturnNext : 0;
 		this.returnQ = amount;
 		if (!(amount > 0)) return;
-		let totalW = 0;
-		for (let r = 0; r < reaches.length; r++) {
-			const reach = reaches[r];
-			if (reach.discharge > 0) reach._wrapLastQ = reach.discharge;
-			if (!this.isSpring(reach)) continue;
-			const w = reach.discharge > 0 ? reach.discharge : (reach._wrapLastQ > 0 ? reach._wrapLastQ : 0);
-			shares[r] = w;
-			totalW += w;
-		}
-		if (!(totalW > 0)) {
-			for (let r = 0; r < reaches.length; r++) if (this.isSpring(reaches[r])) { shares[r] = amount; return; }
-			return;
-		}
-		for (let r = 0; r < reaches.length; r++) shares[r] *= amount / totalW;
+		for (let r = 0; r < reaches.length; r++)
+			if (this.isSpring(reaches[r])) shares[r] = reaches[r].discharge > 0 ? reaches[r].discharge : 0;
+		for (let r = 0; r < reaches.length; r++) shares[r] *= amount / inflow;
 	},
 
 	// what arrived at the wrap outlets this pass is next pass's return; inflow[] holds
