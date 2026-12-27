@@ -260,21 +260,26 @@ const FLOWGRAPH = {
 		const n = list.length;
 		const g = base[r];
 		const rough = reach.roughness * reach.roughness;
+		// the graph works in one lap-0 frame: a station one lap down the wrap sits
+		// lapDrop lower, so its bed and level fold up by its lap shift (the same shift
+		// map.js adds to wl). Junctions joining stations a lap apart then share one
+		// level definition, and the solver needs no frame bookkeeping of its own.
+		const drop = map.wrapY ? MAP.lapDrop(map) : 0;
 		let from = 0;
 		for (let i = 0; i < n; i++) {
 			const s = list[i];
 			if (!(s.bed >= s.w)) s.bed = s.w;
+			const sh = drop ? Math.floor(s.y / map.ny) * drop : 0;
 			// a station made since the last refresh has not met the map yet
 			if (Number.isNaN(s.ground)) {
-				const drop = map.wrapY ? MAP.lapDrop(map) : 0;
-				s.shift = map.wrapY ? Math.floor(s.y / map.ny) * drop : 0;
+				s.shift = sh;
 				s.ground = MAP.flowGround(map, s.x, s.y, s.shift, drop);
 			}
-			z[g + i] = s.ground - s.d - s.cut;
+			z[g + i] = s.ground - s.d - s.cut + sh;
 			if (i) drag[g + i - 1] = rough * this.runLength(list, i) / this.bedSquared(list[i - 1], s);
 			const v = nodeAt[g + i];
 			if (v < 0) continue;
-			if (Number.isNaN(level[v]) && s.level > -Infinity) level[v] = s.level;
+			if (Number.isNaN(level[v]) && s.level > -Infinity) level[v] = s.level + sh;
 			if (i) this.addEdge(list, r, from, i, nodeAt[g + from], v);
 			from = i;
 		}
@@ -592,6 +597,8 @@ const FLOWGRAPH = {
 
 	apply(reaches) {
 		const { edges, reachOf, i0, i1, a, b, carried, steady, flow, level } = this;
+		const wm = this.wrapMap;
+		const fdrop = wm && wm.wrapY ? MAP.lapDrop(wm) : 0;
 		for (let e = 0; e < edges;) {
 			const r = reachOf[e];
 			const reach = reaches[r];
@@ -605,8 +612,9 @@ const FLOWGRAPH = {
 				const last = i1[e] === list.length - 1;
 				if (back && last) reach.tailIn = q;
 				if (last) list[i1[e]].shut = this.isOutlet(reach) && !this.drains[b[e]];
-				list[i0[e]].level = level[a[e]];
-				list[i1[e]].level = level[b[e]];
+				// node levels are lap-0; a station stores its own lap's share of them
+				list[i0[e]].level = level[a[e]] - (fdrop ? Math.floor(list[i0[e]].y / wm.ny) * fdrop : 0);
+				list[i1[e]].level = level[b[e]] - (fdrop ? Math.floor(list[i1[e]].y / wm.ny) * fdrop : 0);
 				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
 					const s = list[i];
 					s.flow = flow[e];

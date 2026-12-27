@@ -1,8 +1,14 @@
 # Next session: lakes in central-line mode
 
-Branch: `arena/9ba39550-river-curve`. Latest work: uniform free ends + map sources
-(`plan-free-ends-sources.md`, implemented and pushed; see
+Branch: `arena/9ba39550-river-curve`. Latest work: lap-frame flow-graph fix
+(uniform free ends + map sources shipped before it; see
+`archive/2026-12-27-lap-frame-flow-graph-worklog.md` and
 `archive/2026-12-27-free-ends-sources-worklog.md`). Full suite green.
+
+Open observation from the lap-frame fix: wrap-return total still rises one
+discharge per lap by design (0.099 @3000 steps, 0.80 @20000 on the default
+scene; widths follow). Pre-existing; bounding it is a separate decision and
+may interact with lake stage/outlet handling.
 
 ## Goal
 
