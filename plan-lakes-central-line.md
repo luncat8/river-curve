@@ -15,13 +15,16 @@ A river that reaches a local minimum of the heightmap (plus global tilt) fills t
 4. **Stationary lake.** A lake whose inflow is zero keeps its volume and surface, and it keeps losing water only by seepage at a fixed rate (default zero).
 5. **Merging.** Two lakes whose surfaces reach the same spill merge into one basin at that level.
 6. **Rendering.** Lake cells draw as water at the surface level. Their outline is the shore contour at that level.
-7. **Pit hold without lakes.** Where no basin state exists yet and digging is off, a tail stalled in a pit holds its water at the tip instead of exporting it: the pit reads as a pool waiting for a lake, never as a drain. Every free tail follows this rule alike — seam tails, in-frame tails, and cut pieces with a free tail (a cut head is where water arrives; it never stops tail growth).
+7. **Pit hold without lakes.** Where no basin state exists yet and digging is off, a tail stalled in a pit holds its water at the tip instead of exporting it: the pit reads as a pool waiting for a lake, never as a drain. Every free tail follows this rule alike — seam tails, in-frame tails, and cut pieces with a free tail (a cut head is where water arrives; it never stops tail growth). The hold is decided by the free-end rule (growing, stalled or settled short of a world edge), never by the wrap machinery, and a source feeding the pit keeps adding its discharge at the head station: the pooled reach accepts the amount and stays still where there is no gradient, instead of a head test refusing it.
+8. **Basins on the endless ramp.** Basin search runs on live ground over unwrapped coordinates: a basin that crosses the Y seam is one basin, its spill searched in the lap frame one lap down (tile ground minus `lapDrop`, tilt included once), and its stage–volume table is built in the stored tile frame so terrain writes (sediment settling on the lake bed) never dig a lap-deep trench at the fold. A lake on the bottom band spills through the seam like any outflow; a lake one lap down is the same lake read one lap lower, not a second one.
+9. **Sources in a basin.** A spring whose head station lies inside a lake's basin reports its discharge to the lake volume, not to a reach; the lake's outflow is the spring the downstream reach sees. A source placed by the user in a pit therefore fills the lake from the first step, with no reach geometry between the marker and the water.
 
 ## State
 
 - Per basin: spill cell, surface level, volume, cell list (sorted by ground level), inflow (discharge into the basin this step).
 - The basin set is rebuilt only when the heightmap or tilt changes, never per step.
 - Hot path: volume update and surface lookup use preallocated arrays and an index into the stage-volume table. No per-step allocation.
+- Basin cells are stored folded to the tile exactly once; stage and spill levels are stored in the lap frame of the basin's pit station, and every terrain write converts through the stored frame (waterline plus lap shift), the per-cell lap rule of `plan-free-ends-sources.md`.
 
 ## Ledger
 
@@ -32,7 +35,7 @@ Lake volume is water; lake sediment is load held in the basin. Both enter the ex
 - The Y-wrap seam: a lake on the bottom band spills through the seam like any other outflow.
 - Docking: a reach whose tail sits in a lake is docked to the lake, the same as a dock onto another reach. The lake is the host.
 - Intersections across the seam: the topology grid carries lap copies of every segment, so a continuation crossing its own body one lap down resolves through the same cut/dock paths as a plane crossing, and a self-meeting continuation splits at the contact into an upstream piece and a loop piece docked back onto it. Proximity welds stay plane-only: a lap-1 channel running along its lap-0 channel in the same dug cells is overlap, not a pinch.
-- Sources: a spring whose outlet is inside a lake reports its discharge to the lake, not to the reach.
+- Sources: a spring whose outlet is inside a lake reports its discharge to the lake, not to the reach. The same holds for user-placed sources (rule 9): the marker's reach is the lake's inflow, and removing the source sets the lake inflow to zero so the lake drains only by outflow and seepage.
 
 ## Validation
 
