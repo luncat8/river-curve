@@ -86,7 +86,7 @@ const FLOWLEVELS = {
 
 	solve(g) {
 		this.grow(g.nodes, g.edges);
-		const { nodes, edges, flow, active, level, outlet, drains, held, z, base, reachOf, i0, i1, a, b } = g;
+		const { nodes, edges, flow, active, level, outlet, drains, held, z, base, reachOf, i0, i1, a, b, shiftA, shiftB } = g;
 		const least = g.total * g.TRICKLE;
 		for (let e = 0; e < edges; e++) {
 			if (!active[e]) {
@@ -94,10 +94,10 @@ const FLOWLEVELS = {
 				continue;
 			}
 			const first = base[reachOf[e]];
-			if (outlet[a[e]]) held[a[e]] = z[first + i0[e]] + RIVER.DEPTH;
-			if (outlet[b[e]]) held[b[e]] = z[first + i1[e]] + RIVER.DEPTH;
+			if (outlet[a[e]]) held[a[e]] = z[first + i0[e]] + shiftA[e] + RIVER.DEPTH;
+			if (outlet[b[e]]) held[b[e]] = z[first + i1[e]] + shiftB[e] + RIVER.DEPTH;
 			if (Math.abs(flow[e]) >= least) continue;
-			flow[e] = (level[a[e]] >= level[b[e]] ? 1 : -1) * g.total * this.START;
+			flow[e] = (level[a[e]] - shiftA[e] >= level[b[e]] - shiftB[e] ? 1 : -1) * g.total * this.START;
 		}
 		for (let v = 0; v < nodes; v++) if (drains[v]) level[v] = held[v];
 		g.converged = false;
@@ -113,7 +113,7 @@ const FLOWLEVELS = {
 	},
 
 	assemble(g, least) {
-		const { nodes: n, edges, a, b, flow, active, level, spring, drains, held } = g;
+		const { nodes: n, edges, a, b, flow, active, level, spring, drains, held, shiftA, shiftB } = g;
 		const { open, above, bySpill, byLevel, matrix, rhs } = this;
 		const hold = g.total * 1e-3 / RIVER.DEPTH;
 		for (let i = 0; i < n * n; i++) matrix[i] = 0;
@@ -127,17 +127,21 @@ const FLOWLEVELS = {
 			const forward = flow[e] > 0;
 			const u = forward ? a[e] : b[e];
 			const d = forward ? b[e] : a[e];
+			const su = forward ? shiftA[e] : shiftB[e];
+			const sd = forward ? shiftB[e] : shiftA[e];
 			const q = Math.abs(flow[e]);
-			this.walk(g, e, q, forward, level[d]);
-			above[e] = this.up;
+			// walk runs in the edge's own frame: shift the downstream node level in, shift result back out
+			this.walk(g, e, q, forward, level[d] - sd);
+			const upNode = this.up + su;
+			above[e] = upNode;
 			bySpill[e] = this.upByQ;
 			byLevel[e] = this.upByLevel;
-			if (q <= least && level[u] <= this.up) continue;
+			if (q <= least && level[u] <= upNode) continue;
 			open[e] = 1;
 			// q' = q + (Hu' - above - byLevel * (Hd' - Hd)) / bySpill
 			const gain = 1 / this.upByQ;
 			const back = gain * this.upByLevel;
-			const rest = q - gain * (this.up - this.upByLevel * level[d]);
+			const rest = q - gain * (upNode - this.upByLevel * level[d]);
 			matrix[u * n + u] += gain;
 			matrix[u * n + d] -= back;
 			matrix[d * n + u] -= gain;
@@ -190,7 +194,7 @@ const FLOWLEVELS = {
 	},
 
 	advance(g, least) {
-		const { nodes, edges, a, b, flow, active, level, outlet, drains, held, inflow, spring } = g;
+		const { nodes, edges, a, b, flow, active, level, outlet, drains, held, inflow, spring, shiftA, shiftB } = g;
 		const { next, open, above, bySpill, byLevel, rhs } = this;
 		const most = RIVER.DEPTH * this.LEVEL_STEP;
 		const rest = RIVER.DEPTH * this.LEVEL_TOL;
@@ -206,14 +210,16 @@ const FLOWLEVELS = {
 			const forward = flow[e] > 0;
 			const u = forward ? a[e] : b[e];
 			const d = forward ? b[e] : a[e];
+			const su = forward ? shiftA[e] : shiftB[e];
+			const sd = forward ? shiftB[e] : shiftA[e];
 			const q = Math.abs(flow[e]);
 			let to = open[e] ? q + (rhs[u] - above[e] - byLevel[e] * (rhs[d] - level[d])) / bySpill[e] : least;
 			let turn = false;
 			if (!(to > least)) {
-				turn = rhs[d] > rhs[u];
+				turn = (rhs[d] - sd) > (rhs[u] - su);
 				to = turn && -to > least ? -to : least;
 				// idle water between even levels may point either way
-				if (turn && (to > least || rhs[d] - rhs[u] > rest)) calm = false;
+				if (turn && (to > least || (rhs[d] - sd) - (rhs[u] - su) > rest)) calm = false;
 			}
 			if (to > g.total) to = g.total;
 			if (!(Math.abs(to - q) <= this.TOL * g.total)) calm = false;

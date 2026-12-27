@@ -43,6 +43,11 @@ const FLOWGRAPH = {
 	i1: null,
 	a: null,
 	b: null,
+	// elevation shift from each node's frame into the edge's own unwrapped frame (Y-wrap torus)
+	nodeShift: null,
+	shiftA: null,
+	shiftB: null,
+	hasCycle: false,
 	flow: null,
 	carried: null,
 	steady: null,
@@ -100,16 +105,16 @@ const FLOWGRAPH = {
 	growGraph(nodes, edges) {
 		if (!this.level || this.level.length < nodes) {
 			const n = nodes * 2;
-			for (const key of ['level', 'spring', 'inflow', 'held']) this[key] = new Float64Array(n);
+			for (const key of ['level', 'spring', 'inflow', 'held', 'nodeShift']) this[key] = new Float64Array(n);
 			for (const key of ['degree', 'order']) this[key] = new Int32Array(n);
 			for (const key of ['outlet', 'drains', 'live']) this[key] = new Uint8Array(n);
 		}
 		if (this.flow && this.flow.length >= edges) return;
 		const n = edges * 2;
 		for (const key of ['reachOf', 'i0', 'i1', 'a', 'b']) this[key] = new Int32Array(n);
-		for (const key of ['flow', 'carried', 'steady']) this[key] = new Float64Array(n);
+		for (const key of ['flow', 'carried', 'steady', 'shiftA', 'shiftB']) this[key] = new Float64Array(n);
 		this.active = new Uint8Array(n);
-		this.perEdge = [this.i0, this.i1, this.a, this.b, this.flow, this.active];
+		this.perEdge = [this.i0, this.i1, this.a, this.b, this.flow, this.active, this.shiftA, this.shiftB];
 	},
 
 	find(i) {
@@ -129,7 +134,7 @@ const FLOWGRAPH = {
 			let dy = host[i + 1].y - p.y;
 			let sx = s.x - p.x;
 			let sy = s.y - p.y;
-			if (wm) { dx = MAP.deltaX(wm, dx); dy = MAP.deltaY(wm, dy); sx = MAP.deltaX(wm, sx); sy = MAP.deltaY(wm, sy); }
+			if (wm) { dx = MAP.deltaX(wm, dx); sx = MAP.deltaX(wm, sx); }
 			const len2 = dx * dx + dy * dy;
 			const t = len2 > 0 ? Math.max(0, Math.min(1, (sx * dx + sy * dy) / len2)) : 0;
 			const ex = dx * t - sx;
@@ -152,10 +157,9 @@ const FLOWGRAPH = {
 		let to = Math.round(at);
 		const wm = this.wrapMap;
 		const dxOf = v => wm ? MAP.deltaX(wm, v) : v;
-		const dyOf = v => wm ? MAP.deltaY(wm, v) : v;
-		const reach = Math.hypot(dxOf(host[to].x - s.x), dyOf(host[to].y - s.y)) + this.HOLD;
+		const reach = Math.hypot(dxOf(host[to].x - s.x), host[to].y - s.y) + this.HOLD;
 		for (let i = Math.max(0, to - 2); i <= to + 2 && i < host.length; i++) {
-			if (host[i] === s.land && Math.hypot(dxOf(host[i].x - s.x), dyOf(host[i].y - s.y)) <= reach) to = i;
+			if (host[i] === s.land && Math.hypot(dxOf(host[i].x - s.x), host[i].y - s.y) <= reach) to = i;
 		}
 		s.land = host[to];
 		return to;
@@ -187,6 +191,17 @@ const FLOWGRAPH = {
 		}
 	},
 
+	sameLap(map, reaches, r, endIdx, hostIdx) {
+		if (hostIdx < 0 || !map.wrapY) return true;
+		const end = reaches[r].samples[endIdx];
+		if (end.dockAt) return MAP.lapOf(map, end.y) === MAP.lapOf(map, end.dockAt.y);
+		const hs = reaches[hostIdx].samples;
+		const at = this.landing(hs, end);
+		const li = this.settleAt(hs, end, at);
+		if (li < 0 || li >= hs.length) return true;
+		return MAP.lapOf(map, end.y) === MAP.lapOf(map, hs[li].y);
+	},
+
 	build(map, reaches) {
 		let total = 0;
 		let docks = 0;
@@ -196,7 +211,13 @@ const FLOWGRAPH = {
 		}
 		// junctions own the shares; a river with no junction keeps the profile its
 		// source and its bed gave it, so the wave scene stays a wave
-		if (!docks) return false;
+		if (!docks) {
+			this.nodes = 0;
+			this.edges = 0;
+			this.total = 0;
+			this.lost = 0;
+			return false;
+		}
 		this.grow(total, reaches.length);
 		const { base, touched, root, nodeAt } = this;
 		for (let r = 0, at = 0; r < reaches.length; r++) {
@@ -210,8 +231,25 @@ const FLOWGRAPH = {
 		}
 		for (let r = 0; r < reaches.length; r++) {
 			const dock = reaches[r].dock;
-			if (!dock || reaches[r].samples.length < 2) continue;
-			this.dock(reaches, r, this.host(reaches, r, RIVER.dockFirst(dock)), this.host(reaches, r, RIVER.dockLast(dock)));
+			if (dock && reaches[r].samples.length >= 2) {
+				const mine = reaches[r].samples;
+				const firstHost = this.host(reaches, r, RIVER.dockFirst(dock));
+				const lastHost = this.host(reaches, r, RIVER.dockLast(dock));
+				this.dock(reaches, r,
+					firstHost >= 0 && this.sameLap(map, reaches, r, 0, firstHost) ? firstHost : -1,
+					lastHost >= 0 && this.sameLap(map, reaches, r, mine.length - 1, lastHost) ? lastHost : -1);
+			}
+			// a periodic wrap loop on the same Y lap connects its tail back to its head
+			if (RIVER.isPeriodicLoop(map, reaches[r])) {
+				const s = reaches[r].samples;
+				if (!map.wrapY || MAP.lapOf(map, s[0].y) === MAP.lapOf(map, s[s.length - 1].y)) {
+					const mine = base[r];
+					const tail = base[r] + s.length - 1;
+					nodeAt[mine] = nodeAt[tail] = 0;
+					root[this.find(tail)] = this.find(mine);
+					touched[r] = 1;
+				}
+			}
 		}
 		this.stations = total;
 		return this.number(map, reaches);
@@ -233,49 +271,52 @@ const FLOWGRAPH = {
 		for (let i = 0; i < this.stations; i++) if (nodeAt[i] >= 0) marks++;
 		if (!marks) return false;
 		this.growGraph(marks, marks);
-		const { root, level, spring, outlet, drains } = this;
+		const { root, level, spring, outlet, drains, nodeShift } = this;
 		let n = 0;
 		for (let i = 0; i < this.stations; i++) {
 			if (nodeAt[i] < 0 || this.find(i) !== i) continue;
 			spring[n] = outlet[n] = drains[n] = 0;
 			level[n] = NaN;
+			nodeShift[n] = NaN;
 			nodeAt[i] = n++;
 		}
 		for (let i = 0; i < this.stations; i++) if (nodeAt[i] >= 0) nodeAt[i] = nodeAt[root[i] === i ? i : this.find(i)];
 		this.nodes = n;
 		this.edges = 0;
 		this.total = 0;
-		for (let r = 0; r < reaches.length; r++) if (touched[r]) this.addReach(map, reaches[r], r);
+		this.hasCycle = false;
+		for (let r = 0; r < reaches.length; r++) if (touched[r]) this.addReach(map, reaches, reaches[r], r);
 		return true;
 	},
 
-	addReach(map, reach, r) {
-		const { base, nodeAt, z, drag, level, spring, outlet, drains } = this;
+	addReach(map, reaches, reach, r) {
+		const { base, nodeAt, z, drag, level, spring, outlet, drains, nodeShift } = this;
 		const list = reach.samples;
 		const n = list.length;
 		const g = base[r];
 		const rough = reach.roughness * reach.roughness;
-		// the graph works in one lap-0 frame: a station one lap down the wrap sits
-		// lapDrop lower, so its bed and level fold up by its lap shift (the same shift
-		// map.js adds to wl). Junctions joining stations a lap apart then share one
-		// level definition, and the solver needs no frame bookkeeping of its own.
 		const drop = map.wrapY ? MAP.lapDrop(map) : 0;
 		let from = 0;
 		for (let i = 0; i < n; i++) {
 			const s = list[i];
-			if (!(s.bed >= s.w)) s.bed = s.w;
-			const sh = drop ? MAP.lapOf(map, s.y) * drop : 0;
+			const w = s.w >= 0 ? s.w : 0;
+			if (!(s.bed >= w)) s.bed = w;
+			const shift = drop ? MAP.lapOf(map, s.y) * drop : 0;
 			// a station made since the last refresh has not met the map yet
 			if (Number.isNaN(s.ground)) {
-				s.shift = sh;
-				s.ground = MAP.flowGround(map, s.x, s.y, s.shift, drop);
+				s.shift = shift;
+				s.ground = MAP.flowGround(map, s.x, s.y, shift, drop);
 			}
-			z[g + i] = s.ground - s.d - s.cut + sh;
+			z[g + i] = s.ground - s.d - s.cut;
 			if (i) drag[g + i - 1] = rough * this.runLength(list, i) / this.bedSquared(list[i - 1], s);
 			const v = nodeAt[g + i];
 			if (v < 0) continue;
-			if (Number.isNaN(level[v]) && s.level > -Infinity) level[v] = s.level + sh;
-			if (i) this.addEdge(list, r, from, i, nodeAt[g + from], v);
+			if (Number.isNaN(nodeShift[v])) nodeShift[v] = shift;
+			if (Number.isNaN(level[v]) && s.level > -Infinity) level[v] = s.level + (shift - nodeShift[v]);
+			if (i) {
+				const shiftFrom = drop ? MAP.lapOf(map, list[from].y) * drop : 0;
+				this.addEdge(list, r, from, i, nodeAt[g + from], v, shiftFrom - nodeShift[nodeAt[g + from]], shift - nodeShift[v]);
+			}
 			from = i;
 		}
 		if (this.isSpring(reach)) {
@@ -288,19 +329,22 @@ const FLOWGRAPH = {
 			}
 		}
 		if (!this.isOutlet(reach)) return;
-		// a docked mouth ends inside the reach it opens into: the shared node is a
-		// junction to flow through, not an outlet the water can drain away at. A mouth
-		// docked on its own body never unions (host() refuses self), so its station is a
-		// plain path end and stays an outlet where the water leaves the graph.
-		const dockL = RIVER.dockLast(reach.dock);
-		if (dockL >= 0 && dockL !== r) return;
+		// a periodic loop closes onto itself across the seam: no free exit
+		if (RIVER.isPeriodicLoop(map, reach)) return;
+		// a docked mouth ends inside the reach it opens into: when on the same Y lap the
+		// shared node is a junction to flow through, not an outlet. A cross-Y-lap dock
+		// leaves this lap downhill and drains at this lap's boundary outlet.
+		const dockL = this.host(reaches, r, RIVER.dockLast(reach.dock));
+		if (dockL >= 0 && this.sameLap(map, reaches, r, n - 1, dockL)) return;
 		const v = nodeAt[g + n - 1];
 		outlet[v] = 1;
 		if (!list[n - 1].shut) drains[v] = 1;
 	},
 
 	bedSquared(p, s) {
-		const bed = Math.max(this.MIN_BED, (p.bed + s.bed) * 0.5);
+		const pb = p.bed > 0 ? p.bed : 0;
+		const sb = s.bed > 0 ? s.bed : 0;
+		const bed = Math.max(this.MIN_BED, (pb + sb) * 0.5);
 		return bed * bed;
 	},
 
@@ -317,13 +361,16 @@ const FLOWGRAPH = {
 		return len + RIVER.BEND_LOSS * p.bed * Math.abs(Math.atan2(ax * dy - ay * dx, ax * dx + ay * dy));
 	},
 
-	addEdge(list, r, from, to, a, b) {
+	addEdge(list, r, from, to, a, b, sA, sB) {
 		const e = this.edges++;
 		this.reachOf[e] = r;
 		this.i0[e] = from;
 		this.i1[e] = to;
 		this.a[e] = a;
 		this.b[e] = b;
+		this.shiftA[e] = sA || 0;
+		this.shiftB[e] = sB || 0;
+		if (Math.abs(this.shiftA[e] - this.shiftB[e]) > 1e-12) this.hasCycle = true;
 		this.flow[e] = list[(from + to) >> 1].flow || 0;
 		this.carried[e] = 0;
 		this.active[e] = a !== b ? 1 : 0;
@@ -342,8 +389,8 @@ const FLOWGRAPH = {
 			degree[a[e]]++;
 			degree[b[e]]++;
 			const g = base[reachOf[e]];
-			if (Number.isNaN(level[a[e]])) level[a[e]] = z[g + i0[e]] + RIVER.DEPTH;
-			if (Number.isNaN(level[b[e]])) level[b[e]] = z[g + i1[e]] + RIVER.DEPTH;
+			if (Number.isNaN(level[a[e]])) level[a[e]] = z[g + i0[e]] + this.shiftA[e] + RIVER.DEPTH;
+			if (Number.isNaN(level[b[e]])) level[b[e]] = z[g + i1[e]] + this.shiftB[e] + RIVER.DEPTH;
 		}
 		for (let v = 0; v < nodes; v++) if (Number.isNaN(level[v])) level[v] = 0;
 		this.openBasins();
@@ -424,20 +471,29 @@ const FLOWGRAPH = {
 	},
 
 	mirror(e, top) {
-		const { i0, i1, a, b, flow } = this;
+		const { i0, i1, a, b, flow, shiftA, shiftB } = this;
 		const from = i0[e];
 		const node = a[e];
+		const sA = shiftA[e];
 		i0[e] = top - i1[e];
 		i1[e] = top - from;
 		a[e] = b[e];
 		b[e] = node;
+		shiftA[e] = shiftB[e];
+		shiftB[e] = sA;
 		flow[e] = -flow[e];
 	},
 
-	// Hand every node's water down in the solved proportion, highest node first: exact whatever the solve left over.
+	// Hand every node's water down in the solved proportion, highest node first: exact whatever
+	// the solve left over. Graphs with periodic Y-wrap cycles carry the solved Kirchhoff flows
+	// directly (a cycle has no DAG order).
 	sweep(reaches) {
-		const { nodes, edges, a, b, flow, carried, level, spring, outlet, order, inflow } = this;
+		const { nodes, edges, a, b, flow, active, carried, level, spring, outlet, order, inflow, shiftA, shiftB } = this;
 		this.lost = 0;
+		if (this.hasCycle) {
+			for (let e = 0; e < edges; e++) carried[e] = active[e] ? flow[e] : 0;
+			return;
+		}
 		for (let e = 0; e < edges; e++) carried[e] = 0;
 		for (let v = 0; v < nodes; v++) {
 			inflow[v] = spring[v];
@@ -488,10 +544,10 @@ const FLOWGRAPH = {
 
 	// solved discharge of an edge with a drop along it; a blocked one holds none
 	falling(e) {
-		const { active, flow, level, a, b, live } = this;
+		const { active, flow, level, a, b, live, shiftA, shiftB } = this;
 		if (!active[e] || !live[flow[e] > 0 ? b[e] : a[e]]) return 0;
 		const q = Math.abs(flow[e]);
-		const drop = level[a[e]] - level[b[e]];
+		const drop = (level[a[e]] - shiftA[e]) - (level[b[e]] - shiftB[e]);
 		return q > this.total * this.TRICKLE * 1.01 && drop * flow[e] > 0 ? q : 0;
 	},
 
@@ -529,8 +585,6 @@ const FLOWGRAPH = {
 
 	apply(reaches) {
 		const { edges, reachOf, i0, i1, a, b, carried, steady, flow, level } = this;
-		const wm = this.wrapMap;
-		const fdrop = wm && wm.wrapY ? MAP.lapDrop(wm) : 0;
 		for (let e = 0; e < edges;) {
 			const r = reachOf[e];
 			const reach = reaches[r];
@@ -544,9 +598,8 @@ const FLOWGRAPH = {
 				const last = i1[e] === list.length - 1;
 				if (back && last) reach.tailIn = q;
 				if (last) list[i1[e]].shut = this.isOutlet(reach) && !this.drains[b[e]];
-				// node levels are lap-0; a station stores its own lap's share of them
-				list[i0[e]].level = level[a[e]] - (fdrop ? MAP.lapOf(wm, list[i0[e]].y) * fdrop : 0);
-				list[i1[e]].level = level[b[e]] - (fdrop ? MAP.lapOf(wm, list[i1[e]].y) * fdrop : 0);
+				list[i0[e]].level = level[a[e]] - this.shiftA[e];
+				list[i1[e]].level = level[b[e]] - this.shiftB[e];
 				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
 					const s = list[i];
 					s.flow = flow[e];

@@ -12,62 +12,47 @@ global.FLOWGRAPH = require('../flow_graph.js');
 global.FLOWLEVELS = require('../flow_levels.js');
 const WATER = global.WATER = require('../water.js');
 
-// a flat tile: every cell the same height, so the only relief is the global tilt
+// a flat tile above zero: every cell the same height, so the only relief is the global tilt
 const flat = (nx, ny, tilt) => {
 	const map = MAP.create(0.05, nx, ny);
 	map.tilt = tilt;
 	map.wrapX = true;
 	map.wrapY = true;
-	map.heights.fill(0);
+	map.heights.fill(0.5);
 	return map;
 };
 
-// four curves: two across (X 0..nx-1) and two down (Y from their head to the seam)
-const curves = (map, tilt) => {
-	const nx = map.nx;
-	const ny = map.ny;
-	const row = (x, y) => Math.max(0, Math.min(ny - 1, Math.round(y))) * nx + Math.max(0, Math.min(nx - 1, Math.round(x)));
-	const across = (mid, amp, wave) => {
-		const cells = [];
-		for (let x = 0; x < nx; x++) cells.push(row(x, mid + amp * Math.sin(x / wave)));
-		return Int32Array.from(cells);
-	};
-	const down = (mid, amp, wave, from) => {
-		const cells = [];
-		for (let y = from; y < ny; y++) cells.push(row(mid + amp * Math.sin(y / wave), y));
-		return Int32Array.from(cells);
-	};
-	// the uphill end of a curve is the first station: a ramp falling toward -Y enters low
-	const top = tilt < 0 ? 0.62 : 0.26;
-	const low = tilt < 0 ? 0.2 : 0.78;
-	return [
-		{ name: 'across-top', cells: across(nx * 0.26, 2, 8), q: 0.01 },
-		{ name: 'across-bottom', cells: across(nx * 0.78, 2, 9), q: 0.02 },
-		{ name: 'down-left', cells: down(nx * 0.28, 1.5, 6, Math.round(ny * Math.min(top, low))), q: 0.01 },
-		{ name: 'down-right', cells: down(nx * 0.72, 1.5, 7, Math.round(ny * top)), q: 0.16 },
-	];
-};
+// four curves: two across (X 0..nx-1) and two down (Y from their head to the downhill seam)
+const NAMES = ['across-top', 'across-bottom', 'down-left', 'down-right'];
+const DISCHARGES = [0.01, 0.02, 0.01, 0.16];
+const curves = map => BED.meshPaths(map).map((cells, i) => ({ name: NAMES[i], cells, q: DISCHARGES[i] }));
 
 const build = (tilt = 0.2, nx = 64, ny = 128) => {
 	const map = flat(nx, ny, tilt);
 	const river = { reaches: [] };
 	const built = [];
-	for (const curve of curves(map, tilt)) {
-		const one = RIVER.create(map, curve.cells);
-		for (const reach of one.reaches) {
-			reach.name = curve.name;
-			reach.discharge = curve.q;
-			for (const s of reach.samples) {
-				s.w = 2;
-				s.wRef = 2;
-				s.wExcess = 0;
+	const prevSeed = RIVER.SEED_AMPLITUDE;
+	RIVER.SEED_AMPLITUDE = 0;
+	try {
+		for (const curve of curves(map)) {
+			const one = RIVER.create(map, curve.cells);
+			for (const reach of one.reaches) {
+				reach.name = curve.name;
+				reach.discharge = curve.q;
+				RIVER.seedSections(map, reach);
+				LAW.updateReach(reach);
+				for (const s of reach.samples) {
+					s.w = 2;
+					s.wRef = 2;
+					s.wExcess = 0;
+				}
+				RIVER.buildFootprints(map, reach);
+				river.reaches.push(reach);
+				built.push(reach);
 			}
-			RIVER.seedSections(map, reach);
-			LAW.updateReach(reach);
-			RIVER.buildFootprints(map, reach);
-			river.reaches.push(reach);
-			built.push(reach);
 		}
+	} finally {
+		RIVER.SEED_AMPLITUDE = prevSeed;
 	}
 	return { map, river, springs: built };
 };
@@ -77,6 +62,10 @@ const wet = (map, river) => {
 	for (const reach of river.reaches) {
 		if (reach.discharge > 0) RIVER.setReachQ(map, reach, reach.discharge);
 	}
+	RIVER.WRAP_X = !!map.wrapX;
+	RIVER.WRAP_Y = !!map.wrapY;
+	RIVER.resolveTopology(map, river);
+	FLOWGRAPH.route(map, river);
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 };

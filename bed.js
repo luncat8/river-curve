@@ -198,6 +198,44 @@ const BED = {
 		return [ring(inner), ring(inner + 2)];
 	},
 
+	// flat-tile mesh scene: two smooth periodic curves across X and two periodic curves
+	// down Y forming four exact crossings on the torus; no dangling open ends on borders
+	meshPaths(map) {
+		const nx = map.nx;
+		const ny = map.ny;
+		const row = (x, y) => {
+			const cx = MAP.mod(Math.round(x), nx);
+			const cy = MAP.mod(Math.round(y), ny);
+			return cx + cy * nx;
+		};
+		const across = (mid, amp, cycles) => {
+			const cells = [];
+			for (let x = 0; x < nx; x++) {
+				const cell = row(x, mid + amp * Math.sin(2 * Math.PI * cycles * x / nx));
+				if (cell !== cells[cells.length - 1]) cells.push(cell);
+			}
+			cells.push(cells[0]);
+			return Int32Array.from(cells);
+		};
+		const down = (mid, amp, cycles, neg) => {
+			const cells = [];
+			for (let k = 0; k < ny; k++) {
+				const y = neg ? ny - 1 - k : k;
+				const cell = row(mid + amp * Math.sin(2 * Math.PI * cycles * y / ny), y);
+				if (cell !== cells[cells.length - 1]) cells.push(cell);
+			}
+			cells.push(cells[0]);
+			return Int32Array.from(cells);
+		};
+		const neg = MAP.lapSign(map) < 0;
+		return [
+			across(ny * 0.30, 2, 1),
+			across(ny * 0.70, 2, 1),
+			down(nx * 0.30, 1.5, 2, neg),
+			down(nx * 0.70, 1.5, 2, neg),
+		];
+	},
+
 	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
 	dig(map, path, halfBand) {
 		const nx = map.nx;

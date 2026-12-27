@@ -22,6 +22,7 @@ const APP = {
 		wave: { amplitude: 0, wavelength: 120, drop: 0.08, noise: 0, seedAmplitude: 0, baseQ: 0.01, stepQ: 0.06, view: 'q', banks: true },
 		cross: { shape: 'cross', noise: 0, seedAmplitude: 0 },
 		rings: { shape: 'rings', noise: 0, seedAmplitude: 0 },
+		mesh: { shape: 'mesh', noise: 0, baseHeight: 0.5, seedAmplitude: 0, wrapX: true, wrapY: true, view: 'q', banks: true, discharges: [0.01, 0.02, 0.01, 0.16] },
 	},
 	sceneId: (typeof window !== 'undefined' && window.RIVER_PRESET) || 'default',
 	sizeId: '64x128',
@@ -470,6 +471,14 @@ function setScene(id) {
 		RENDER.setLayer('banks', true);
 		if (typeof UI !== 'undefined') UI.setCheckboxValue('layer-banks', true);
 	}
+	if (preset && preset.wrapX !== undefined) {
+		APP.wrapX = preset.wrapX;
+		if (typeof UI !== 'undefined') UI.setCheckboxValue('wrap-x', preset.wrapX);
+	}
+	if (preset && preset.wrapY !== undefined) {
+		APP.wrapY = preset.wrapY;
+		if (typeof UI !== 'undefined') UI.setCheckboxValue('wrap-y', preset.wrapY);
+	}
 	buildWorld();
 	rebuildOverlay(true);
 	draw();
@@ -526,9 +535,12 @@ function buildWorld() {
 	syncWrap();
 	const noiseScale = preset && preset.noiseScale !== undefined ? preset.noiseScale : APP.noiseScale;
 	MAP.generate(APP.map, APP.seed, noise, noiseScale);
+	if (preset && preset.baseHeight) {
+		for (let i = 0; i < APP.map.heights.length; i++) APP.map.heights[i] += preset.baseHeight;
+	}
 	let shapePaths = null;
 	if (preset && preset.shape) {
-		shapePaths = preset.shape === 'rings' ? BED.ringPaths(APP.map) : BED.crossPaths(APP.map);
+		shapePaths = preset.shape === 'rings' ? BED.ringPaths(APP.map) : preset.shape === 'mesh' ? BED.meshPaths(APP.map) : BED.crossPaths(APP.map);
 		APP.path = shapePaths[0];
 		for (let p = 0; p < shapePaths.length; p++) BED.dig(APP.map, shapePaths[p], RIVER.BAND);
 	} else if (preset) {
@@ -549,6 +561,11 @@ function buildWorld() {
 				const one = RIVER.create(APP.map, shapePaths[p]);
 				for (let r = 0; r < one.reaches.length; r++) {
 					const reach = one.reaches[r];
+					if (preset.discharges && preset.discharges[p] !== undefined) {
+						reach.discharge = preset.discharges[p];
+						RIVER.seedSections(APP.map, reach);
+						LAW.updateReach(reach);
+					}
 					// scene shapes are exact: a uniform channel width keeps the join
 					// geometry testable instead of following local slope spikes
 					for (let i = 0; i < reach.samples.length; i++) {
@@ -557,15 +574,19 @@ function buildWorld() {
 						sample.wRef = 2;
 						sample.wExcess = 0;
 					}
-					// a self-meeting path grades its own head away at the seam, so a
-					// zero-head ring gets the source discharge directly and still runs
-					const last = reach.samples.length - 1;
-					if (reach.samples[0].wl <= reach.samples[last].wl) {
-						for (let i = 0; i < reach.samples.length; i++) {
-							const sample = reach.samples[i];
-							sample.q = reach.discharge;
-							sample.qBase = reach.discharge;
-							sample.qRef = reach.discharge;
+					if (preset.discharges && preset.discharges[p] !== undefined) {
+						RIVER.setReachQ(APP.map, reach, reach.discharge);
+					} else {
+						// a self-meeting path grades its own head away at the seam, so a
+						// zero-head ring gets the source discharge directly and still runs
+						const last = reach.samples.length - 1;
+						if (reach.samples[0].wl <= reach.samples[last].wl) {
+							for (let i = 0; i < reach.samples.length; i++) {
+								const sample = reach.samples[i];
+								sample.q = reach.discharge;
+								sample.qBase = reach.discharge;
+								sample.qRef = reach.discharge;
+							}
 						}
 					}
 					RIVER.buildFootprints(APP.map, reach);
@@ -573,6 +594,10 @@ function buildWorld() {
 				}
 			}
 			APP.scene.river = combined;
+			if (preset.discharges) {
+				RIVER.resolveTopology(APP.map, combined);
+				FLOWGRAPH.route(APP.map, combined);
+			}
 		} else {
 			APP.scene.river = RIVER.create(APP.map, APP.path);
 		}
@@ -1009,12 +1034,14 @@ function wire() {
 		id: 'scene',
 		label: 'Scene',
 		value: APP.sceneId,
+		grid: true,
 		options: [
 			{ id: 'default', label: 'Default' },
 			{ id: 'curved', label: 'Curved' },
 			{ id: 'wave', label: 'Wave' },
 			{ id: 'cross', label: 'Cross' },
 			{ id: 'rings', label: 'Rings' },
+			{ id: 'mesh', label: 'Mesh' },
 		],
 		onInput: setScene,
 	});
