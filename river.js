@@ -586,16 +586,16 @@ const RIVER = {
 		const n = samples.length;
 		const head = n > 1 ? samples[0].wl - samples[n - 1].wl : 0;
 		// FLOWGRAPH owns q at the junction stations of a reach it routed.
-		// A wrapped source always accepts the user's discharge, so raising Source Q can
-		// never fall on a dead gated head; water that left the bottom of the seam keeps
-		// flowing through the continuation as an advected wave, never re-fed here.
-		const sourceQ = reach.discharge > 0 && (head > 0 || reach.wrapFed) ? reach.discharge : 0;
+		// A spring always accepts its discharge: amount enters at the head station and
+		// the wave decides how far it travels, so a pooled or pit reach holds the water
+		// instead of a head gate refusing it. Only the head station is written here;
+		// at zero the head releases and the recession advects downstream at flow speed.
+		const isSpring = typeof FLOWGRAPH !== 'undefined' && FLOWGRAPH.isSpring(reach);
+		const sourceQ = reach.discharge > 0 && (head > 0 || reach.wrapFed || isSpring) ? reach.discharge : 0;
 		const qIn = sourceQ;
 		if (n > 0 && reach.routeQ === undefined) {
 			if (!reach.qSeeded) {
 				for (let i = 0; i < n; i++) samples[i].qBase = qIn;
-			} else if (!reach.closed && !(head > 0) && !sourceQ) {
-				for (let i = 0; i < n; i++) samples[i].qBase = 0;
 			} else {
 				samples[0].qBase = qIn;
 			}
@@ -648,8 +648,7 @@ const RIVER = {
 		reach.discharge = nextQ;
 		const samples = reach.samples;
 		if (samples && samples.length) {
-			const head = samples.length > 1 ? samples[0].wl - samples[samples.length - 1].wl : 0;
-			const qIn = head > 0 || reach.routeQ !== undefined || reach.wrapFed ? nextQ : 0;
+			const qIn = nextQ;
 			if (!reach.qSeeded) {
 				for (let i = 0; i < samples.length; i++) {
 					samples[i].qBase = samples[i].q >= 0 ? samples[i].q : 0;
@@ -750,10 +749,39 @@ const RIVER = {
 	// water to another reach, so only a free mouth is a water end that may still run
 	// downhill — a downstream cut piece (cut head, free tail) included
 	openMouth(map, reach) {
-		if (!reach || reach.closed || reach.cutLast) return false;
+		if (!reach || reach.closed || reach.cutLast || reach.loopBack || reach.loopForward) return false;
 		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
 		const samples = reach.samples;
 		return !!samples && samples.length >= 2;
+	},
+
+	// discharge arriving at the free tail: its own station's, the routed share, or a
+	// live spring feeding the reach — whichever is largest right now
+	tailQ(reach) {
+		const samples = reach.samples;
+		if (!samples || !samples.length) return 0;
+		const tail = samples[samples.length - 1];
+		const own = tail.qBase >= 0 ? tail.qBase : tail.q;
+		const routed = reach.routeQ > 0 ? reach.routeQ : 0;
+		const spring = reach.discharge > 0 && typeof FLOWGRAPH !== 'undefined' && FLOWGRAPH.isSpring(reach) ? reach.discharge : 0;
+		return Math.max(own > 0 ? own : 0, routed, spring);
+	},
+
+	tailWater(reach) {
+		return RIVER.tailQ(reach) > RIVER.WRAP_FRONT;
+	},
+
+	// a free tail holds its load unless it sits at the sink row of a non-wrapping map:
+	// docked and cut ends return their export to their host instead (WATER.returnExports)
+	freeEndHolds(map, reach) {
+		if (!reach || reach.closed || reach.cutLast) return false;
+		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
+		const samples = reach.samples;
+		if (!samples || samples.length < 2) return false;
+		if (map && map.wrapY) return true;
+		if (reach.wrapFed || reach.wrapStalled) return true;
+		const ny = map && map.ny > 0 ? map.ny : RIVER.MAP_NY;
+		return MAP.mod(samples[samples.length - 1].y, ny) < ny - 1 - RIVER.WRAP_BAND;
 	},
 
 	// the user inlet is always station zero: Y-wrap continuation stations are appended
@@ -790,6 +818,23 @@ const RIVER = {
 		// growWrap bridges a seam point only while wrapSeam is false; an in-frame route
 		// starts at the mouth itself, so there is no seam to bridge
 		reach.wrapSeam = !seam;
+		// a one-cell trace has nowhere downhill to go (the tail sits at the sink row
+		// of a non-wrapping map): settling here digs nothing and appends nothing
+		if (!reach.wrapPath || reach.wrapPath.length <= 1) {
+			RIVER.wrapSettle(reach);
+			return reach;
+		}
+		// a very short piece beside a channel is a leftover, not a young river: the
+		// fold/absorb measures own it, and growing a stub to the host only feeds the
+		// cut-and-regrow cycle. Its water waits at the tip (freeEndHolds) meanwhile.
+		if (reach.wrapHostReach && reach.wrapJoin <= RIVER.COLLAPSE_MERGE) {
+			let arc = 0;
+			for (let i = 1; i < samples.length; i++) arc += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
+			if (arc <= RIVER.COLLAPSE_MERGE) {
+				RIVER.wrapSettle(reach);
+				return reach;
+			}
+		}
 		return reach;
 	},
 
@@ -810,6 +855,12 @@ const RIVER = {
 			if (occupied[c] < 0) occupied[c] = r;
 		};
 		const reaches = river.reaches;
+		const mouth = reach.samples[reach.samples.length - 1];
+		const ownIdx = river.reaches.indexOf(reach);
+		// an in-frame trace may step onto the marks of the mouth's own incoming segment
+		// (a sparse span marks every half cell): those cells are where growth begins,
+		// not a meeting — a seam route keeps them, one lap down they are the rejoin
+		const tailCells = lap === Math.floor(mouth.y / ny) && ownIdx >= 0 ? new Set() : null;
 		for (let r = 0; r < reaches.length; r++) {
 			const rs = reaches[r].samples;
 			for (let i = 0; i < rs.length; i++) {
@@ -819,11 +870,12 @@ const RIVER = {
 				const bx = a.x + MAP.deltaX(map, rs[i + 1].x - a.x);
 				const by = a.y + MAP.deltaY(map, rs[i + 1].y - a.y);
 				const steps = Math.ceil(Math.hypot(bx - a.x, by - a.y) * 2);
-				for (let k = 1; k <= steps; k++) markCell(a.x + (bx - a.x) * k / steps, a.y + (by - a.y) * k / steps, r);
+				for (let k = 1; k <= steps; k++) {
+					markCell(a.x + (bx - a.x) * k / steps, a.y + (by - a.y) * k / steps, r);
+					if (tailCells && r === ownIdx && i === rs.length - 2) tailCells.add(MAP.mod(Math.round(a.x + (bx - a.x) * k / steps), nx) + MAP.mod(Math.round(a.y + (by - a.y) * k / steps), ny) * nx);
+				}
 			}
 		}
-		const mouth = reach.samples[reach.samples.length - 1];
-		const ownIdx = river.reaches.indexOf(reach);
 		const tailCell = MAP.mod(Math.round(mouth.x), nx) + MAP.mod(Math.round(mouth.y), ny) * nx;
 		// an in-frame route starts on the mouth's own cell, marked occupied by the mouth
 		// itself: that cell is where growth begins, not a meeting
@@ -831,6 +883,7 @@ const RIVER = {
 		let join = cells.length;
 		let host = -1;
 		for (let k = k0; k < cells.length; k++) {
+			if (tailCells && tailCells.has(cells[k])) continue;
 			const h = occupied[cells[k]];
 			if (h >= 0) {
 				join = k + 1; // the continuation grows through the occupied cell
@@ -1096,6 +1149,14 @@ const RIVER = {
 		reach.wrapFed = false;
 		reach.wrapDone = true;
 		reach.wrapHostReach = null;
+		// where and with how much water the tail settled: re-arming compares against
+		// this point, so a tail that gains water or moves grows again wherever it is
+		const samples = reach.samples;
+		const tail = samples && samples.length ? samples[samples.length - 1] : null;
+		reach.wrapSettleX = tail ? tail.x : undefined;
+		reach.wrapSettleY = tail ? tail.y : undefined;
+		reach.wrapSettleQ = RIVER.tailQ(reach);
+		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
 		// the lap the route belonged to when it settled: a tail settled in-frame (never
 		// seam-grown) may still re-enter when Y-wrap comes on; a seam-settled tail may not
 		reach.wrapSettleLap = reach.wrapLap || 0;
@@ -1252,6 +1313,54 @@ const RIVER = {
 			// the route grazed the own body without crossing it: the same meeting as a
 			// crossing, docked at the touch instead of wrapping another lap
 			if (host === reach && RIVER.wrapSelfGraze(map, reach)) return RIVER.wrapSelfDock(map, river, reach);
+		}
+		// no crossing and no predicted host: the tail may still have ended within
+		// touch of some channel (its own body included) — meet at the nearest approach
+		if (samples.length >= 2) {
+			const j = samples.length - 2;
+			let bestHost = null;
+			let bestD = Infinity;
+			let bI = -1;
+			let bS = 0;
+			let bT = 0;
+			let bOx = 0;
+			let bOy = 0;
+			for (let r = 0; r < river.reaches.length; r++) {
+				const host = river.reaches[r];
+				const hs = host.samples;
+				if (!hs || hs.length < 2) continue;
+				const near = RIVER.dockNear(map, samples[j], samples[j + 1], hs, host === reach ? j : -1);
+				if (near.i < 0 || near.d >= bestD) continue;
+				bestD = near.d;
+				bestHost = host;
+				bI = near.i;
+				bS = near.s;
+				bT = near.t;
+				bOx = near.ox;
+				bOy = near.oy;
+			}
+			if (bestHost && bestD <= RIVER.DOCK_R) {
+				const hs = bestHost.samples;
+				const c0 = hs[bI];
+				const d0 = hs[bI + 1];
+				const hx = c0.x + (d0.x - c0.x) * bT;
+				const hy = c0.y + (d0.y - c0.y) * bT;
+				if (bestHost === reach) {
+					const jn = RIVER.selfJoin;
+					jn.bodySeg = bI;
+					jn.bodyT = bT;
+					jn.bodyX = hx;
+					jn.bodyY = hy;
+					jn.tailSeg = j;
+					jn.tailU = bS;
+					jn.tailX = samples[j].x + (samples[j + 1].x - samples[j].x) * bS;
+					jn.tailY = samples[j].y + (samples[j + 1].y - samples[j].y) * bS;
+					return RIVER.wrapSelfDock(map, river, reach);
+				}
+				RIVER.insertVisit(hs, bI + 1, bT, hx, hy, true);
+				RIVER.wrapTruncate(reach, j, bS, hx + bOx, hy + bOy);
+				return RIVER.wrapMeet(map, river, reach, bestHost);
+			}
 		}
 		if (reach.wrapLap - headLap >= RIVER.WRAP_LAPS) return RIVER.wrapSettle(reach);
 		RIVER.wrapAgain(map, river, reach);
@@ -1464,11 +1573,18 @@ const RIVER = {
 		for (let r = 0; r < reaches.length; r++) {
 			const reach = reaches[r];
 			const samples = reach.samples;
-			// a tail that settled in-frame on the bottom band while Y-wrap was off (or
-			// before any lap ran) re-enters when Y-wrap comes on; a tail that already
-			// seam-grew and settled past the lap limit stays settled
-			if (!reach.wrapFed && reach.wrapDone && map.wrapY && samples && samples.length && (reach.wrapSettleLap || 0) <= Math.floor(samples[0].y / map.ny) && RIVER.bottomExit(map, reach)) reach.wrapDone = false;
-			if (!reach.wrapFed && !reach.wrapDone && RIVER.openMouth(map, reach)) RIVER.startGrow(map, river, reach);
+			// a settled tail re-arms when it has moved or gained water since it settled,
+			// or when Y-wrap newly applies at the bottom band; until then it is an
+			// ordinary free end and does not re-trace the same route every step
+			if (!reach.wrapFed && reach.wrapDone && samples && samples.length >= 2 && RIVER.openMouth(map, reach) && RIVER.tailWater(reach)) {
+				const tail = samples[samples.length - 1];
+				const moved = reach.wrapSettleX === undefined || Math.hypot(MAP.deltaX(map, tail.x - reach.wrapSettleX), MAP.deltaY(map, tail.y - reach.wrapSettleY)) > RIVER.WRAP_BAND;
+				const grew = RIVER.tailQ(reach) > (reach.wrapSettleQ || 0) + RIVER.WRAP_FRONT;
+				const seam = map.wrapY && (reach.wrapSettleLap || 0) <= Math.floor(samples[0].y / map.ny) && RIVER.bottomExit(map, reach);
+				const digChanged = (typeof BED !== 'undefined' ? !!BED.digToLower : false) !== !!reach.wrapSettleDig;
+				if (moved || grew || seam || digChanged) reach.wrapDone = false;
+			}
+			if (!reach.wrapFed && !reach.wrapDone && RIVER.openMouth(map, reach) && RIVER.tailWater(reach)) RIVER.startGrow(map, river, reach);
 			// the step start grows the route; the post-topology pass only refreshes metrics,
 			// so one step never digs two chunks
 			if (reach.wrapFed && !metrics) RIVER.growWrap(map, river, reach);
@@ -2592,6 +2708,11 @@ const RIVER = {
 			piece.wrapQ = from.wrapQ;
 			piece.wrapStalled = from.wrapStalled;
 			piece.wrapMouth = from.wrapMouth;
+			piece.wrapSettleLap = from.wrapSettleLap;
+			piece.wrapSettleX = from.wrapSettleX;
+			piece.wrapSettleY = from.wrapSettleY;
+			piece.wrapSettleQ = from.wrapSettleQ;
+			piece.wrapSettleDig = from.wrapSettleDig;
 			piece.dockVisit = from.dockVisit;
 			piece.loopBack = from.loopBack;
 			piece.loopBackAt = from.loopBackAt;
@@ -2611,6 +2732,11 @@ const RIVER = {
 		// the continuation was grown behind the old tail; growth must not resume
 		// behind what is now the head
 		reach.wrapFed = false;
+		reach.wrapDone = true;
+		reach.wrapSettleX = samples.length ? samples[samples.length - 1].x : undefined;
+		reach.wrapSettleY = samples.length ? samples[samples.length - 1].y : undefined;
+		reach.wrapSettleQ = RIVER.tailQ(reach);
+		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
 		reach.loopBack = null;
 		reach.loopBackAt = null;
 		reach.loopForward = null;

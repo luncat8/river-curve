@@ -182,6 +182,14 @@ const RENDER = {
 			this.drawMarker(ctx, overlay.inlet, fit, 'INLET', '#22a858');
 			this.drawMarker(ctx, overlay.outlet, fit, 'OUTLET', '#d14338');
 		}
+		if (river && typeof FLOWGRAPH !== 'undefined') {
+			for (let r = 0; r < river.reaches.length; r++) {
+				const reach = river.reaches[r];
+				const head = reach.samples && reach.samples[0];
+				if (!head || !(reach.discharge > 0) || !FLOWGRAPH.isSpring(reach)) continue;
+				this.drawMarker(ctx, { x: map.wrapX ? MAP.mod(head.x, map.nx) : head.x, y: map.wrapY ? MAP.mod(head.y, map.ny) : head.y }, fit, 'SOURCE', '#3aa0e0');
+			}
+		}
 		if (typeof BALANCE !== 'undefined' && (this.layers.grid || hasOverlay || (river && river.pasted))) {
 			this.drawScaleBar(ctx, fit);
 		}

@@ -248,9 +248,11 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	const wz0 = z.samples[0].w;
 	const oldTilt = map.tilt;
 	RIVER.setTilt(map, z, 0);
-	// Restore tilt only if flat-head zeroed flow
+	// zero head: the spring amount still enters at the head (amount decides, the
+	// gradient decides movement), but width holds still water without syncing
 	if (z.samples[0].wl <= z.samples[z.samples.length - 1].wl) {
-		assert.equal(z.samples[0].q, 0, 'zero head stops open-reach flow');
+		assert.equal(z.samples[0].q, z.discharge, 'zero head holds the spring amount at the head station');
+		assert.equal(z.samples[0].qBase, z.discharge, 'zero head keeps the head discharge boundary');
 		assert.equal(z.samples[0].w, wz0, 'zero head holds stored width');
 	}
 	RIVER.setTilt(map, z, oldTilt);

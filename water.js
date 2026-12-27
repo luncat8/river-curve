@@ -153,9 +153,6 @@ const WATER = {
 		}
 		reach.qSeeded = true;
 		if (!(maxDiff > 1e-15)) return false;
-		const head = samples[0].wl - samples[n - 1].wl;
-		// water that re-entered at the top still travels at source 0 along the same channel
-		if (!reach.closed && reach.routeQ === undefined && !(head > 0)) return false;
 		let cel = WATER.celScratch;
 		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
 		const mult = WATER.WAVE_CELERITY;
@@ -220,7 +217,8 @@ const WATER = {
 		const drive = driveOverride === undefined ? LAW.erosionDrive(kappa, speed, step) : driveOverride;
 		if (!(drive > 0) || !(dnMax > 0) || !(fp.n > 0)) return out;
 		let cost = 0;
-		for (let k = 0; k < fp.n; k++) cost += MAP.advanceCost(map, fp.cells[k], wl, fp.cov[k]);
+		const drop = map && map.wrapY && context && typeof context.y === 'number' ? MAP.lapDrop(map) : 0;
+		for (let k = 0; k < fp.n; k++) cost += MAP.advanceCost(map, fp.cells[k], WATER.cellWl(map, context, wl, fp.cells[k], drop), fp.cov[k]);
 		const resistance = cost + (referenceCost > 0 ? referenceCost : 0);
 		let dn = LAW.displacement(dnMax, drive, resistance);
 		let accepted = !validate || validate(dn, context);
@@ -240,15 +238,33 @@ const WATER = {
 	},
 
 	// the accepted sweep carved into the footprint; books measured stored deltas only
-	carveSection(map, fp, wl, dn) {
+	// stored-frame waterline for one footprint cell: a cell across the Y seam from the
+	// station lies one lap away, so its stored target shifts by one lapDrop; without
+	// this a station above the seam digs the folded row below it one lap too deep
+	cellWl(map, sample, wl, cell, drop) {
+		if (!drop || !map || !map.wrapY || !sample || !(map.ny > 1)) return wl;
+		const ny = map.ny;
+		const fold = MAP.mod(Math.floor(sample.y), ny);
+		const row = (cell / map.nx) | 0;
+		// boundary half happens on this lap; rows folded from just past the seam belong
+		// one lap up, so their stored target sits one lapDrop above (and vice versa below)
+		if ((row <= 1 && fold >= ny - 2) || (row >= ny - 2 && fold <= 1)) return row <= 1 ? wl + drop : wl - drop;
+		if (row < fold - ny * 0.5) return wl + drop;
+		if (row > fold + ny * 0.5) return wl - drop;
+		return wl;
+	},
+
+	carveSection(map, fp, wl, dn, sample) {
 		const out = WATER.carveOut;
 		out.material = 0;
 		out.visible = 0;
 		if (!(dn > 0) || !(fp.n > 0)) return out;
+		const drop = map && map.wrapY && sample ? MAP.lapDrop(map) : 0;
 		for (let k = 0; k < fp.n; k++) {
 			const i = fp.cells[k];
-			const unit = MAP.advanceCost(map, i, wl, fp.cov[k]);
-			const r = MAP.carve(map, i, wl, dn * unit, fp.cov[k]);
+			const wlCell = WATER.cellWl(map, sample, wl, i, drop);
+			const unit = MAP.advanceCost(map, i, wlCell, fp.cov[k]);
+			const r = MAP.carve(map, i, wlCell, dn * unit, fp.cov[k]);
 			out.material += r.visible + r.virtual;
 			out.visible += r.visible;
 		}
@@ -259,7 +275,7 @@ const WATER = {
 	erodeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost) {
 		const p = WATER.proposeSection(map, fp, wl, kappa, speed, dnMax, step, validate, context, driveOverride, referenceCost);
 		if (!(p.dn > 0)) return p;
-		const carved = WATER.carveSection(map, fp, wl, p.dn);
+		const carved = WATER.carveSection(map, fp, wl, p.dn, context);
 		p.material = carved.material;
 		p.visible = carved.visible;
 		return p;
@@ -729,10 +745,9 @@ const WATER = {
 		const loopBack = !!reach.loopBack;
 		const loopForward = !!reach.loopForward;
 		let lost = (dockedLast || loopBack || loopForward) ? 0 : exported;
-		// a growing continuation is never a map exit: its water waits at the tip, and the
-		// mouth of the next lap picks it up as the water falls. A continuation stalled in a pit
-		// with digging off pools its water at the tip the same way, until lakes exist
-		if ((reach.wrapFed || reach.wrapStalled) && !reach.cutLast && !dockedLast) {
+		// a free tail short of a world edge is never a map exit: its load waits at the
+		// tip until the channel below it exists (growing, stalled in a pit, or settled)
+		if (lost > 0 && RIVER.freeEndHolds(map, reach)) {
 			reach.samples[reach.samples.length - 1].load += lost;
 			lost = 0;
 			out.exported = 0;

@@ -53,6 +53,8 @@ const APP = {
 	bendLoss: 0.5,
 	overlay: null,
 	pasteBadge: null,
+	sources: [],
+	lastSource: null,
 };
 
 function activeRiver() {
@@ -71,10 +73,110 @@ function needsOverlay() {
 		RENDER.riverView === 'dq';
 }
 
+function isLiveSpring(river, reach) {
+	if (!reach || !river || !reach.samples || !reach.samples.length) return false;
+	if (river.reaches.indexOf(reach) < 0) return false;
+	return typeof FLOWGRAPH !== 'undefined' ? FLOWGRAPH.isSpring(reach) : !reach.closed && !reach.cutFirst;
+}
+
+// a source record is keyed by its head station: topology cuts move stations
+// between reach objects, so resolve through the station when the reach moved on
+function resolveSource(rec) {
+	const river = activeRiver();
+	if (!rec || !river || !river.reaches) return null;
+	if (isLiveSpring(river, rec.reach)) return rec.reach;
+	for (let i = 0; i < river.reaches.length; i++) {
+		const reach = river.reaches[i];
+		if (reach.samples.indexOf(rec.station) >= 0 && isLiveSpring(river, reach)) {
+			rec.reach = reach;
+			return reach;
+		}
+	}
+	return null;
+}
+
+// the Source Q slider's reach: the last one added while it still springs,
+// else the newest remaining source, else the river's first spring
+function sliderTarget() {
+	const river = activeRiver();
+	if (!river || !river.reaches) return null;
+	const last = resolveSource(APP.lastSource);
+	if (last) return last;
+	for (let i = APP.sources.length - 1; i >= 0; i--) {
+		const r = resolveSource(APP.sources[i]);
+		if (r) return r;
+	}
+	for (let i = 0; i < river.reaches.length; i++) if (isLiveSpring(river, river.reaches[i])) return river.reaches[i];
+	return null;
+}
+
 function currentQ() {
-	const r = activeRiver();
-	const first = r && r.reaches && r.reaches[0];
-	return first && first.discharge > 0 ? first.discharge : RIVER.DISCHARGE;
+	const t = sliderTarget();
+	return t && t.discharge > 0 ? t.discharge : RIVER.DISCHARGE;
+}
+
+// Source tool: click a spring head to remove it, click elsewhere to add one there;
+// the newest source becomes the Source Q slider's reach. A click near an existing
+// reach head reuses that reach instead of digging a parallel channel.
+function toggleSourceAt(w, px, py, fit) {
+	if (APP.pasted) return;
+	const map = APP.map;
+	const river = APP.scene.river;
+	if (!map || !river || !river.reaches) return;
+	const grab = typeof NETWORK !== 'undefined' ? NETWORK.NODE_GRAB_PX : 18;
+	const headPt = reach => {
+		const h = reach.samples[0];
+		return { x: map.wrapX ? MAP.mod(h.x, map.nx) : h.x, y: map.wrapY ? MAP.mod(h.y, map.ny) : h.y };
+	};
+	const syncSlider = () => { if (typeof UI !== 'undefined') UI.setSliderValue('discharge', (sliderTarget() || {}).discharge || 0); };
+	let off = null;
+	let offD = Infinity;
+	for (const reach of river.reaches) {
+		if (!isLiveSpring(river, reach) || !(reach.discharge > 0)) continue;
+		const pt = headPt(reach);
+		const d = Math.hypot(fit.x + pt.x * fit.scale - px, fit.y + pt.y * fit.scale - py);
+		if (d < offD) { offD = d; off = reach; }
+	}
+	if (off && offD <= grab) {
+		// removing a source stops its inflow; the reach keeps its water and dries gradually
+		RIVER.setReachQ(map, off, 0);
+		APP.sources = APP.sources.filter(rec => resolveSource(rec) !== off && rec.reach !== off);
+		if (resolveSource(APP.lastSource) === off || (APP.lastSource && APP.lastSource.reach === off)) APP.lastSource = APP.sources.length ? APP.sources[APP.sources.length - 1] : null;
+		syncSlider();
+		return;
+	}
+	const q = currentQ();
+	let head = null;
+	let hd = Infinity;
+	for (const reach of river.reaches) {
+		if (reach.closed || !reach.samples.length) continue;
+		const h = reach.samples[0];
+		const d = Math.hypot(MAP.deltaX(map, h.x - w.x), MAP.deltaY(map, h.y - w.y));
+		if (d < hd) { hd = d; head = reach; }
+	}
+	const register = reach => {
+		const station = reach.samples[0];
+		APP.sources = APP.sources.filter(rec => rec.reach !== reach && rec.station !== station);
+		const rec = { reach, station };
+		APP.sources.push(rec);
+		APP.lastSource = rec;
+		syncSlider();
+	};
+	if (head && hd <= 2.5) {
+		RIVER.setReachQ(map, head, q);
+		register(head);
+		return;
+	}
+	const cells = BED.generate(map, w.x, w.y, RIVER.BAND);
+	if (!cells || cells.length < 2) return;
+	const created = RIVER.create(map, cells);
+	const reach = created.reaches[0];
+	for (let i = 0; i < created.reaches.length; i++) river.reaches.push(created.reaches[i]);
+	WATER.seedSediment(created, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
+	RIVER.setReachQ(map, reach, q);
+	// the dig and the seeded load are new mass: re-baseline the ledger here
+	WATER.ledgerStart(map, river);
+	register(reach);
 }
 
 function currentN() {
@@ -479,6 +581,8 @@ function buildWorld() {
 	if (r0 && typeof UI !== 'undefined') UI.setSliderValue('discharge', r0.discharge);
 	WATER.seedSediment(APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	WATER.ledgerStart(APP.map, APP.scene.river);
+	APP.sources = [];
+	APP.lastSource = null;
 	APP.steps = 0;
 	APP.accumulator = 0;
 	MODE.refresh(APP.map, APP.scene.river, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
@@ -529,6 +633,9 @@ function digDrawnIntoSim(button) {
 	WATER.ledgerStart(APP.map, APP.scene.river);
 	APP.steps = 0;
 	APP.accumulator = 0;
+	APP.sources = [];
+	APP.lastSource = null;
+	if (typeof UI !== 'undefined') UI.setSliderValue('discharge', reach.discharge);
 	APP.strokes = [];
 	APP.current = null;
 	APP.inlet = null;
@@ -922,9 +1029,8 @@ function wire() {
 		id: 'discharge', label: 'Source Q', min: 0, max: 0.08, step: 0.005, value: currentQ(),
 		format: v => v.toFixed(3),
 		onInput: v => {
-			for (const reach of APP.scene.river.reaches) {
-				if (!reach.closed) RIVER.setReachQ(APP.map, reach, v);
-			}
+			const t = sliderTarget();
+			if (t) RIVER.setReachQ(activeMap(), t, v);
 			refreshView();
 		},
 	});
@@ -1124,6 +1230,7 @@ function wire() {
 			{ id: 'draw', label: 'Draw' },
 			{ id: 'inlet', label: 'Set inlet' },
 			{ id: 'outlet', label: 'Set outlet' },
+			{ id: 'source', label: 'Source' },
 		],
 		onInput: setTool,
 	});
@@ -1288,6 +1395,7 @@ function wire() {
 		}
 		if (APP.tool === 'inlet') { APP.inlet = w; APP.pinnedNodes = true; rebuildOverlay(false); draw(); renderDataTab(false); return; }
 		if (APP.tool === 'outlet') { APP.outlet = w; APP.pinnedNodes = true; rebuildOverlay(false); draw(); renderDataTab(false); return; }
+		if (APP.tool === 'source') { toggleSourceAt(w, px, py, fit); draw(); renderDataTab(false); return; }
 		if (APP.tool !== 'draw') return;
 		APP.drawing = true;
 		APP.current = { pts: [w], W: APP.brushW };

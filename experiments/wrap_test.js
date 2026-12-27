@@ -395,8 +395,8 @@ const lapPolyDist = (map, samples, px, py) => {
 }
 
 // a route that meets no other curve re-enters the own channel one lap down and keeps wrapping;
-// after WRAP_LAPS laps with no crossing the tail settles as a free end, its water leaving the
-// map through the open mouth, and stations stay bounded. No hand-off station is recorded.
+// after WRAP_LAPS laps with no crossing the tail settles as a free end holding its water at
+// the tip (a wrapping map has no sink row), and stations stay bounded. No hand-off is recorded.
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -418,6 +418,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(Math.floor(tail.y / map.ny) <= 1 + RIVER.WRAP_LAPS, 'the continuation stops within the lap limit');
 	assert.ok(reach.samples.length < n0 + (RIVER.WRAP_LAPS + 1) * map.ny, `stations stay bounded: ${reach.samples.length} vs seeded ${n0}`);
 	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'a settled lap-limit tail holds its water on a wrapping map');
 	assert.ok(Math.abs(led.residual) < 1e-8, `settled ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -856,6 +857,217 @@ for (const seed of [3, 8]) {
 	for (let t = 0; t < 200; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
 	close(reach.samples[0].qBase, reach.discharge, 'unwrapped head is the source discharge');
 	close(reach.samples[n - 1].qBase, reach.discharge, 'unwrapped mouth leaves at the source discharge');
+}
+
+// case 1: a spring ending in a pit keeps its discharge and holds its load with
+// digging off; with digging on the tail digs out to the nearest lower point
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0;
+	map.heights.fill(0.5);
+	for (let y = 0; y <= 5; y++) map.heights[8 + y * 16] = 0.5 - 0.02 * y;
+	for (let x = 0; x < 16; x++) map.heights[x + 10 * 16] = 0.1;
+	BED.digToLower = false;
+	const river = RIVER.create(map, BED.trace(map, 8, 0, false));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	run(map, river, 200);
+	close(reach.samples[0].qBase, reach.discharge, 'pit source keeps its discharge at the head');
+	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'pit tail holds its load with digging off');
+	assert.ok(Math.abs(led.residual) < 1e-8, `pit ledger closes: ${led.residual}`);
+	BED.digToLower = true;
+	run(map, river, 400);
+	assert.ok(reach.samples[reach.samples.length - 1].y > 10, 'digging on grows the tail out of the pit');
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'dug-out ledger closes');
+}
+
+// case 2: grown lap-down stations erode and deposit on the seam band without
+// digging a lap-deep trench into the folded rows, and the pooled waterline
+// never rises downstream
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.2;
+	map.wrapY = true;
+	map.heights.fill(0);
+	const river = RIVER.create(map, BED.generate(map, 8, 10, RIVER.BAND));
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	run(map, river, 1500);
+	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'seam run exports nothing');
+	assert.ok(Math.abs(led.residual) < 1e-8, `seam ledger closes: ${led.residual}`);
+	let seamMin = Infinity;
+	for (let y = 0; y < 2; y++) for (let x = 0; x < map.nx; x++) seamMin = Math.min(seamMin, map.heights[x + y * map.nx]);
+	assert.ok(seamMin > -MAP.lapDrop(map) + 0.05, `no lap-deep trench at the fold: ${seamMin}`);
+	for (const reach of river.reaches) {
+		for (let i = 1; i < reach.samples.length; i++) {
+			assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-6, 'waterline never rises downstream across the seam');
+		}
+	}
+}
+
+// case 3: a settled pit tail re-arms when its spring gains water, and stays
+// settled (re-tracing nothing) while neither amount nor position changes
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0;
+	map.heights.fill(0.5);
+	for (let y = 0; y <= 5; y++) map.heights[8 + y * 16] = 0.5 - 0.02 * y;
+	for (let x = 0; x < 16; x++) map.heights[x + 10 * 16] = 0.1;
+	BED.digToLower = false;
+	const river = RIVER.create(map, BED.trace(map, 8, 0, false));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	run(map, river, 120);
+	assert.ok(reach.wrapDone && !reach.wrapFed, 'pit tail settled with digging off');
+	const n = reach.samples.length;
+	run(map, river, 100);
+	assert.equal(reach.samples.length, n, 'settled tail does not re-trace without a reason');
+	RIVER.setReachQ(map, reach, reach.discharge * 3);
+	run(map, river, 2);
+	close(reach.wrapSettleQ, reach.discharge, 'raised discharge re-arms the settled tail');
+	BED.digToLower = true;
+	run(map, river, 300);
+	assert.ok(reach.samples[reach.samples.length - 1].y > 10, 'the re-armed tail grows out once digging is on');
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 're-armed ledger closes');
+}
+
+// case 4: a piece no longer than COLLAPSE_MERGE whose route reaches a channel
+// within that span does not grow a stub; a longer piece in the same place does
+{
+	const hostScene = () => {
+		const map = MAP.create(0.05, 32, 64);
+		map.tilt = 0.1;
+		map.wrapY = true;
+		map.heights.fill(0);
+		const hp = BED.crossPaths(map)[1];
+		BED.dig(map, hp, RIVER.BAND);
+		const river = { reaches: [RIVER.create(map, hp).reaches[0]] };
+		WATER.seedSediment(river);
+		WATER.ledgerStart(map, river);
+		return { map, river };
+	};
+	const wet = samples => { for (const s of samples) { s.q = s.qBase = s.qRef = 0.01; s.w = s.wRef = 2; } };
+	{
+		const { map, river } = hostScene();
+		const tiny = { samples: [RIVER.section(20, 28), RIVER.section(20, 30)], roughness: RIVER.ROUGHNESS, discharge: 0, cutFirst: true };
+		wet(tiny.samples);
+		river.reaches.push(tiny);
+		RIVER.ensureWrap(map, river);
+		assert.ok(tiny.wrapDone && !tiny.wrapFed, 'short leftover settles instead of growing a stub');
+		run(map, river, 800);
+		assert.equal(tiny.samples.length, 2, 'short leftover never grew');
+		const led = WATER.ledgerReconcile(map, river);
+		assert.equal(led.exported, 0, 'short leftover holds its water');
+		assert.ok(Math.abs(led.residual) < 1e-8, `short leftover ledger closes: ${led.residual}`);
+	}
+	{
+		const { map, river } = hostScene();
+		const piece = { samples: [RIVER.section(20, 20), RIVER.section(20, 25), RIVER.section(20, 30)], roughness: RIVER.ROUGHNESS, discharge: 0, cutFirst: true };
+		wet(piece.samples);
+		river.reaches.push(piece);
+		RIVER.ensureWrap(map, river);
+		run(map, river, 800);
+		assert.ok(piece.samples.length > 3, 'a longer piece in the same place grows');
+		assert.ok(piece.dock || piece.cutLast, 'the grown piece docks into the host');
+		const led = WATER.ledgerReconcile(map, river);
+		assert.equal(led.exported, 0, 'grown piece exports nothing on a wrapping map');
+		assert.ok(Math.abs(led.residual) < 1e-8, `grown piece ledger closes: ${led.residual}`);
+	}
+}
+
+// case 5: two springs whose channels grow into one host: the graph carries the
+// sum, and zeroing one spring dries its branch at wave speed
+{
+	const map = MAP.create(0.05, 32, 64);
+	map.tilt = 0.2;
+	map.wrapY = true;
+	map.heights.fill(0);
+	const river = RIVER.create(map, BED.generate(map, 16, 6, RIVER.BAND));
+	const stem = river.reaches[0];
+	const cells = [];
+	for (let y = 10; y <= 26; y++) cells.push(24 + y * 32);
+	for (let x = 23; x >= 20; x--) cells.push(x + 26 * 32);
+	BED.dig(map, Int32Array.from(cells), RIVER.BAND);
+	const trib = RIVER.create(map, Int32Array.from(cells)).reaches[0];
+	trib.discharge = 0.03;
+	const tribHead = trib.samples[0];
+	river.reaches.push(trib);
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	run(map, river, 1500);
+	const G = FLOWGRAPH;
+	close(G.total, stem.discharge + 0.03, 'both springs enter the graph', 1e-9);
+	assert.equal(G.lost, 0, 'nothing is lost between the springs and the host');
+	let stemMax = 0;
+	let tribMax = 0;
+	for (let e = 0; e < G.edges; e++) {
+		const r = river.reaches[G.reachOf[e]];
+		const c = Math.abs(G.carried[e]);
+		if (r === stem) stemMax = Math.max(stemMax, c);
+		if (r.samples.indexOf(tribHead) >= 0) tribMax = Math.max(tribMax, c);
+	}
+	close(tribMax, 0.03, 'the tributary branch carries its spring', 1e-9);
+	assert.ok(stemMax > tribMax, 'the host below the junction carries more than the tributary alone');
+	// stations survive topology cuts: the live spring is the piece holding the head station
+	let live = null;
+	for (const r of river.reaches) if (r.samples.indexOf(tribHead) >= 0 && FLOWGRAPH.isSpring(r)) live = r;
+	assert.ok(live, 'the tributary spring piece is live');
+	RIVER.setReachQ(map, live, 0);
+	run(map, river, 1500);
+	close(FLOWGRAPH.total, stem.discharge, 'only the stem spring remains', 1e-9);
+	assert.ok(live.samples[live.samples.length - 1].qBase < 0.003, 'the zeroed branch dried to its tail');
+	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'two-source run exports nothing');
+	assert.ok(Math.abs(led.residual) < 1e-8, `two-source ledger closes: ${led.residual}`);
+}
+
+// case 6: a source near the X edge crosses the seam in unwrapped coordinates
+// and conserves its water
+{
+	const map = MAP.create(0.05, 32, 64);
+	map.tilt = 0;
+	map.wrapX = true;
+	map.wrapY = true;
+	for (let i = 0; i < map.nx * map.ny; i++) map.heights[i] = 1 - 0.02 * (i % map.nx) - 0.004 * ((i / map.nx) | 0);
+	const river = RIVER.create(map, BED.generate(map, 28, 8, RIVER.BAND));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	const n0 = reach.samples.length;
+	run(map, river, 1000);
+	let maxX = -Infinity;
+	for (const s of reach.samples) maxX = Math.max(maxX, s.x);
+	assert.ok(maxX >= map.nx, `the channel crossed the X seam unwrapped: ${maxX}`);
+	assert.ok(reach.samples.length > n0, 'the tail grew across the seam');
+	const led = WATER.ledgerReconcile(map, river);
+	assert.equal(led.exported, 0, 'X-crossing run exports nothing');
+	assert.ok(Math.abs(led.residual) < 1e-8, `X-crossing ledger closes: ${led.residual}`);
+}
+
+// case 7 (flat ground): zeroing a spring on a slope-less channel still dries
+// the tail — the recession advects at flow speed anywhere, gradient or not
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0;
+	for (let i = 0; i < map.nx * map.ny; i++) map.heights[i] = 1 - 0.02 * ((i / map.nx) | 0);
+	const river = RIVER.create(map, BED.generate(map, 8, 2, RIVER.BAND));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	run(map, river, 300);
+	const tail = reach.samples[reach.samples.length - 1];
+	const q0 = tail.qBase;
+	assert.ok(q0 > 0.5 * reach.discharge, 'flat channel carries its spring to the tail');
+	RIVER.setReachQ(map, reach, 0);
+	assert.equal(reach.samples[0].qBase, 0, 'zero releases the head at once');
+	run(map, river, 1);
+	assert.ok(tail.qBase > 0.8 * q0, 'one step later the tail still carries its water');
+	run(map, river, 600);
+	assert.ok(tail.qBase < 0.05 * q0, 'the recession dried the flat tail');
 }
 
 console.log('wrap_fixtures=pass');

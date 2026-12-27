@@ -73,7 +73,7 @@ getObj().data().action()
 	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), centerline bank ribbons, overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip.
 	ui.js      — owns the 3-column studio DOM (left #views sidebar, right #ioBar and Sim/Loops/Draw/Data tabs) and the row table. edit for controls layout, tabs, row specs.
 	report.js  — owns compact plain-text reports, clipboard copy/paste and report parsing into river snapshots. edit for report fields, formatting, parser.
-	main.js    — owns boot, tab/panel wiring, pointer tools (Inspect/Draw/Inlet/Outlet), paste and overlay/dig glue. edit for load order, boot, wiring.
+	main.js    — owns boot, tab/panel wiring, pointer tools (Inspect/Draw/Inlet/Outlet/Source), paste and overlay/dig glue. edit for load order, boot, wiring.
 	experiments/ — node measurement scripts.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason

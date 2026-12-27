@@ -403,6 +403,29 @@ assert.equal(vm.runInContext('RENDER.probe.near', scope), false, 'far corner ins
 canvas.dispatch('pointerleave');
 assert.equal(vm.runInContext('RENDER.pointer.active', scope), false, 'pointerleave hides the tooltip');
 
+// source tool: a click adds a spring reach there, the Source Q slider then drives
+// only that newest source, and clicking its head again removes it (slider falls
+// back to the boot spring)
+vm.runInContext("setTool('source')", scope);
+const reachesBefore = app.scene.river.reaches.length;
+const bootQ = app.scene.river.reaches[0].discharge;
+const srcFit = vm.runInContext('RENDER.fit(APP.map)', scope);
+canvas.dispatch('pointerdown', { clientX: srcFit.x + 8 * srcFit.scale, clientY: srcFit.y + 8 * srcFit.scale, button: 0 });
+assert.equal(app.scene.river.reaches.length, reachesBefore + 1, 'source click adds a spring reach');
+const added = vm.runInContext('sliderTarget()', scope);
+assert.ok(added && added.samples.length > 2, 'the added source is the slider target');
+assert.equal(added, app.scene.river.reaches[reachesBefore], 'slider targets the newest source');
+dischargeInput.value = '0.06';
+dischargeInput.dispatch('input');
+assert.equal(added.discharge, 0.06, 'Q slider drives the newest source');
+assert.equal(app.scene.river.reaches[0].discharge, bootQ, 'Q slider leaves the boot spring alone');
+const headPt = added.samples[0];
+canvas.dispatch('pointerdown', { clientX: srcFit.x + headPt.x * srcFit.scale, clientY: srcFit.y + headPt.y * srcFit.scale, button: 0 });
+assert.equal(added.discharge, 0, 'clicking the spring head removes the source');
+assert.equal(app.sources.length, 0, 'removed source leaves the source list');
+assert.equal(vm.runInContext('sliderTarget()', scope), app.scene.river.reaches[0], 'slider falls back to the boot spring');
+vm.runInContext("setTool('inspect')", scope);
+
 // report buttons copy compact plain-text snapshots (clipboard is optional in the stub)
 findButton('Copy settings').dispatch('click');
 findButton('Copy river').dispatch('click');

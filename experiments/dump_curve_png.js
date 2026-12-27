@@ -13,7 +13,7 @@ global.FLOWGRAPH = require('../flow_graph.js');
 global.FLOWLEVELS = require('../flow_levels.js');
 global.RIVER = RIVER;
 const WATER = require('../water.js');
-const BED = require('../bed.js');
+const BED = global.BED = require('../bed.js');
 
 function crc32(buf) {
 	let c;
