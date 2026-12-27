@@ -14,6 +14,15 @@ The map is an endless ramp in Y (stored tile repeating `lapDrop` lower every lap
 
 Nothing else creates or destroys water. There is no wrap-specific spring, no return, no lap accumulator.
 
+## Ramp direction
+
+The ramp falls with the live tilt, never with the tile's own relief: `MAP.lapSign` is `-1` when `map.tilt < 0` and `+1` otherwise, so erosion reshaping a few cells cannot flip the world under a running river. Every rule that used to assume "downhill is +Y" reads the sign:
+
+- `MAP.seamRow` is the edge the flow leaves the tile on (`ny-1` uphill-to-downhill, `0` on a negative ramp) and `MAP.entryRow` is the opposite edge, so a tail exits at the top and re-enters at the bottom when the world tilts the other way.
+- One lap down is one positive `lapDrop` in either direction. `MAP.lapOf` is signed (`+1` one lap down, `-1` one lap up), `MAP.lapRow(lap, row)` is its inverse, `MAP.rowStep` stays the positive step of one row, and no signed lap arithmetic leaks `-0` into readings.
+- `BED.trace` ends at the downhill edge; its pit search looks downhill only. A pit with nothing lower pools on a wrapped axis and trenches to the downhill edge on a plain one; the sink row exists only where the ramp runs off the tile.
+- A tile with no tilt keeps the historical `+Y` ramp, so a flat or level map behaves exactly as before.
+
 ## Contracts
 
 1. **No water is created by geometry.** `FLOWGRAPH.total` equals the sum of live spring discharges, at every step, on every wrap combination. A branching network may split and rejoin; the total never grows by itself.
@@ -21,7 +30,7 @@ Nothing else creates or destroys water. There is no wrap-specific spring, no ret
 3. **The seam is ordinary.** A station one lap down reads the tile lowered by `lapDrop`; flow, growth, digging and drawing use that reading and nothing else. No code path may test "is this the wrap" to decide water.
 4. **A free end is decided by the world, not by the wrap.** Growing tail: water leaves the graph into the new channel. Settled tail on a wrapping axis: a hold node, water stays pooled there. Plain axis at the border: the one exit.
 5. **The source is the only inflow.** A reach with no junction is routed like any other, so a lone curve learns its discharge from the graph and dies when its source is zero.
-6. **Growth is ordered by water.** No water at the tail, no growth; a tail with water grows downhill on live ground, and a very short leftover beside a channel does not grow into it (the fold/absorb measures own it).
+6. **Growth is ordered by the amount.** A tail extends while the water arriving at it still carries the force to move the front (`tailQ` above the settle threshold); below that it holds, keeps its water and draws a pool. The tail re-arms when the amount at it grows, when it moves, or when the world changes (`Y-wrap`, dig toggle, source added or removed). There is no "endless ramp" versus "closed circuit" switch: the amount decides, and a very short leftover beside a channel never grows into it (the fold/absorb measures own that).
 
 ## Amount (new state, `water.js`)
 
@@ -62,7 +71,7 @@ Width contract, to keep erosion unambiguous:
 ## Growth (`river.js`)
 
 - The continuation route keeps the same rules (one downhill walk on live ground, per-cell lap reading, stops at the first channel met, exact crossing truncation, dock at the meeting, short-leftover refusal). What changes is what it means: the appended stations are the same chain crossing the seam, and the water that reaches them has crossed the fold — there is no separate hand-off.
-- Settlement stays a pause, but its state is explicit: `reach.tailState = 'grow' | 'hold' | 'exit'`. A hold tail still carries its water, still migrates, and re-arms on movement, on more water, on a world change (`Y-wrap`, dig toggle, source added/removed).
+- Settlement stays a pause, and the state it holds is the amount: `reach.tailState = 'grow' | 'hold' | 'exit'` is derived from `tailQ` against the settle threshold, never stored as a user mode. A hold tail still carries its water, still migrates, and re-arms on movement, on more water, on a world change (`Y-wrap`, dig toggle, source added/removed).
 - The lap cap (`WRAP_LAPS`) stops *geometry*, never water: after the cap the tail is a hold node and the water stays in the chain.
 
 ## Dig on the ramp (`bed.js`)
@@ -97,13 +106,15 @@ Fixtures (new file `experiments/water_amount_test.js`, plus updates to `wrap_tes
 5. **Leftover near a stream.** A short cut piece beside a live channel never grows; reach count bounded; its load held.
 6. **Pit jump on the ramp.** Synthetic 16×32 tilted tile, Y-wrap, a source whose walk ends in a pit: with dig on, the target is one lap down, the dug envelope descends by `rowStep` and no stored cell goes below its lap-0 bed by more than `lapDrop`; with dig off, the tail holds.
 7. **Sources.** DOM-driven: add, slider writes only that source, click removes, `Q = 0` source removable, removing does not delete geometry.
-8. **Regression.** `flow_graph`, `topology`, `wrap`, `routing`, `sediment_*`, `erosion_*`, `main_view`, `dom_smoke` stay green; the lap-accumulation fixtures of `wrap_test.js` are replaced by case 1 and 4.
+8. **Ramp direction.** `experiments/ramp_direction_test.js`: `lapSign`, `seamRow` and `entryRow` follow the tilt; `lapOf`/`lapRow` are inverse on either sign and never return `-0`; a lap down reads lower by `lapDrop` in both directions; a negative ramp grows across the top seam one lap down; the walk pools in a pit on a wrapped axis and trenches to the downhill edge on a plain one; a negative-ramp scene steps with a closed ledger. The mirrored positive cases must pass unchanged.
+9. **Regression.** `flow_graph`, `topology`, `wrap`, `routing`, `sediment_*`, `erosion_*`, `main_view`, `dom_smoke` stay green; the lap-accumulation fixtures of `wrap_test.js` are replaced by case 1 and 4.
 
 Acceptance scene (manual): default 64×128, X-wrap + Y-wrap, Source Q 0 → max → 0 at 4× speed. Expected: one visible pulse of wide water runs the whole channel, reappears at the top and continues; the width behind it returns to the birth width; at `Q = 0` the channel drains from the source down and the tail pools; the Data tab shows `Water: in = out + stored`.
 
 ## Phases
 
 - **P1 — conservation of flow (done).** The lap return is deleted: `FLOWGRAPH.total` equals the live springs at every step on every wrap combination; `wrap_test.js` asserts no lap accumulation. A source at `Q = 0` is removable. The dig no longer falls back to the sink row on a wrapped axis (a pit stalls the walk and the seam re-entry owns the lap). Deliberately not changed: a reach with no junction is still not solved by the graph — routing it makes the steady solve flatten the seeded profile that the wave scene depends on, so the source boundary stays the reach's own; the graph owns junctions.
+- **P1.5 — ramp direction (done).** The seam is direction-neutral: the ramp falls with the tilt, the walk ends at the downhill edge, the pit search follows it, digging stops at an edge with no sink row, and the app places its boot source at the uphill end of the row. Proven by `experiments/ramp_direction_test.js`, a mirrored negative-tilt storyboard (`--tilt=-0.15` on `pulse_frames.js`) and a probe run whose channel climbs three laps with a closed ledger.
 - **P2 — amount.** `vol` per station, the wave carries it, widths follow it, the water ledger closes, Data tab shows it. This is what makes the pulse keep its size and lets a dry reach draw dry.
 - **P3 — lakes.** Hold nodes become basins with the stage–volume fill of `plan-lakes-central-line.md`; `pooled` becomes `lake volume`.
 
