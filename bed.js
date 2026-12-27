@@ -41,7 +41,9 @@ const BED = {
 		let cx = sx < 0 ? 0 : sx > nx - 1 ? nx - 1 : Math.round(sx);
 		let cy = sy < 0 ? 0 : sy > ny - 1 ? ny - 1 : Math.round(sy);
 		add(cx, cy);
-		while (cy < ny - 1) {
+		// the walk ends at the downhill edge of the tile, whichever end that is
+		const downhill = MAP.lapSign(map) > 0;
+		while (downhill ? cy < ny - 1 : cy > 0) {
 			const here = MAP.ground(map, cx + cy * nx);
 			let best = -1;
 			let lowest = here;
@@ -93,17 +95,20 @@ const BED = {
 		return Int32Array.from(cells);
 	},
 
-	// nearest cell below the pit level in rows at or below the pit; a plain axis falls
-	// back to the sink row under the pit column, a wrapped one has no sink (y = -1)
+	// nearest cell below the pit level on the downhill side of the pit; a plain axis falls
+	// back to the edge row under the pit column, a wrapped one has no edge (y = -1)
 	lowerTarget(map, seen, cx, cy) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const level = MAP.ground(map, cx + cy * nx);
 		const out = BED.target;
 		out.x = cx;
-		out.y = map.wrapY ? -1 : ny - 1;
+		// the edge row exists only where the ramp runs off the tile: a wrapped axis has
+		// none, and the ramp's own tilt decides which edge that is
+		const down = MAP.lapSign(map) > 0;
+		out.y = map.wrapY ? -1 : down ? ny - 1 : 0;
 		let best = Infinity;
-		for (let y = cy; y < ny; y++) {
+		for (let y = cy; down ? y < ny : y >= 0; y += down ? 1 : -1) {
 			for (let x = 0; x < nx; x++) {
 				const dx = MAP.deltaX(map, x - cx);
 				const d = dx * dx + (y - cy) * (y - cy);

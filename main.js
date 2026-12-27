@@ -519,6 +519,8 @@ function buildWorld() {
 	const preset = APP.presets[APP.sceneId] || null;
 	const noise = preset && preset.noise !== undefined ? preset.noise : APP.noise;
 	const drop = preset && preset.drop !== undefined ? preset.drop : APP.SOURCE_DROP;
+	// the source sits at the uphill end of the row: a ramp falling the other way starts low
+	const fromTop = APP.tilt < 0 ? 1 - drop : drop;
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
 	APP.map.tilt = APP.tilt;
 	syncWrap();
@@ -532,10 +534,10 @@ function buildWorld() {
 	} else if (preset) {
 		const amp = preset.amplitude * (sz.nx / MAP.NX);
 		const wave = preset.wavelength * (sz.ny / MAP.NY);
-		APP.path = BED.curvePath(APP.map, amp, wave, drop);
+		APP.path = BED.curvePath(APP.map, amp, wave, fromTop);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
 	} else {
-		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * drop), RIVER.BAND);
+		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), RIVER.BAND);
 	}
 	APP.scene.map = APP.map;
 	const prevSeedAmp = RIVER.SEED_AMPLITUDE;
@@ -1134,8 +1136,8 @@ function wire() {
 		onInput: v => { BED.digToLower = v; draw(); },
 	});
 	UI.slider({
-		id: 'tilt', label: 'Global tilt (±)', min: 0, max: 0.2, step: 0.01, value: APP.tilt,
-		format: v => `±${v.toFixed(2)}`,
+		id: 'tilt', label: 'Global tilt (±)', min: -0.2, max: 0.2, step: 0.01, value: APP.tilt,
+		format: v => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}`,
 		onInput: v => {
 			APP.tilt = v;
 			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, v);

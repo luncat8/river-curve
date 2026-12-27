@@ -21,13 +21,15 @@ const qmax = Number(opt('qmax', '0.08'));
 const onSteps = Number(opt('on', '240'));
 const offSteps = Number(opt('off', '3000'));
 const quiet = Number(opt('quiet', '1000'));
+const tilt = Number(opt('tilt', '0.2'));
 
 const map = MAP.create(0.05, 64, 128);
-map.tilt = 0.2;
+map.tilt = tilt;
 map.wrapX = wrapX;
 map.wrapY = wrapY;
 MAP.generate(map, 7, 0.1, 16);
-const path = BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND);
+const sourceRow = Math.round((map.ny - 1) * (tilt < 0 ? 0.8 : 0.2));
+const path = BED.generate(map, map.nx >> 1, sourceRow, RIVER.BAND);
 const river = RIVER.create(map, path);
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
@@ -62,7 +64,7 @@ function laps() {
 			if (s.y > hi) hi = s.y;
 		}
 	}
-	return { lo, hi, laps: Math.floor(hi / map.ny) };
+	return { lo, hi, laps: MAP.lapOf(map, hi) - MAP.lapOf(map, lo) };
 }
 
 function line(tag, step) {
@@ -70,7 +72,7 @@ function line(tag, step) {
 	const l = laps();
 	const rec = WATER.ledgerReconcile(map, river);
 	const springHot = spring();
-	return `t=${step} ${tag} reaches=${river.reaches.length} st=${w.stations} wt=${w.wet.toFixed(2)} len=${w.len.toFixed(1)} stor=${w.stor.toFixed(4)} flux=${w.flux.toFixed(5)} maxW=${w.maxW.toFixed(2)} maxQ=${w.maxQ.toFixed(4)} gTot=${FLOWGRAPH.total.toFixed(5)} gLost=${FLOWGRAPH.lost.toFixed(4)} springQ=${springHot ? springHot.discharge.toFixed(4) : 'none'} y=[${l.lo.toFixed(1)},${l.hi.toFixed(1)}] lap=${l.laps} massRes=${rec.residual.toExponential(2)} edgeX=${rec.exported.toFixed(4)}`;
+	return `t=${step} ${tag} reaches=${river.reaches.length} st=${w.stations} wt=${w.wet.toFixed(2)} len=${w.len.toFixed(1)} stor=${w.stor.toFixed(4)} flux=${w.flux.toFixed(5)} maxW=${w.maxW.toFixed(2)} maxQ=${w.maxQ.toFixed(4)} gTot=${FLOWGRAPH.total.toFixed(5)} gLost=${FLOWGRAPH.lost.toFixed(4)} springQ=${springHot ? springHot.discharge.toFixed(4) : 'none'} y=[${l.lo.toFixed(1)},${l.hi.toFixed(1)}] lap=${l.laps} span=[${MAP.lapOf(map, l.lo)},${MAP.lapOf(map, l.hi)}] massRes=${rec.residual.toExponential(2)} edgeX=${rec.exported.toFixed(4)}`;
 }
 
 function setQ(v) {

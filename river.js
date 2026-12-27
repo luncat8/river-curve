@@ -733,16 +733,20 @@ const RIVER = {
 	// laps grown with no meeting before the seam closes the loop by hand-off instead
 	WRAP_LAPS: 2,
 
-	// an open mouth sitting on the bottom band of its lap: on a wrapping map its water
-	// leaves downward and re-enters at the top, one lap down. A docked or tail-cut end
-	// already hands its water to another reach, so it never wraps. A head cut is only
-	// where this reach's water arrives, so it does not stop the tail from growing.
-	bottomExit(map, reach) {
+	// an open mouth sitting on the downhill band of its lap: on a wrapping map its water
+	// leaves down the ramp and re-enters one lap lower at the opposite edge. Which edge is
+	// downhill follows the tile's own gradient (map+bilt), so the river runs and wraps the
+	// way gravity points, not the way the screen is drawn. A docked or tail-cut end already
+	// hands its water to another reach, so it never wraps. A head cut is only where this
+	// reach's water arrives, so it does not stop the tail from growing.
+	seamExit(map, reach) {
 		if (!map || !map.wrapY || !reach || reach.closed || reach.cutLast) return false;
 		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
 		const samples = reach.samples;
 		if (!samples || samples.length < 2) return false;
-		return MAP.mod(samples[samples.length - 1].y, map.ny) >= map.ny - 1 - RIVER.WRAP_BAND;
+		const row = MAP.mod(samples[samples.length - 1].y, map.ny);
+		const edge = MAP.seamRow(map);
+		return MAP.lapSign(map) > 0 ? row >= edge - RIVER.WRAP_BAND : row <= edge + RIVER.WRAP_BAND;
 	},
 
 	// any open tail can grow: closed, tail-cut and tail-docked ends already hand their
@@ -802,14 +806,17 @@ const RIVER = {
 		const nx = map.nx;
 		const ny = map.ny;
 		reach.wrapMouth = mouth;
-		const lap = Math.floor(mouth.y / ny);
+		const lap = MAP.lapOf(map, mouth.y);
+		const sign = MAP.lapSign(map);
 		let entryX = mouth.x;
 		let entryCy = MAP.mod(Math.round(mouth.y), ny);
 		let seam = false;
-		if (map.wrapY && RIVER.bottomExit(map, reach)) {
-			const seamY = (lap + 1) * ny;
-			if (mouth.ty > 0.2 && mouth.y < seamY) entryX += mouth.tx / mouth.ty * (seamY - mouth.y);
-			entryCy = 0;
+		if (map.wrapY && RIVER.seamExit(map, reach)) {
+			// the mouth is heading down the ramp across the edge: carry its heading over
+			const seamY = MAP.lapRow(map, lap + 1, MAP.entryRow(map));
+			const ahead = (seamY - mouth.y) * sign;
+			if (mouth.ty * sign > 0.2 && ahead > 0) entryX += mouth.tx / mouth.ty * (seamY - mouth.y);
+			entryCy = MAP.entryRow(map);
 			seam = true;
 		}
 		const entryCx = Math.round(entryX);
@@ -860,7 +867,7 @@ const RIVER = {
 		// an in-frame trace may step onto the marks of the mouth's own incoming segment
 		// (a sparse span marks every half cell): those cells are where growth begins,
 		// not a meeting — a seam route keeps them, one lap down they are the rejoin
-		const tailCells = lap === Math.floor(mouth.y / ny) && ownIdx >= 0 ? new Set() : null;
+		const tailCells = lap === MAP.lapOf(map, mouth.y) && ownIdx >= 0 ? new Set() : null;
 		for (let r = 0; r < reaches.length; r++) {
 			const rs = reaches[r].samples;
 			for (let i = 0; i < rs.length; i++) {
@@ -1301,7 +1308,7 @@ const RIVER = {
 		if (mouthIdx >= 0) fromSeg = mouthIdx;
 		else {
 			for (let i = 0; i < samples.length; i++) {
-				if (Math.floor(samples[i].y / map.ny) > headLap) { fromSeg = Math.max(0, i - 1); break; }
+				if (MAP.lapOf(map, samples[i].y) > headLap) { fromSeg = Math.max(0, i - 1); break; }
 			}
 			if (fromSeg < 0) fromSeg = Math.max(0, samples.length - 2);
 		}
@@ -1379,7 +1386,7 @@ const RIVER = {
 		const entryX = last.x;
 		const entryCx = Math.round(entryX);
 		const entryCellX = map.wrapX ? MAP.mod(entryCx, map.nx) : (entryCx < 0 ? 0 : entryCx > map.nx - 1 ? map.nx - 1 : entryCx);
-		this.wrapRoute(map, river, reach, entryX, lap, entryCellX, 0);
+		this.wrapRoute(map, river, reach, entryX, lap, entryCellX, MAP.entryRow(map));
 		reach.wrapSeam = false;
 		return reach;
 	},
@@ -1419,7 +1426,7 @@ const RIVER = {
 		const last = samples[samples.length - 1];
 		if (seam) {
 			px.push(last.x, reach.wrapEntry);
-			py.push(last.y, reach.wrapLap * ny);
+			py.push(last.y, MAP.lapRow(map, reach.wrapLap, MAP.entryRow(map)));
 		} else {
 			px.push(last.x);
 			py.push(last.y);
@@ -1431,14 +1438,14 @@ const RIVER = {
 			ux += MAP.deltaX(map, cx - prevCx);
 			prevCx = cx;
 			px.push(ux);
-			py.push(((path[k] / nx) | 0) + reach.wrapLap * ny);
+			py.push(MAP.lapRow(map, reach.wrapLap, (path[k] / nx) | 0));
 		}
 		const raw = RIVER.resample(Float64Array.from(px), Float64Array.from(py), px.length);
 		// new stations take the reference width and discharge the mouth carries now, not
 		// the snapshot from when the route was stored: the arriving wave syncs from there
-		const headLap = Math.floor(samples[0].y / ny);
+		const headLap = MAP.lapOf(map, samples[0].y);
 		for (let i = samples.length - 1; i >= 0; i--) {
-			if (Math.floor(samples[i].y / ny) > headLap) continue;
+			if (MAP.lapOf(map, samples[i].y) > headLap) continue;
 			const mouth = samples[i];
 			if (mouth.wRef > 0) reach.wrapWRef = mouth.wRef;
 			else if (mouth.w > 0) reach.wrapWRef = mouth.w;
@@ -1506,7 +1513,7 @@ const RIVER = {
 				// continuation stations live in laps above the stored tile: any station
 				// past lap zero is seam growth, even a piece whose head was cut in lap one
 				for (let i = 0; i < samples.length; i++) {
-					if (Math.floor(samples[i].y / map.ny) > 0) {
+					if (MAP.lapOf(map, samples[i].y) > 0) {
 						cut = i;
 						break;
 					}
@@ -1580,7 +1587,7 @@ const RIVER = {
 				const tail = samples[samples.length - 1];
 				const moved = reach.wrapSettleX === undefined || Math.hypot(MAP.deltaX(map, tail.x - reach.wrapSettleX), MAP.deltaY(map, tail.y - reach.wrapSettleY)) > RIVER.WRAP_BAND;
 				const grew = RIVER.tailQ(reach) > (reach.wrapSettleQ || 0) + RIVER.WRAP_FRONT;
-				const seam = map.wrapY && (reach.wrapSettleLap || 0) <= Math.floor(samples[0].y / map.ny) && RIVER.bottomExit(map, reach);
+				const seam = map.wrapY && (reach.wrapSettleLap || 0) <= MAP.lapOf(map, samples[0].y) && RIVER.seamExit(map, reach);
 				const digChanged = (typeof BED !== 'undefined' ? !!BED.digToLower : false) !== !!reach.wrapSettleDig;
 				if (moved || grew || seam || digChanged) reach.wrapDone = false;
 			}
@@ -1601,7 +1608,7 @@ const RIVER = {
 		let top = Infinity;
 		for (let i = 0; i < samples.length; i++) {
 			const s = samples[i];
-			s.shift = drop ? Math.floor(s.y / map.ny) * drop : 0;
+			s.shift = drop ? MAP.lapOf(map, s.y) * drop : 0;
 			const raw = MAP.flowGround(map, s.x, s.y, s.shift, drop);
 			s.ground = raw;
 			if (raw < top) top = raw;

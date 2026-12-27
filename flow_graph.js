@@ -264,7 +264,7 @@ const FLOWGRAPH = {
 		for (let i = 0; i < n; i++) {
 			const s = list[i];
 			if (!(s.bed >= s.w)) s.bed = s.w;
-			const sh = drop ? Math.floor(s.y / map.ny) * drop : 0;
+			const sh = drop ? MAP.lapOf(map, s.y) * drop : 0;
 			// a station made since the last refresh has not met the map yet
 			if (Number.isNaN(s.ground)) {
 				s.shift = sh;
@@ -545,8 +545,8 @@ const FLOWGRAPH = {
 				if (back && last) reach.tailIn = q;
 				if (last) list[i1[e]].shut = this.isOutlet(reach) && !this.drains[b[e]];
 				// node levels are lap-0; a station stores its own lap's share of them
-				list[i0[e]].level = level[a[e]] - (fdrop ? Math.floor(list[i0[e]].y / wm.ny) * fdrop : 0);
-				list[i1[e]].level = level[b[e]] - (fdrop ? Math.floor(list[i1[e]].y / wm.ny) * fdrop : 0);
+				list[i0[e]].level = level[a[e]] - (fdrop ? MAP.lapOf(wm, list[i0[e]].y) * fdrop : 0);
+				list[i1[e]].level = level[b[e]] - (fdrop ? MAP.lapOf(wm, list[i1[e]].y) * fdrop : 0);
 				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
 					const s = list[i];
 					s.flow = flow[e];

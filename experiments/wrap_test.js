@@ -442,7 +442,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	const mouth = reach.samples[reach.samples.length - 1];
 	assert.ok(head.y > 1, 'fixture source sits below the top row');
 	assert.ok(Math.abs(mouth.x - head.x) > 1, 'fixture catches a horizontal seam jump');
-	assert.ok(RIVER.bottomExit(map, reach), 'fixture mouth leaves the bottom of the canvas');
+	assert.ok(RIVER.seamExit(map, reach), 'fixture mouth leaves the bottom of the canvas');
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);

@@ -21,6 +21,7 @@ const out = opt('out', 'pulse.png');
 const onSteps = Number(opt('on', '600'));
 const offSteps = Number(opt('off', '2400'));
 const frames = Number(opt('frames', '8'));
+const tilt = Number(opt('tilt', '0.2'));
 
 function crc32(buf) {
 	let c;
@@ -67,11 +68,13 @@ function writePNG(file, w, h, rgba) {
 }
 
 const map = MAP.create(0.05, 64, 128);
-map.tilt = 0.2;
+map.tilt = tilt;
 map.wrapX = true;
 map.wrapY = true;
 MAP.generate(map, 7, 0.1, 16);
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND));
+// the source sits at the uphill end of the ramp, so a negative tilt starts at the bottom
+const sourceRow = Math.round((map.ny - 1) * (tilt < 0 ? 0.8 : 0.2));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, sourceRow, RIVER.BAND));
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 const spring = () => river.reaches.find(r => FLOWGRAPH.isSpring(r));

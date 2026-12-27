@@ -336,3 +336,34 @@ equal the source exactly, which looks like a small numeric fix and changes
 nothing visible. Check the drawn width and `Σ w·d·ds` before concluding that a
 conservation fix worked: the visual verdict comes from amount, the numeric
 verdict from the total.
+
+## A ramp direction is state, not an accident of the tile (2026-12-27)
+
+The seam machinery was written when downhill always meant `+Y`. Deriving the
+direction from the tile's own mean grade looks principled and is a trap: erosion
+reshapes a few cells, the mean flips, and the world turns over under a running
+river. Take the direction from the world's inclination (`map.tilt`), let the
+tile's relief only add to the drop, and read every seam/lap/elevation value
+through one signed helper (`MAP.lapSign`, `lapOf`, `lapRow`, `seamRow`,
+`entryRow`). Then a positive ramp keeps the historical behaviour exactly, and a
+negative ramp is the same code mirrored — which is what makes the mirrored
+fixture pass cheaply.
+
+Three `+Y` assumptions survived the first pass and only showed up as *silent*
+wrong behaviour, not exceptions: the walk's loop bound (`cy < ny - 1`), the pit
+search's row scan (`for y = cy; y < ny`), and the "sink row" fallback
+(`ny - 1`). Each is one line, each makes the negative case look like a physics
+bug. Grep for the literal row extents when adding a direction.
+
+`MAP.lapOf` must stay pure arithmetic. It is called while stripping a
+continuation, i.e. after `map.wrapY` was switched off, so a `wrapY` guard hides
+every lap and leaves stations beyond the tile behind. Guard the *callers* with
+`wrapY`, never the lap reading.
+
+Signed lap arithmetic produces `-0` (`-1 * Math.floor(0)`), and
+`assert.equal(-0, 0)` fails in Node's strict mode. Normalise in the helper that
+produced it (`lapOf`, `lapRow`, `mod`), not in every fixture.
+
+Reaching the downhill edge of a tile is an exit, not a stall; only a pit with
+nothing lower pools. Keeping those two apart is what lets one code path serve a
+wrapped and a plain axis.

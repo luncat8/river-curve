@@ -130,7 +130,8 @@ const MAP = {
 	// wrapped axes keep live coordinates unwrapped: access folds them home instead of clamping at the border
 	mod(value, size) {
 		const v = value % size;
-		return v < 0 ? v + size : v;
+		if (v < 0) return v + size;
+		return v === 0 ? 0 : v;
 	},
 
 	coordX(map, x) {
@@ -160,7 +161,7 @@ const MAP = {
 	// the smallest seam step, so a flat or rising tile still falls where water re-enters
 	WRAP_DROP: 1e-4,
 
-	// whole-tile descent in live ground: mean top row to mean bottom row, tilt ramp included
+	// whole-tile descent in live ground along +Y: mean top row to mean bottom row, tilt included
 	tileDrop(map) {
 		const last = map.ny - 1;
 		if (!(last > 0)) return 0;
@@ -174,37 +175,69 @@ const MAP = {
 		return (top - bottom) / nx + 2 * (map.tilt || 0);
 	},
 
-	// one row of the endless ramp through the tile: the heightmap's own mean grade plus the tilt
-	// ramp, floored so a flat or rising tile still falls at the seam
+	// Which way the endless ramp falls on Y: the world's global inclination. The tile's own
+	// relief decides what is downhill locally and adds to the drop, but the ramp itself is
+	// the tilt, so the seam direction never flips under a running river when erosion
+	// reshapes a few cells.
+	lapSign(map) {
+		return (map.tilt || 0) < 0 ? -1 : 1;
+	},
+
+	// one row of the endless ramp through the tile in its downhill direction, floored so a
+	// flat or rising tile still falls at the seam
 	rowStep(map) {
 		const last = map.ny - 1;
 		if (!(last > 0)) return 0;
-		const descent = MAP.tileDrop(map) / last;
+		const descent = MAP.tileDrop(map) * MAP.lapSign(map) / last;
 		return descent > MAP.WRAP_DROP ? descent : MAP.WRAP_DROP;
 	},
 
 	// elevation one whole lap costs the water, one number for the whole tile: the largest
-	// top-to-bottom column relief (or the mean descent, if larger) plus one row of the ramp.
-	// Every column therefore re-enters at least one row below the row it left, the stored
-	// relief keeps its shape lap after lap, and the lap frame is the same for every reach.
+	// column relief along the downhill direction (or the mean descent, if larger) plus one
+	// row of the ramp. Every column therefore re-enters at least one row below the row it
+	// left, the stored relief keeps its shape lap after lap, and the lap frame is the same
+	// for every reach. Always positive; the direction is `lapSign`.
 	lapDrop(map) {
 		const last = map.ny - 1;
 		if (!(last > 0)) return 0;
 		const { nx } = map;
+		const sign = MAP.lapSign(map);
 		let maxDiff = -Infinity;
 		for (let x = 0; x < nx; x++) {
-			const diff = MAP.ground(map, x) - MAP.ground(map, x + last * nx);
+			const top = MAP.ground(map, x);
+			const bottom = MAP.ground(map, x + last * nx);
+			const diff = sign > 0 ? top - bottom : bottom - top;
 			if (diff > maxDiff) maxDiff = diff;
 		}
-		const mean = MAP.tileDrop(map);
+		const mean = MAP.tileDrop(map) * sign;
 		const step = MAP.rowStep(map);
 		const lap = (mean > maxDiff ? mean : maxDiff) + step;
 		return lap > step ? lap : step;
 	},
 
-	// whole laps between the stored tile and an unwrapped row
+	// whole laps down the ramp between the stored tile and an unwrapped row: a lap is one
+	// tile farther in the downhill direction, so on a ramp falling toward -Y a negative row
+	// is one lap down and a row past the tile is one lap up. Pure arithmetic: stripping a
+	// continuation runs after Y-wrap was switched off and still has to see its laps.
 	lapOf(map, y) {
-		return map.wrapY && map.ny > 1 ? Math.floor(y / map.ny) : 0;
+		if (!(map.ny > 1)) return 0;
+		const lap = MAP.lapSign(map) * Math.floor(y / map.ny);
+		return lap === 0 ? 0 : lap;
+	},
+
+	// the unwrapped row of a station: `lap` whole laps down the ramp, `row` on the tile
+	lapRow(map, lap, row) {
+		const y = MAP.lapSign(map) > 0 ? lap * map.ny + row : -lap * map.ny + row;
+		return y === 0 ? 0 : y;
+	},
+
+	// the tile row the water leaves at, and the row it re-enters the next lap on
+	seamRow(map) {
+		return MAP.lapSign(map) > 0 ? map.ny - 1 : 0;
+	},
+
+	entryRow(map) {
+		return MAP.lapSign(map) > 0 ? 0 : map.ny - 1;
 	},
 
 	// elevation water uses. No shift is the live ground; a station one lap down reads the same
@@ -227,7 +260,7 @@ const MAP = {
 		const y1 = y0 < ny - 1 ? y0 + 1 : 0;
 		const fx = cx - x0;
 		const fy = cy - y0;
-		const nextShift = y0 === ny - 1 ? lapShift + (drop || 0) : lapShift;
+		const nextShift = y0 === ny - 1 ? lapShift + (drop || 0) * MAP.lapSign(map) : lapShift;
 		const a = MAP.ground(map, x0 + y0 * nx) - lapShift;
 		const b = MAP.ground(map, x1 + y0 * nx) - lapShift;
 		const c = MAP.ground(map, x0 + y1 * nx) - nextShift;

@@ -1,43 +1,40 @@
 # Next session: water amount (P2) — the pulse has to keep its size
 
-Branch: `arena/1cadc583-river-curve`. This session: investigation
-`plan-pulse-investigation.md`, design `plan-water-conservation.md`, P1 shipped
-(the lap return is gone, the graph total is the live springs; a wrapped pit no
-longer digs to the bottom row; a source at Q=0 is removable). Full suite 26/26.
+Branch: `arena/1cadc583-river-curve`. Shipped: investigation
+`plan-pulse-investigation.md`, design `plan-water-conservation.md`, P1 (the lap
+return is gone, the graph total is the live springs, a wrapped pit no longer
+digs to the bottom row, a source at Q=0 is removable) and P1.5 (the seam is
+direction-neutral: the ramp falls with the live tilt, negative tilt works and
+wraps at the top edge). Full suite 28/28. Proven by
+`experiments/ramp_direction_test.js` and a `--tilt=-0.15` probe/storyboard whose
+channel climbs three laps with `massRes` 0 and `edgeX` 0.
 
-## The open question (blocking P2)
+## Settled question
 
-On a map wrapped in Y, what should happen to water that reaches the bottom of
-the tile while a source has just been switched off?
+The user answered the A/B/C question: **neither a mode nor a gate.** What a free
+tail does is emergent from the amount of water arriving at it — enough force
+extends the front downhill, too little pools — and the world may be tilted
+either way, so the ramp direction follows the computed `map + tilt` gradient and
+the seam re-enters at either edge.
 
-- **A. Endless ramp.** The water flows on, one lap lower, and never comes back
-  to the same viewer position a second time. The channel behind the pulse dries
-  from the source down, the tail pools, and the amount on screen falls to the
-  pooled remainder. This is what the code does today.
-- **B. Closed circuit on screen.** The stretched water keeps circling: the
-  amount on screen stays constant forever and the channel never dries at all.
-- **C. Hybrid.** The circuit circulates while any source is live, and drains
-  when every source is zero. That is the gate the user has already rejected as
-  "wrap being special".
-
-The user's test description asks for B ("keep water amount, because no source
-or sink of water enabled") and for drying at Q=0 in the same breath; P2 cannot
-start before that is settled.
-
-## P2 (once settled)
+## P2 (next)
 
 Per `plan-water-conservation.md`:
 
 - `s.vol` per station, carried by the existing upwind wave, width follows it;
-  a dry station draws no water.
+  a dry station draws no water. Today `q` is a prescribed discharge and `w` a
+  formula of it, so a pulse has no size to keep — that is the user-visible bug.
 - `WATER.amount` ledger: springs in, genuine exits out, pooled at hold nodes;
   `amountReconcile` stays at round-off; Data tab prints it.
-- Growth and hold read one edge rule; no wrap test anywhere in the water path.
+- Growth and hold read one edge rule, gated by `tailQ` against the settle
+  threshold; no wrap test anywhere in the water path.
 - `FLOWGRAPH.apply` must stop writing the solved share to every station: a node
-  owns its share, the wave carries it downstream (`plan-pulse-investigation.md`
-  case 6b). Today a source change floods the whole curve in one step.
+  owns its share and the wave carries it downstream
+  (`plan-pulse-investigation.md` case 6b). Today a source change floods the
+  whole curve in one step.
 - `experiments/water_amount_test.js` with the pulse fixture (case 1 of the
-  investigation) plus the X/Y wrap combinations.
+  investigation) plus the X/Y wrap combinations, run on a positive *and* a
+  negative ramp.
 
 ## Then
 
@@ -48,4 +45,6 @@ fill; `pooled` becomes lake volume.
 
 - Wrap is never special: free ends and segments behave alike.
 - Water is conserved: the graph total is the live springs, never more.
+- A ramp direction is state (`MAP.lapSign` from the tilt), never a mean of the
+  tile's own noise; one signed helper for laps, seams and edges.
 - AGENTS.md style/validation law; plans are standalone artifacts; worklog at end.

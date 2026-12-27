@@ -246,11 +246,12 @@ const WATER = {
 		const ny = map.ny;
 		const fold = MAP.mod(Math.floor(sample.y), ny);
 		const row = (cell / map.nx) | 0;
-		// boundary half happens on this lap; rows folded from just past the seam belong
-		// one lap up, so their stored target sits one lapDrop above (and vice versa below)
-		if ((row <= 1 && fold >= ny - 2) || (row >= ny - 2 && fold <= 1)) return row <= 1 ? wl + drop : wl - drop;
-		if (row < fold - ny * 0.5) return wl + drop;
-		if (row > fold + ny * 0.5) return wl - drop;
+		// one lap down the ramp is worth one lapDrop in the stored frame, whichever way
+		// the ramp falls; a cell folded across the seam is one lap either way from the station
+		const lap = drop * MAP.lapSign(map);
+		if ((row <= 1 && fold >= ny - 2) || (row >= ny - 2 && fold <= 1)) return row <= 1 ? wl + lap : wl - lap;
+		if (row < fold - ny * 0.5) return wl + lap;
+		if (row > fold + ny * 0.5) return wl - lap;
 		return wl;
 	},
 
