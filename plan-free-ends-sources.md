@@ -48,7 +48,7 @@ Terrain is stored once, in the tile frame. Every terrain write — the monotone 
 
 ## Growth meets the flow graph
 
-A grown continuation is ordinary geometry. When it docks or splits, the junction enters the same graph as any other (`FLOWGRAPH`): one solve balances every junction, and the arriving water splits between all connected streams by level and conductance — a continuation that rejoins its own body one lap down splits there exactly like a plane crossing. A closed lap is internal circulation: what arrives at the lap outlet returns to the springs, shared by live discharge, only while external inflow is live; at zero total inflow the lap drains at its outlet and the in-transit water recedes. Springs are additive: the graph total is the sum of live spring discharges (plus that gated return), on wrapped and unwrapped maps alike, and no wrap path creates or destroys discharge.
+A grown continuation is ordinary geometry. When it docks or splits, the junction enters the same graph as any other (`FLOWGRAPH`): one solve balances every junction, and the arriving water splits between all connected streams by level and conductance — a continuation that rejoins its own body one lap down splits there exactly like a plane crossing. Springs are additive and they are the only inflow: the graph total is the sum of live spring discharges on wrapped and unwrapped maps alike, and no wrap path creates or destroys discharge. A closed lap is ordinary geometry too; the seam adds nothing.
 
 Turning Y-wrap off still cuts lap-down stations at the seam (their load returns upstream), because without the ramp those stations have no ground to read; in-frame growth is untouched.
 
@@ -86,7 +86,7 @@ Each case is a scene plus the behaviour the rules above predict; the fixtures as
 - `river.js` — free-tail growth, route tracing on the ramp, settle/re-arm points, dock/split on meeting, source reach seeding. Edit for growth gates, route rules, leftover guard.
 - `water.js` — the free-end hold rule, spring input against the amount rule, per-cell lap waterlines in erosion. Edit for export/hold decisions.
 - `bed.js` — the downhill walk and nearest-lower-point jump on live ground (tilt included), the monotone bed dig in the stored frame. Edit for trace rules.
-- `flow_graph.js` — unchanged contracts: springs are additive, junction splits balance, the lap return stays gated on live inflow. Edit only for junction bookkeeping.
+- `flow_graph.js` — springs are additive and are the only inflow; junction splits balance. Edit only for junction bookkeeping.
 - `main.js` — the Source pointer tool, source records, the Source Q slider's last-added routing. Edit for pointer rules.
 - `render.js` — source markers. Edit for how they look.
 - `plan-lakes-central-line.md` — the next step: pits fill into lakes instead of pooling at a tip.

@@ -1,25 +1,48 @@
-# Next session: lakes in central-line mode
+# Next session: water amount (P2) — the pulse has to keep its size
 
-Branch: `arena/9ba39550-river-curve`. Latest work: lap-frame flow-graph fix
-(uniform free ends + map sources shipped before it; see
-`archive/2026-12-27-lap-frame-flow-graph-worklog.md` and
-`archive/2026-12-27-free-ends-sources-worklog.md`). Full suite green.
+Branch: `arena/1cadc583-river-curve`. This session: investigation
+`plan-pulse-investigation.md`, design `plan-water-conservation.md`, P1 shipped
+(the lap return is gone, the graph total is the live springs; a wrapped pit no
+longer digs to the bottom row; a source at Q=0 is removable). Full suite 26/26.
 
-Open observation from the lap-frame fix: wrap-return total still rises one
-discharge per lap by design (0.099 @3000 steps, 0.80 @20000 on the default
-scene; widths follow). Pre-existing; bounding it is a separate decision and
-may interact with lake stage/outlet handling.
+## The open question (blocking P2)
 
-## Goal
+On a map wrapped in Y, what should happen to water that reaches the bottom of
+the tile while a source has just been switched off?
 
-Implement `plan-lakes-central-line.md`: priority-flood basins, stage-volume
-fill of local minima until the river spills and continues naturally — no
-artificial digging. Replaces the "dig to nearest lower point" pit jumps when
-lakes land (checkbox stays as the pre-lakes behaviour).
+- **A. Endless ramp.** The water flows on, one lap lower, and never comes back
+  to the same viewer position a second time. The channel behind the pulse dries
+  from the source down, the tail pools, and the amount on screen falls to the
+  pooled remainder. This is what the code does today.
+- **B. Closed circuit on screen.** The stretched water keeps circling: the
+  amount on screen stays constant forever and the channel never dries at all.
+- **C. Hybrid.** The circuit circulates while any source is live, and drains
+  when every source is zero. That is the gate the user has already rejected as
+  "wrap being special".
 
-## Standing rules (unchanged)
+The user's test description asks for B ("keep water amount, because no source
+or sink of water enabled") and for drying at Q=0 in the same breath; P2 cannot
+start before that is settled.
 
-- Wrap is never special: free ends and segments behave alike; pits pool and
-  hold water (new lake stage reads that pooled state).
-- Water is conserved across X/Y wrap; ledger residual stays ~1e-13.
+## P2 (once settled)
+
+Per `plan-water-conservation.md`:
+
+- `s.vol` per station, carried by the existing upwind wave, width follows it;
+  a dry station draws no water.
+- `WATER.amount` ledger: springs in, genuine exits out, pooled at hold nodes;
+  `amountReconcile` stays at round-off; Data tab prints it.
+- Growth and hold read one edge rule; no wrap test anywhere in the water path.
+- `experiments/water_amount_test.js` with the pulse fixture (case 1 of the
+  investigation) plus the X/Y wrap combinations.
+
+## Then
+
+`plan-lakes-central-line.md` (P3): hold nodes become basins with stage–volume
+fill; `pooled` becomes lake volume.
+
+## Standing rules
+
+- Wrap is never special: free ends and segments behave alike.
+- Water is conserved: the graph total is the live springs, never more.
 - AGENTS.md style/validation law; plans are standalone artifacts; worklog at end.
