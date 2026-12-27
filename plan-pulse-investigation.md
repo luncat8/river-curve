@@ -89,6 +89,30 @@ Findings (code read, not yet driven):
 18. A source with `Q = 0` is not selectable for removal (`!(reach.discharge > 0)` gate): once the slider is dragged to zero, the marker stays and cannot be clicked away. That is a defect against "click again to remove".
 19. Everything else about sources (add, remove, slider routing) still needs driving in the DOM harness: the numbers above do not prove the pointer path.
 
+## Case 6b — The change does not travel: the graph floods the curve
+
+Instrument: pulse probe, per-phase `flux` and `maxQ`; `pulse_frames.js` frames 2–3.
+
+Findings:
+
+21a. One solver step after `Q` is raised, the whole routed channel already carries
+the new discharge: `flux` (Σ q·ds) is 16.05 over 200 cells of channel 240 steps
+after the slider moved, i.e. mean q = 0.08, and `maxQ` is already 0.08. The
+advection celerity alone needs ~1500 steps for that distance, so the change did
+not travel — `FLOWGRAPH.apply` writes the solved share to *every* station
+(`s.qBase = calm · waveAt(...)`) and `waveAt` passes at once for any station that
+already holds water (`s.qBase > 0`) or belongs to a docked/closed reach. A source
+change is therefore a step change everywhere downstream, and the storyboard shows
+a whole yellow river instead of a wave of big water.
+
+21b. Making `apply` write only the junction stations (letting `WATER.advectFlow`
+carry the rest) is the obvious repair, and it does produce a travelling front —
+but it breaks the junction-balance fixtures (`flow_graph_test` "node 2 balance",
+`routing_test` "the loop runs on its share"), which read the solved share from
+station `q`. The two need one accounting: a station's flux is the solved share at
+a node, and a stored amount carried by the wave everywhere else. That is P2 of
+`plan-water-conservation.md`, not a one-line change.
+
 ## Case 7 — Drying a source to zero
 
 Instrument: probe (plain and wrapped), `wrap_test.js` source-zero fixture.
@@ -127,12 +151,13 @@ carries at most the source discharge; the loop drains at source zero).
 - **E. The pit jump of the dig ignores the lap frame** — `bed.js`.
 - **F. A source at Q = 0 cannot be removed** — `main.js`.
 - **G. The recession is slow and the width floor keeps a dry reach visible** — `water.js`/`river.js`.
+- **H. A change never travels: the graph writes the solved share to every station**, so a source change is a step change along the whole curve — `flow_graph.js` `apply`.
 
 ## What has to be measured next (per case, before any fix is accepted)
 
 - `gTot == Σ live source Q` at every step of the pulse, on X-wrap / Y-wrap / both / neither.
 - Water amount: `Σ (w·d·ds)` changes only at sources and genuine exits; residual of the new water ledger < 1e-9 relative.
-- The pulse's peak position (station index of max `w`) moves downstream monotonically and reappears at the top of the folded tile within one lap.
+- The pulse's peak position (station index of max `w`) moves downstream monotonically and reappears at the top of the folded tile within one lap; a step of 30 samples at most. The whole channel must never reach the new discharge in fewer steps than the wave needs to cross it.
 - Growth: station count and reach count bounded over 20000 steps at `Q` max, and exactly zero growth steps after all `q = 0`.
 - Dig: no stored cell in the seam band below its lap-0 bed by more than one `lapDrop`; a pit jump on a tilted wrapping map never targets the bottom row.
 - Source UI: add → marker and `Q > 0`; slider → that source only; click → removed; `Q = 0` source still removable.

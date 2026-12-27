@@ -33,6 +33,9 @@ Per `plan-water-conservation.md`:
 - `WATER.amount` ledger: springs in, genuine exits out, pooled at hold nodes;
   `amountReconcile` stays at round-off; Data tab prints it.
 - Growth and hold read one edge rule; no wrap test anywhere in the water path.
+- `FLOWGRAPH.apply` must stop writing the solved share to every station: a node
+  owns its share, the wave carries it downstream (`plan-pulse-investigation.md`
+  case 6b). Today a source change floods the whole curve in one step.
 - `experiments/water_amount_test.js` with the pulse fixture (case 1 of the
   investigation) plus the X/Y wrap combinations.
 
