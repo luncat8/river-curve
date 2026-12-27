@@ -367,3 +367,27 @@ produced it (`lapOf`, `lapRow`, `mod`), not in every fixture.
 Reaching the downhill edge of a tile is an exit, not a stall; only a pit with
 nothing lower pools. Keeping those two apart is what lets one code path serve a
 wrapped and a plain axis.
+
+## A mesh is a graph, not a pile of docks (2026-12-27)
+
+`experiments/mesh_scene.js` (flat tile, four curves, four crossings, two seam
+crossings) is the honest harness for junctions. It separates the three things
+that used to be argued about in one breath: the *solve* (edge shares), the
+*writing* (`apply` onto stations) and the *topology* (cuts and docks).
+
+Measured on the flat mesh at tilt `+0.2`: the solve is right — the trunk's share
+rises `0.0314 → 0.1998` where the `0.16` arm joins, `gTot` 0.20000, ledger
+residual 0 — while the branches after the node carry `0.0000` and their docks
+point at a channel they never touch. Read a junction failure from these three
+layers separately before touching any of them; a correct solve next to an
+orphaned branch looks like a solver bug and is not one.
+
+Two specific traps this scene exposed:
+
+- `apply` writes only the stations inside an edge's `i0..i1`. A piece between
+  two nodes is then half-written and a reading of `0` can mean "outside the
+  range" rather than "no water".
+- a dock chosen by nearest polyline jumps to whichever channel wanders closest,
+  so a branch cut at a node ends up attached to a neighbour across the tile.
+  A mouth created by a cut knows its host; only a purely geometric mouth should
+  search.
