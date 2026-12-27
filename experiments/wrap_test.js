@@ -503,9 +503,11 @@ const lapPolyDist = (map, samples, px, py) => {
 	const headWet1 = reach.samples.filter(s => s.qBase > 1e-4).length;
 	assert.equal(spring.discharge, 0, 'the source discharge stays switched off');
 	assert.ok(FLOWGRAPH.total <= totalBefore + 1e-9, `no fresh water enters once Q is zero: total ${FLOWGRAPH.total} vs ${totalBefore}`);
-	assert.equal(FLOWGRAPH.returnQ, 0, 'no lap return feeds the springs at source zero');
+	assert.equal(FLOWGRAPH.total, 0, 'the graph total falls to zero with the source');
 	assert.ok(sourceQ1 <= 1e-9, `the source station carries no standing circulation: ${sourceQ1}`);
-	assert.ok(headWet1 > 0 && (tailQ1 > tailQ0 || headWet1 >= headWet0), 'the wave keeps flowing with no source');
+	assert.ok(headWet1 > 0, 'the channel still holds water after the source is switched off');
+	assert.ok(tailQ1 > 0.5 * qBefore, `the water already in the channel keeps flowing downstream: ${tailQ1} vs ${qBefore}`);
+	assert.ok(tailQ1 <= tailQ0 + 1e-9, 'nothing adds water at the tail');
 	assert.ok(waterOn(river) > 0, 'existing water persists on the map');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -677,10 +679,9 @@ for (const seed of [3, 8]) {
 }
 
 // the wave reaches the end of a finished continuation at the flow speed, not at
-// once. Once the lap has closed, every further lap returns its arriving discharge
-// to the springs, so the loop discharge grows by about one source discharge per lap
-// while the source is on — and drains back to zero once it is switched off, because
-// the return is internal circulation fed by the live inflow, never a hidden spring
+// once. A closed lap is ordinary geometry and ordinary water: the seam adds nothing,
+// so the graph total stays at the live source discharge lap after lap, and the loop
+// drains back to zero once the source is switched off
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -709,18 +710,20 @@ for (const seed of [3, 8]) {
 		return s ? s.qBase : 0;
 	};
 	assert.ok(seamQ() > 0.5 * q0, 'the seam station carries the source discharge');
-	// with the source left on, the closed lap accumulates: the seam discharge grows
-	// past the source discharge, at a lap-paced rate (not per step)
+	// a closed lap neither adds nor removes water: the seam stays at the source discharge
+	// for as long as the source is on, whatever the wave has completed
+	const totalOn = FLOWGRAPH.total;
 	run(map, river, 1500);
 	const seamGrown = seamQ();
-	assert.ok(seamGrown > 1.5 * q0, `the loop discharge grows past the source discharge: ${seamGrown} vs ${q0}`);
-	assert.ok(seamGrown < 20 * q0, `growth is lap-paced, not per-step: ${seamGrown}`);
+	assert.ok(seamGrown > 0.5 * q0, `the loop keeps carrying water while the source is on: ${seamGrown}`);
+	assert.ok(seamGrown < 1.5 * q0, `the seam does not grow past the source discharge: ${seamGrown} vs ${q0}`);
 	run(map, river, 1500);
 	const seamLater = seamQ();
-	assert.ok(seamLater > seamGrown + 0.5 * q0, `the loop keeps accumulating while the source is on: ${seamLater} vs ${seamGrown}`);
-	assert.ok(seamLater - seamGrown < 6 * q0, `accumulation stays lap-paced: ${seamLater - seamGrown}`);
+	assert.ok(seamLater < 1.5 * q0, `the seam never accumulates lap after lap: ${seamLater}`);
+	assert.ok(Math.abs(FLOWGRAPH.total - totalOn) <= 1e-9, `the graph total holds at the source: ${FLOWGRAPH.total} vs ${totalOn}`);
+	assert.ok(FLOWGRAPH.total <= q0 + 1e-9, `the graph total never exceeds the live source: ${FLOWGRAPH.total} vs ${q0}`);
 	const volOn = waterOn(river);
-	assert.ok(volOn > 0, 'the accumulated loop holds water on the map');
+	assert.ok(volOn > 0, 'the loop holds water on the map');
 	const spring = river.reaches.find(r => r.discharge > 0) || reach;
 	RIVER.setReachQ(map, spring, 0);
 	assert.ok(reach.samples[0].qBase <= 1e-9, 'the source boundary releases at once');
@@ -736,8 +739,8 @@ for (const seed of [3, 8]) {
 		drained = seamQ() < 0.02 * q0 && maxQ() < 0.05 * q0;
 	}
 	assert.ok(drained, `the recession drains the seam at source zero: seam ${seamQ()} vs ${seamOff}, max ${maxQ()}`);
-	assert.ok(FLOWGRAPH.total <= 1e-12 && FLOWGRAPH.returnQ === 0, `no water is fed at source zero: total ${FLOWGRAPH.total}, return ${FLOWGRAPH.returnQ}`);
-	assert.ok(waterOn(river) < 0.5 * volOn, 'the accumulated amount falls once the source is off');
+	assert.ok(FLOWGRAPH.total <= 1e-12, `no water is fed at source zero: total ${FLOWGRAPH.total}`);
+	assert.ok(waterOn(river) < 0.5 * volOn, 'the amount falls once the source is off');
 	const led = WATER.ledgerReconcile(map, river);
 	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing continuation exports nothing');
 	assert.equal(led.exported, 0, 'a self-docked tail exports no sediment off the map, dig on');

@@ -321,3 +321,18 @@ Notes above on paired shores, medial grids, wet faces and transactional welds de
 
 - A graph node's level is one scalar, but the reaches meeting at a wrap junction can sit in different Y-lap frames: the same node's bed reads ~one lapDrop apart across reaches (default scene: shared node z 0.017 in lap 0 vs -0.427 in lap 1). The level solver compared that scalar against another lap's bed in `walk`/the sill test, so the short path between two junctions read as uphill, carried exactly 0 forever, and its stations dried and collapsed in width while the long way around carried everything — a thick river visibly stopping at a thin next curve. Ledger closure and exported=0 stayed perfect throughout; only per-reach qB/width probes showed it. Fix: the graph works in one lap-0 frame — `addReach` folds each station's lap shift into the stored bed `z` and the seeded node level, `apply` writes station levels back out of that frame — and the solver needs no frame bookkeeping at all. Converted per-edge inside the solver (first attempt) was wrong-by-sign in `assemble`'s lap choice and fought `advance`'s step limiter, which compares `rhs` against `level` and must never see two frames; boundary conversion keeps every interior quantity in one frame. The abandoned loop that remains dry after the fix is a real sill (bed hump 0.197 vs upstream level 0.116 on the default scene), not starvation — verify with the solver's own `walk` before chasing a stranded branch.
 - The wrap-return share still rises one source discharge per lap by design (see the lap-closure entry above): on the default scene the graph total reached 0.099 by t=3000 and 0.80 by t=20000 under the post-fix trajectory (HEAD's trajectory grew slower, 0.049 by t=3000). Widths follow the total, so long runs fatten the river well past the map width. Pre-existing documented behaviour, not introduced by the frame fix; bounding it is a separate design decision.
+
+## Water amount vs discharge in central-line mode (2026-12-27)
+
+`q` on a station is a prescribed discharge; `w` is a formula of it
+(`q·n/(d^(5/3)·√S)`, ~50 cells at q=0.08, d=0.05, S=1e-4). There is no stored
+volume, so a "wave of big water" is a wave of that formula: it has no size to
+keep and no amount to conserve. Any request of the form "the pulse should keep
+its water across the wrap" is a request for stored amount (`vol = w·d·ds`
+carried by the wave), not for another return path at the seam.
+
+Corollary for debugging: removing the seam's return makes `FLOWGRAPH.total`
+equal the source exactly, which looks like a small numeric fix and changes
+nothing visible. Check the drawn width and `Σ w·d·ds` before concluding that a
+conservation fix worked: the visual verdict comes from amount, the numeric
+verdict from the total.

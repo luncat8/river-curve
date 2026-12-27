@@ -71,6 +71,12 @@ const BED = {
 				break;
 			}
 			const target = BED.lowerTarget(map, seen, cx, cy);
+			// a wrapped axis has no sink row under the pit: with nothing lower on the
+			// stored tile the walk stops, the tail pools, and the seam re-entry owns the lap
+			if (target.y < 0) {
+				BED.stalled = true;
+				break;
+			}
 			const tx = target.x;
 			const ty = target.y;
 			const txu = cx + MAP.deltaX(map, tx - cx);
@@ -87,14 +93,15 @@ const BED = {
 		return Int32Array.from(cells);
 	},
 
-	// nearest cell below the pit level in rows at or below the pit, else the sink under the pit column
+	// nearest cell below the pit level in rows at or below the pit; a plain axis falls
+	// back to the sink row under the pit column, a wrapped one has no sink (y = -1)
 	lowerTarget(map, seen, cx, cy) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const level = MAP.ground(map, cx + cy * nx);
 		const out = BED.target;
 		out.x = cx;
-		out.y = ny - 1;
+		out.y = map.wrapY ? -1 : ny - 1;
 		let best = Infinity;
 		for (let y = cy; y < ny; y++) {
 			for (let x = 0; x < nx; x++) {

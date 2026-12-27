@@ -129,10 +129,18 @@ function toggleSourceAt(w, px, py, fit) {
 		return { x: map.wrapX ? MAP.mod(h.x, map.nx) : h.x, y: map.wrapY ? MAP.mod(h.y, map.ny) : h.y };
 	};
 	const syncSlider = () => { if (typeof UI !== 'undefined') UI.setSliderValue('discharge', (sliderTarget() || {}).discharge || 0); };
+	// a source dragged to zero keeps its marker, so it stays clickable: a registered
+	// source is removable at any Q, an unregistered spring is raised and registered
+	const registered = new Set();
+	for (const rec of APP.sources) {
+		const reach = resolveSource(rec);
+		if (reach) registered.add(reach);
+	}
 	let off = null;
 	let offD = Infinity;
 	for (const reach of river.reaches) {
-		if (!isLiveSpring(river, reach) || !(reach.discharge > 0)) continue;
+		if (!isLiveSpring(river, reach)) continue;
+		if (!(reach.discharge > 0) && !registered.has(reach)) continue;
 		const pt = headPt(reach);
 		const d = Math.hypot(fit.x + pt.x * fit.scale - px, fit.y + pt.y * fit.scale - py);
 		if (d < offD) { offD = d; off = reach; }
