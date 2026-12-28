@@ -335,36 +335,33 @@ play.dispatch('click');
 assert.equal(app.paused, false, 'play toggles the clock back');
 assert.equal(play.textContent, 'Pause', 'play button label flips back');
 
-// live source Q and roughness: Q enters at node 0 and propagates downstream; roughness applies along the bed.
-// Both follow the anchored Manning reference delta and preserve eroded excess.
+// live source Q and roughness: Q is an injection rate at the head station — the slider
+// changes the boundary at once, but discharge and wet width at every station follow the
+// stored amount as the injected wave arrives; roughness rescales the Manning reference
+// width only, never the amount-derived wet width.
 const reach = app.scene.river.reaches[0];
-for (const sample of reach.samples) {
-	sample.wExcess = 1.5;
-	sample.w = sample.wRef + 1.5;
-}
 const widthBefore = reach.samples.map(sample => sample.w);
 const qBefore = reach.samples.map(sample => sample.q);
 dischargeInput.value = '0.04';
 dischargeInput.dispatch('input');
 assert.equal(reach.discharge, 0.04, 'Q slider updates the open reach discharge');
-assert.equal(reach.samples[0].q, 0.04, 'Q slider updates the inlet station immediately');
-assert.ok(reach.samples[0].w > widthBefore[0], 'higher Q widens inlet by the reference delta');
-assert.ok(Math.abs(reach.samples[0].wExcess - 1.5) < 1e-9, 'Q change preserves inlet eroded excess');
+assert.equal(reach.samples[0].q, qBefore[0], 'Q slider does not jump the inlet discharge before water arrives');
+assert.equal(reach.samples[0].w, widthBefore[0], 'inlet wet width waits for the injected amount');
 const tail = reach.samples.length - 1;
 assert.equal(reach.samples[tail].q, qBefore[tail], 'Q slider does not jump the outlet before water arrives');
 assert.equal(reach.samples[tail].w, widthBefore[tail], 'outlet width waits for the discharge wave');
-// Step flow forward: the wave enters station 1 immediately downstream while preserving excess
-for (let k = 0; k < 4; k++) vm.runInContext('WATER.advectFlow(APP.scene.river.reaches[0], 0.25)', scope);
+// Step the river forward: injected amount enters at the head and the wave advances
+for (let k = 0; k < 40; k++) vm.runInContext('WATER.stepRiver(APP.map, APP.scene.river, 0.25, WATER.DN_MAX)', scope);
 assert.ok(reach.samples[1].q > qBefore[1], 'discharge wave advances downstream from node 0');
 assert.ok(reach.samples[1].w > widthBefore[1], 'station 1 widens as the wave passes');
-assert.ok(Math.abs(reach.samples[1].wExcess - 1.5) < 1e-9, 'propagating wave preserves eroded excess');
+const qAfterQ = reach.samples.map(sample => sample.q);
 const widthAfterQ = reach.samples.map(sample => sample.w);
 roughnessInput.value = '0.08';
 roughnessInput.dispatch('input');
 assert.equal(reach.roughness, 0.08, 'roughness slider updates the reach');
 reach.samples.forEach((sample, i) => {
-	assert.ok(sample.w > widthAfterQ[i], 'higher roughness widens reference and wet width');
-	assert.ok(Math.abs(sample.wExcess - 1.5) < 1e-9, 'roughness change preserves eroded excess');
+	if (qAfterQ[i] > 0) assert.ok(sample.q < qAfterQ[i], 'higher roughness slows the wave at the same stored amount');
+	assert.ok(Math.abs(sample.w - widthAfterQ[i]) <= 0.3 * widthAfterQ[i], 'wet width follows stored amount, not roughness');
 });
 
 // view buttons switch renderer-owned state

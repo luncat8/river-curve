@@ -8,6 +8,16 @@ const LAW = {
 	MIN_SPEED: 0.05,
 	// |kappa| * w scale for smooth bend-local deposition and a gradual inner-bank bias.
 	BEND_DEPOSITION_SCALE: 0.2,
+	// Kinematic-wave celerity (cells/time): a discharge front travels at 5/3 the normal-flow
+	// velocity at the anchored slope, so a recession keeps moving as Q falls. Capped like
+	// WATER.FLOW_SPEED_CAP so a pinch cannot force huge CFL substeps.
+	FLOW_SPEED_CAP: 10,
+	celerity(depth, slope, roughness) {
+		if (!(depth > 0) || !(slope > 0) || !(roughness > 0)) return 0;
+		const c = (5 / 3) * Math.pow(depth, 2 / 3) * Math.sqrt(slope) / roughness;
+		return c < LAW.FLOW_SPEED_CAP ? c : LAW.FLOW_SPEED_CAP;
+	},
+
 	// Routing supplies zero discharge at flat or adverse head.
 	speed(q, width, depth) {
 		if (q <= 0 || width <= 0 || depth <= 0) return 0;

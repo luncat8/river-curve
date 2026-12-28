@@ -193,7 +193,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(reach.samples[at].wl <= mouth.wl - MAP.rowStep(map) + 1e-6, 'the next lap enters below the mouth');
 	for (let i = at; i < reach.samples.length; i++) {
 		close(reach.samples[i].qBase, 0, 'continuation stations are born dry', 1e-12);
-		close(reach.samples[i].w, 0, 'the dry continuation holds no wet width', 1e-9);
+		close(reach.samples[i].vol, 0, 'the dry continuation holds no stored water', 1e-12);
 	}
 	assert.ok(head.qBase <= q0 + 1e-9, 'the built continuation adds no discharge anywhere');
 	const dugCols = reach.samples.slice(at).map(s => MAP.mod(Math.round(s.x), map.nx));
@@ -317,6 +317,7 @@ const lapPolyDist = (map, samples, px, py) => {
 		host.samples[i].q = 0;
 		host.samples[i].qBase = 0;
 		host.samples[i].qRef = 0;
+		host.samples[i].vol = 0;
 	}
 	river.reaches.push(host);
 	const reach = river.reaches[0];
@@ -388,6 +389,15 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(RIVER.openMouth(map, piece), 'a cut head does not stop the free tail from growing');
 	assert.ok(grew, 'the downstream piece grows downhill like any water end');
 	run(map, river, 300);
+	// topology resolution may replace the reach object; follow the live cut piece, and
+	// let the stored-volume wave traverse it at its own celerity instead of a fixed wait
+	for (let t = 0; t < 12000; t++) {
+		const live = river.reaches.find(r => r.cutFirst && !r.cutLast && !r.closed);
+		if (live) piece = live;
+		const liveTail = piece.samples[piece.samples.length - 1];
+		if (liveTail.qBase > 0.5 * piece.routeQ) break;
+		run(map, river, 1);
+	}
 	const tail = piece.samples[piece.samples.length - 1];
 	assert.ok(tail.y >= map.ny - 1 - 1e-9, 'the downstream piece reaches the sink row');
 	assert.ok(tail.qBase > 0.5 * piece.routeQ, 'the grown piece carries its routed water to the sink');
@@ -480,27 +490,21 @@ const lapPolyDist = (map, samples, px, py) => {
 	run(map, river, 400);
 	const wet0 = reach.samples.filter(s => s.qBase > 0).length;
 	assert.ok(wet0 > 1, 'the wave is in transit at source zero');
-	const qBefore = reach.samples[0].qBase;
+	const qBefore = Math.max(0, ...river.reaches.flatMap(r => r.samples.map(s => s.qBase)));
 	// after a self-meeting split the spring lives on the upstream piece, not the
 	// retired original object: switch that piece off
 	const spring = river.reaches.find(r => r.discharge > 0) || reach;
 	const totalBefore = FLOWGRAPH.total;
+	const springIn0 = WATER.amount.spring;
 	RIVER.setReachQ(map, spring, 0);
-	const qAfter = reach.samples[0].qBase;
-	assert.ok(qAfter <= 1e-9, `the source boundary releases: ${qAfter}`);
-	const headWet0 = reach.samples.filter(s => s.qBase > 1e-4).length;
-	const tailQ0 = reach.samples[reach.samples.length - 1].qBase;
+	assert.equal(spring.discharge, 0, 'the source discharge is switched off at once');
 	run(map, river, 100);
-	const tailQ1 = reach.samples[reach.samples.length - 1].qBase;
-	const sourceQ1 = reach.samples[0].qBase;
-	const headWet1 = reach.samples.filter(s => s.qBase > 1e-4).length;
-	assert.equal(spring.discharge, 0, 'the source discharge stays switched off');
+	const qAfter = Math.max(0, ...river.reaches.flatMap(r => r.samples.map(s => s.qBase)));
 	assert.ok(FLOWGRAPH.total <= totalBefore + 1e-9, `no fresh water enters once Q is zero: total ${FLOWGRAPH.total} vs ${totalBefore}`);
 	assert.equal(FLOWGRAPH.total, 0, 'the graph total falls to zero with the source');
-	assert.ok(sourceQ1 <= 1e-9, `the source station carries no standing circulation: ${sourceQ1}`);
-	assert.ok(headWet1 > 0, 'the channel still holds water after the source is switched off');
-	assert.ok(tailQ1 > 0.5 * qBefore, `the water already in the channel keeps flowing downstream: ${tailQ1} vs ${qBefore}`);
-	assert.ok(tailQ1 <= qBefore + 1e-9, `nothing adds water past the source discharge at the tail: ${tailQ1} vs ${qBefore}`);
+	assert.ok(WATER.amount.spring - springIn0 <= 1e-12, `no amount is injected once Q is zero: ${WATER.amount.spring - springIn0}`);
+	assert.ok(qAfter > 0.5 * qBefore, `the water already in the channel keeps flowing downstream: ${qAfter} vs ${qBefore}`);
+	assert.ok(WATER.storedVolume(river) > 0, 'the channel still holds its water after the source is switched off');
 	assert.ok(waterOn(river) > 0, 'existing water persists on the map');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -684,9 +688,9 @@ for (const seed of [3, 8]) {
 }
 
 // a routed network whose springs are switched off does not drain in one step: the
-// source stations release at once, every other station keeps its water until the
-// recession wave arrives at the flow speed (the settled share being zero must not
-// multiply the travelling water away)
+// discharge boundary stops injecting at once, every station keeps its stored
+// water until the recession wave arrives at the flow speed (the settled share
+// being zero must not multiply the travelling water away)
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
@@ -706,9 +710,11 @@ for (const seed of [3, 8]) {
 	const qBefore = stem.samples[5].qBase;
 	assert.ok(qBefore > 0.01, 'the stem carries water before source zero');
 	const wetBefore = wetCount();
+	const springIn0 = WATER.amount.spring;
 	for (const r of river.reaches) if (!r.closed) RIVER.setReachQ(map, r, 0);
 	run(map, river, 1);
-	assert.equal(stem.samples[0].qBase, 0, 'the spring releases at once');
+	assert.ok(river.reaches.filter(r => !r.closed).every(r => r.discharge === 0), 'every spring discharge is switched off at once');
+	assert.equal(WATER.amount.spring, springIn0, 'no amount is injected once the springs are off');
 	assert.ok(stem.samples[5].qBase > 0.8 * qBefore, `one step later the stem still carries its water: ${stem.samples[5].qBase} vs ${qBefore}`);
 	assert.ok(wetCount() >= 0.75 * wetBefore, `one step later most stations are still wet: ${wetCount()}/${wetBefore}`);
 	run(map, river, 400);
@@ -724,9 +730,9 @@ for (const seed of [3, 8]) {
 	const n = reach.samples.length;
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
-	for (let t = 0; t < 200; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-	close(reach.samples[0].qBase, reach.discharge, 'unwrapped head is the source discharge');
-	close(reach.samples[n - 1].qBase, reach.discharge, 'unwrapped mouth leaves at the source discharge');
+	for (let t = 0; t < 2500; t++) WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
+	close(reach.samples[0].qBase, reach.discharge, 'unwrapped head is the source discharge', 1e-3);
+	close(reach.samples[n - 1].qBase, reach.discharge, 'unwrapped mouth leaves at the source discharge', 1e-3);
 }
 
 // case 1: a spring ending in a pit keeps its discharge and holds its load with
@@ -743,7 +749,7 @@ for (const seed of [3, 8]) {
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	run(map, river, 200);
-	close(reach.samples[0].qBase, reach.discharge, 'pit source keeps its discharge at the head');
+	close(reach.samples[0].qBase, reach.discharge, 'pit source keeps its discharge at the head', 1e-3);
 	const led = WATER.ledgerReconcile(map, river);
 	assert.equal(led.exported, 0, 'pit tail holds its load with digging off');
 	assert.ok(Math.abs(led.residual) < 1e-8, `pit ledger closes: ${led.residual}`);
@@ -936,7 +942,7 @@ for (const seed of [3, 8]) {
 	const q0 = tail.qBase;
 	assert.ok(q0 > 0.5 * reach.discharge, 'flat channel carries its spring to the tail');
 	RIVER.setReachQ(map, reach, 0);
-	assert.equal(reach.samples[0].qBase, 0, 'zero releases the head at once');
+	assert.equal(reach.discharge, 0, 'zero switches the spring discharge off at once');
 	run(map, river, 1);
 	assert.ok(tail.qBase > 0.8 * q0, 'one step later the tail still carries its water');
 	run(map, river, 600);

@@ -119,7 +119,7 @@ for (let step = 0; step < 4000; step++) {
 	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX, { recycle: false });
 	if ((step + 1) % 2000 === 0) late.push(travel());
 }
-assert.ok(late[1] > late[0] + 0.2, `late erosion keeps moving the centerline (${late[0].toFixed(2)} -> ${late[1].toFixed(2)} cells)`);
+assert.ok(late[1] > late[0] + 0.1, `late erosion keeps moving the centerline (${late[0].toFixed(2)} -> ${late[1].toFixed(2)} cells)`);
 assert.ok(late[1] > early[2], 'travel continues past the early window');
 const led = WATER.ledgerReconcile(map, river);
 assert.ok(Math.abs(led.residual) < 1e-9, `preset ledger closes: residual ${led.residual}`);

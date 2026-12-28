@@ -180,6 +180,9 @@ function toggleSourceAt(w, px, py, fit) {
 	if (!cells || cells.length < 2) return;
 	const created = RIVER.create(map, cells);
 	const reach = created.reaches[0];
+	// a clicked-in source starts dry: its water arrives from the head as a wave, it is
+	// not seeded full along the traced channel
+	for (const s of reach.samples) { s.vol = 0; s.q = 0; s.qBase = 0; }
 	for (let i = 0; i < created.reaches.length; i++) river.reaches.push(created.reaches[i]);
 	WATER.seedSediment(created, APP.recycle ? 0 : LAW.SOURCE_SEDIMENT);
 	RIVER.setReachQ(map, reach, q);
@@ -303,6 +306,12 @@ function renderDataTab(force) {
 		html += `<div><b>Samples</b>${samplesN}</div>`;
 		html += `<div><b>Q in → out</b>${fmt(q0)} → ${fmt(qEnd)}</div>`;
 		html += `<div><b>Mean w / v</b>${samplesN ? fmt(wSum / samplesN) : '—'} / ${samplesN ? fmt(vSum / samplesN) : '—'}</div>`;
+		if (typeof WATER !== 'undefined' && WATER.amountReconcile) {
+			const amt = WATER.amountReconcile(river);
+			html += `<div><b>Water in/out</b>${fmt(amt.spring)} / ${fmt(amt.exported)}</div>`;
+			html += `<div><b>Water stored</b>${fmt(amt.stored)}</div>`;
+			html += `<div><b>Water residual</b>${fmt(amt.residual)}</div>`;
+		}
 		html += '</div>';
 	}
 

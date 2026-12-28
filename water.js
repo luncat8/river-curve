@@ -1,5 +1,5 @@
-// owns: step pipeline and the validated cross-section bank step
-// edit for: step order, sediment transport, shore rates
+// owns: step pipeline, stored water amount transport/ledger and the validated cross-section bank step
+// edit for: step order, amount transport, junction delivery, sediment transport, shore rates
 
 const WATER = {
 	// 8 halvings floor a candidate at dnMax/256; below that the step is not worth committing
@@ -8,8 +8,6 @@ const WATER = {
 	DN_MAX: 0.05,
 	// per-step centerline move cap (cells) on the smoothed displacement field
 	MIGRATION_CAP: 0.5,
-	// Kleitz-Seddon wide-channel Manning kinematic-wave celerity multiplier (c = 5/3 * v)
-	WAVE_CELERITY: 5 / 3,
 	// safety cap (cells / time unit) on what travels along a reach, so a tiny-width pinch cannot force huge CFL substeps
 	FLOW_SPEED_CAP: 10,
 	// reused across calls so sim steps allocate nothing
@@ -22,6 +20,9 @@ const WATER = {
 	celScratch: null,
 	// mass ledger: terrain0 + load0 is the closure baseline; recycled mass returns to a source, pending waits
 	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
+	// water amount ledger: springs in, genuine exits and vanished pools out; held water
+	// (pooled at a settled tail) stays stored in its station, counted in `held` as a flow
+	amount: { stored0: 0, spring: 0, exported: 0, pooled: 0, held: 0, moved: 0 },
 
 	MAX_CFL: 0.9,
 	// Transport floor for section length: bonded junction visits sit microscopically apart
@@ -68,7 +69,45 @@ const WATER = {
 		L.exported = 0;
 		L.recycled = 0;
 		L.pending = 0;
+		WATER.amountStart(river);
 		return L;
+	},
+
+	// stored water amount over all stations of all reaches (remnants carry none by design)
+	storedVolume(river) {
+		let sum = 0;
+		if (!river) return sum;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const samples = river.reaches[r].samples;
+			for (let i = 0; i < samples.length; i++) sum += samples[i].vol || 0;
+		}
+		return sum;
+	},
+
+	amountStart(river) {
+		const A = WATER.amount;
+		A.stored0 = WATER.storedVolume(river);
+		A.spring = 0;
+		A.exported = 0;
+		A.pooled = 0;
+		A.held = 0;
+		A.moved = 0;
+		return A;
+	},
+
+	// closure: spring inflow minus genuine exits and vanished pools equals the stored change
+	amountReconcile(river) {
+		const A = WATER.amount;
+		const stored = WATER.storedVolume(river);
+		return {
+			stored,
+			spring: A.spring,
+			exported: A.exported,
+			pooled: A.pooled,
+			held: A.held,
+			moved: A.moved,
+			residual: A.spring - A.exported - A.pooled - (stored - A.stored0),
+		};
 	},
 
 	// closure: terrain+reserve + suspended + pending + exported equals the baseline plus external input
@@ -135,74 +174,184 @@ const WATER = {
 		return exported;
 	},
 
-	// Upwind kinematic-wave transport of undipped discharge s.qBase from node 0 downstream.
-	// Uses max(c_{i-1}, c_i) at each interface (monotone, TVD, handles both flood waves entering
-	// dry stations and recession waves draining out) and exits immediately in steady state.
-	advectFlow(reach, dt) {
+	// Wave celerity at one station: the anchored-slope normal-flow celerity (LAW.celerity),
+	// capped so a pinch cannot force huge CFL substeps in advectVolume.
+	celerityAt(reach, s, sReach) {
+		const sRef = RIVER.sampleSlopeRef(s, s.qRef > 0 ? s.qRef : (s.q > 0 ? s.q : 0), reach.roughness, sReach);
+		return LAW.celerity(s.d, sRef, reach.roughness);
+	},
+
+	// Where water leaving this end lands: a station object to receive it, null to pool at
+	// the end station, or 'exit' for the one genuine way out (a free tail at the sink row
+	// of a plain map). A wrapped tail is never an exit; a periodic loop hands back to its head.
+	endTarget(map, river, reach, last) {
 		const samples = reach.samples;
 		const n = samples.length;
-		if (n < 2 || !(dt > 0)) return false;
-		let maxDiff = 0;
-		for (let i = 0; i < n; i++) {
-			const s = samples[i];
-			if (!(s.qBase >= 0)) s.qBase = s.q >= 0 ? s.q : 0;
-			if (i > 0 && !s.pin) {
-				const d = Math.abs(samples[i - 1].qBase - s.qBase);
-				if (d > maxDiff) maxDiff = d;
+		if (!n) return null;
+		const at = last ? n - 1 : 0;
+		const endS = samples[at];
+		if (river) {
+			const r = river.reaches.indexOf(reach);
+			const dock = reach.dock;
+			const hostIdx = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
+			const host = hostIdx >= 0 && hostIdx < river.reaches.length && hostIdx !== r ? river.reaches[hostIdx] : null;
+			// a dock across the seam still lands on the host station folded home; the graph's
+			// same-lap rule frames steady levels, amount simply crosses at the meeting point
+			if (host && host.samples.length > 1) {
+				return host.samples[FLOWGRAPH.landingStation(host.samples, endS)];
 			}
-		}
-		reach.qSeeded = true;
-		if (!(maxDiff > 1e-15)) return false;
-		let cel = WATER.celScratch;
-		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
-		const mult = WATER.WAVE_CELERITY;
-		const cap = WATER.FLOW_SPEED_CAP;
-		const sReach = typeof RIVER !== 'undefined' && RIVER.reachSlope ? RIVER.reachSlope(samples) : LAW.MIN_SLOPE;
-		let maxRate = 0;
-		for (let i = 0; i < n; i++) {
-			const s = samples[i];
-			let c = LAW.speed(s.qBase, s.w, s.d) * mult;
-			// wave celerity is dQ/dA, not particle speed: eroded excess width is a static area
-			// offset and only the reference width responds to Q, so the normal-flow velocity at
-			// the anchored slope stays finite as Q recedes instead of decaying with q/(w·d)
-			if (s.qBase > 0 && reach.roughness > 0 && s.d > 0 && typeof RIVER !== 'undefined' && RIVER.sampleSlopeRef) {
-				const sRef = RIVER.sampleSlopeRef(s, s.qRef > 0 ? s.qRef : s.qBase, reach.roughness, sReach);
-				const cw = mult * Math.pow(s.d, 2 / 3) * Math.sqrt(sRef) / reach.roughness;
-				if (cw > c) c = cw;
-			}
-			if (c > cap) c = cap;
-			cel[i] = c;
-			if (i > 0) {
-				const ci = cel[i - 1] > c ? cel[i - 1] : c;
-				if (ci > 0) {
-					const span = WATER.sectionLength(samples, i);
-					const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
-					const rate = ci / eff;
-					if (rate > maxRate) maxRate = rate;
+			const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
+			if (backAt) {
+				for (let h = 0; h < river.reaches.length; h++) {
+					const hs = river.reaches[h].samples;
+					const idx = hs.indexOf(backAt);
+					if (idx >= 0) return hs[idx];
 				}
 			}
+		} else if (reach.dock && ((last && RIVER.dockLast(reach.dock) >= 0) || (!last && RIVER.dockFirst(reach.dock) >= 0))) {
+			return null;
 		}
-		if (!(maxRate > 0)) return false;
-		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
-		const step = dt / steps;
-		for (let k = 0; k < steps; k++) {
-			for (let i = n - 1; i >= 1; i--) {
-				const prev = samples[i - 1];
-				const cur = samples[i];
-				if (cur.pin) continue;
-				const dq = prev.qBase - cur.qBase;
-				if (!dq) continue;
-				const ci = cel[i - 1] > cel[i] ? cel[i - 1] : cel[i];
-				if (!(ci > 0)) continue;
+		if (RIVER.isPeriodicLoop(map, reach)) return samples[last ? 0 : n - 1];
+		if (!last) return null;
+		if (reach.closed || reach.cutLast) return null;
+		if (!map) return null;
+		return RIVER.freeEndHolds(map, reach) ? null : 'exit';
+	},
+
+	// Finite-volume wave transport of stored amount: each station keeps vol, outflow is
+	// c·A·dt of it per substep (CFL-bounded, reverse order so arrivals do not depart twice).
+	// Boundary outflow is collected in volOutF/volOutL and handed on by deliverVolume;
+	// a pooling end suppresses its outflow so the water visibly stands at the tail.
+	advectVolume(map, river, reach, dt) {
+		const samples = reach.samples;
+		const n = samples.length;
+		reach.volOutF = 0;
+		reach.volOutL = 0;
+		reach.volToF = null;
+		reach.volToL = null;
+		if (n < 2 || !(dt > 0)) return 0;
+		CURVE.measureSpacing(samples);
+		const toF = WATER.endTarget(map, river, reach, false);
+		const toL = WATER.endTarget(map, river, reach, true);
+		reach.volToF = toF;
+		reach.volToL = toL;
+		const sReach = RIVER.reachSlope(samples);
+		let cel = WATER.celScratch;
+		if (!cel || cel.length < n) cel = WATER.celScratch = new Float64Array(n);
+		let maxRate = 0;
+		for (let i = 0; i < n; i++) {
+			const c = WATER.celerityAt(reach, samples[i], sReach);
+			cel[i] = c;
+			if (c > 0) {
 				const span = WATER.sectionLength(samples, i);
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
-				const frac = ci * step / eff;
-				cur.qBase += dq * (frac < 1 ? frac : 1);
+				const rate = c / eff;
+				if (rate > maxRate) maxRate = rate;
 			}
 		}
-		if (typeof RIVER !== 'undefined') RIVER.applyReachFlow(reach, true);
-		LAW.updateReach(reach);
-		return true;
+		if (!(maxRate > 0)) return 0;
+		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
+		const step = dt / steps;
+		const A = WATER.amount;
+		for (let k = 0; k < steps; k++) {
+			for (let i = n - 1; i >= 0; i--) {
+				const a = samples[i];
+				if (!(a.vol > 0)) continue;
+				const back = a.back;
+				const span = WATER.sectionLength(samples, i);
+				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+				let frac = cel[i] * step / eff;
+				if (!(frac > 0)) continue;
+				if (frac > 1) frac = 1;
+				if (back && i === 0 && toF === null) { A.held += a.vol * frac; continue; }
+				if (!back && i === n - 1 && toL === null) { A.held += a.vol * frac; continue; }
+				const mass = a.vol * frac;
+				a.vol -= mass;
+				A.moved += mass;
+				if (back) {
+					if (i > 0) samples[i - 1].vol += mass;
+					else reach.volOutF += mass;
+				} else if (i + 1 < n) samples[i + 1].vol += mass;
+				else reach.volOutL += mass;
+			}
+		}
+		return reach.volOutF + reach.volOutL;
+	},
+
+	// Hand each boundary outflow to its resolved end: into the receiving station's stored
+	// amount, back to the end station when it pools, or out of the world at a genuine exit.
+	deliverVolume(reach) {
+		const samples = reach.samples;
+		if (!samples.length) return;
+		const A = WATER.amount;
+		if (reach.volOutL > 0) {
+			const to = reach.volToL;
+			if (to === 'exit') A.exported += reach.volOutL;
+			else if (to) to.vol += reach.volOutL;
+			else samples[samples.length - 1].vol += reach.volOutL;
+			reach.volOutL = 0;
+		}
+		if (reach.volOutF > 0) {
+			const to = reach.volToF;
+			if (to === 'exit') A.exported += reach.volOutF;
+			else if (to) to.vol += reach.volOutF;
+			else samples[0].vol += reach.volOutF;
+			reach.volOutF = 0;
+		}
+	},
+
+	// Springs inject amount at the head station: Q·dt per step. Switching a source off
+	// stops the inflow; the stored water already in the channel flows on by transport.
+	injectSources(river, dt) {
+		if (!(dt > 0)) return;
+		for (let r = 0; r < river.reaches.length; r++) {
+			const reach = river.reaches[r];
+			if (!reach.discharge || reach.discharge <= 0 || !FLOWGRAPH.isSpring(reach)) continue;
+			const head = reach.samples[WATER.sourceIndex(reach)];
+			if (!head) continue;
+			const amt = reach.discharge * dt;
+			head.vol += amt;
+			head.volLive = true;
+			WATER.amount.spring += amt;
+		}
+	},
+
+	// A docked mouth takes its graph share of what leaves its landing station this step:
+	// fraction = the mouth edge's solved share of the node's outflow (persisted by
+	// FLOWGRAPH.route while springs are live, standing while a pulse is in transit).
+	divertVolume(river, reach, dt) {
+		const dock = reach.dock;
+		const samples = reach.samples;
+		if (!dock || !river || samples.length < 2) return;
+		const head = samples[0];
+		const tail = samples[samples.length - 1];
+		const hf = RIVER.dockFirst(dock);
+		const hl = RIVER.dockLast(dock);
+		if (hf >= 0 && hf < river.reaches.length && !head.back && head.divertFrac > 0) {
+			WATER.divertVol(river.reaches[hf], head, head.divertFrac, dt);
+		}
+		if (hl >= 0 && hl < river.reaches.length && tail.back && tail.divertFrac > 0) {
+			WATER.divertVol(river.reaches[hl], tail, tail.divertFrac, dt);
+		}
+	},
+
+	divertVol(host, mouth, frac, dt) {
+		if (!host || !(frac > 0) || !(dt > 0) || host.samples.length < 2) return;
+		const at = FLOWGRAPH.landingStation(host.samples, mouth);
+		const src = host.samples[at];
+		if (!src || !(src.vol > 0)) return;
+		const c = WATER.celerityAt(host, src, RIVER.reachSlope(host.samples));
+		const span = Math.max(WATER.sectionLength(host.samples, at), WATER.MIN_SPAN);
+		// Host transport will move fraction F of what remains this step, so the divert
+		// rate κ must satisfy κ/(κ+F·(1−κ)) = frac: κ = F·frac/(1−frac+F·frac), with F
+		// the compounded fraction transport would move. Plain frac·F would double-count
+		// the outflow and give the mouth only frac/(1+frac) of it.
+		const F = 1 - Math.exp(-c * dt / span);
+		let amt = src.vol * (F * frac / (1 - frac + F * frac));
+		if (!(amt > 0)) return;
+		if (amt > src.vol) amt = src.vol;
+		src.vol -= amt;
+		mouth.vol += amt;
 	},
 
 	// One section's validated sweep: budget meets local material plus one flow-column
@@ -504,23 +653,17 @@ const WATER = {
 		return out;
 	},
 
-	// width state from measured visible cut and fill: Δw = dwL + dwR (over depth × span); the
-	// geometric dn pair stays the centerline/migration input
+	// Bank cut/fill moves the carved bed width (Δw = dwL + dwR over depth × span). Wet width
+	// is the stored amount's own width and does not answer to the sweep; dry width is the bed.
 	applyWidth(reach) {
 		const samples = reach.samples;
 		for (let i = 0; i < samples.length; i++) {
 			const sample = samples[i];
 			const delta = (sample.dwL || 0) + (sample.dwR || 0);
 			if (!delta) continue;
-			sample.wExcess += delta;
 			if (sample.bed > 0) sample.bed = Math.max(0, sample.bed + delta);
-			const w = sample.wRef + sample.wExcess;
-			if (w > 0) {
-				sample.w = w;
-			} else {
-				sample.wExcess = -sample.wRef;
-				sample.w = 0;
-			}
+			sample.wExcess = sample.bed - sample.wRef;
+			if (!(sample.vol > 0) && sample.bed > 0) sample.w = sample.bed;
 		}
 		return reach;
 	},
@@ -694,7 +837,7 @@ const WATER = {
 
 	// one reach step: refresh live metrics → erode outer footprint → deposit inner footprint → advect → book export
 	// deposition precedes advection so the locally eroded load can feed the same section's bar; the sink sees post-step load
-	stepReach(map, reach, dt, dnMax, options) {
+	stepReach(map, reach, dt, dnMax, options, river) {
 		const opts = options || WATER.defaults;
 		const out = WATER.stepResult;
 		out.eroded = 0;
@@ -703,10 +846,11 @@ const WATER = {
 		out.recycled = 0;
 		out.rejected = 0;
 		out.moved = 0;
-		// a routed reach answers its width to the discharge the junction gives it, so a
-		// leftover running on its share reads as water and not as a dimmed ghost
-		RIVER.refresh(map, reach, reach.routeQ !== undefined);
-		if (!WATER.advectFlow(reach, dt)) LAW.updateReach(reach);
+		RIVER.refresh(map, reach, true);
+		WATER.advectVolume(map, river, reach, dt);
+		WATER.deliverVolume(reach);
+		// no second applyReachFlow here: refresh already derived q from the pre-transport
+		// amount; re-deriving after transport would report the drained volume downstream
 		const samples = reach.samples;
 		WATER.holdBed(samples, dt);
 		for (let i = 0; i < samples.length; i++) {
@@ -844,10 +988,14 @@ const WATER = {
 		// at a mouth splits by that share before anything moves
 		RIVER.ensureWrap(map, river);
 		FLOWGRAPH.route(map, river);
+		WATER.injectSources(river, dt);
+		// junction inflow before any transport: every mouth takes its share of its landing
+		// station's outflow, so hosts then transport only what the mouths left behind
+		for (let r = 0; r < river.reaches.length; r++) WATER.divertVolume(river, river.reaches[r], dt);
 		WATER.divertInlets(river, dt);
 		if (options && options.recycle) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
-			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options);
+			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options, river);
 			out.eroded += step.eroded;
 			out.deposited += step.deposited;
 			out.exported += step.exported;
@@ -879,19 +1027,27 @@ const WATER = {
 			if (!dock || !(routeQ > 0 || tailIn > 0)) continue;
 			const head = samples[0];
 			const tail = samples[samples.length - 1];
-			if (!head.back) WATER.divert(reaches[RIVER.dockFirst(dock)], head, routeQ, dt);
-			if (tailIn > 0) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tailIn, dt);
+			if (!head.back && head.divertFrac > 0) WATER.divert(reaches[RIVER.dockFirst(dock)], head, head.divertFrac, dt);
+			if (tailIn > 0 && tail.divertFrac > 0) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tail.divertFrac, dt);
 		}
 		return river;
 	},
 
-	divert(host, mouth, q, dt) {
-		if (!host || !(q > 0) || !(host.samples.length > 1)) return;
+	// sediment leaves a junction with the water: the mouth takes its routed share of the
+	// landing station's load outflow. Parcel transport then moves fraction f of what is
+	// left, so the divert rate κ must satisfy κ/(κ+f·(1−κ)) = frac, giving
+	// κ = f·frac/(1−frac+f·frac) — the old speed-ratio split in stored-volume terms.
+	divert(host, mouth, frac, dt) {
+		if (!host || !(frac > 0) || !(dt > 0) || !(host.samples.length > 1)) return;
 		const at = FLOWGRAPH.landingStation(host.samples, mouth);
 		const src = host.samples[at];
-		const speed = Math.min(LAW.speed(q, src.w, src.d), WATER.FLOW_SPEED_CAP);
+		if (!src || !(src.load > 0)) return;
+		const speed = Math.min(src.speed, WATER.FLOW_SPEED_CAP);
 		const span = Math.max(WATER.sectionLength(host.samples, at), WATER.MIN_SPAN);
-		const cut = src.load * Math.min(1, speed * dt / span);
+		const f = 1 - Math.exp(-speed * dt / span);
+		if (!(f > 0)) return;
+		const cut = src.load * (f * frac / (1 - frac + f * frac));
+		if (!(cut > 0)) return;
 		src.load -= cut;
 		mouth.load += cut;
 	},

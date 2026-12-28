@@ -44,7 +44,7 @@ function water() {
 			const st = s[i];
 			const ds = WATER.sectionLength(s, i);
 			const q = st.qBase >= 0 ? st.qBase : st.q;
-			sum.stor += st.w * st.d * ds;
+			sum.stor += st.vol || 0;
 			sum.flux += Math.max(0, q) * ds;
 			sum.len += ds;
 			if (q > 1e-6) sum.wet += ds;
@@ -71,8 +71,9 @@ function line(tag, step) {
 	const w = water();
 	const l = laps();
 	const rec = WATER.ledgerReconcile(map, river);
+	const amt = WATER.amountReconcile(river);
 	const springHot = spring();
-	return `t=${step} ${tag} reaches=${river.reaches.length} st=${w.stations} wt=${w.wet.toFixed(2)} len=${w.len.toFixed(1)} stor=${w.stor.toFixed(4)} flux=${w.flux.toFixed(5)} maxW=${w.maxW.toFixed(2)} maxQ=${w.maxQ.toFixed(4)} gTot=${FLOWGRAPH.total.toFixed(5)} gLost=${FLOWGRAPH.lost.toFixed(4)} springQ=${springHot ? springHot.discharge.toFixed(4) : 'none'} y=[${l.lo.toFixed(1)},${l.hi.toFixed(1)}] lap=${l.laps} span=[${MAP.lapOf(map, l.lo)},${MAP.lapOf(map, l.hi)}] massRes=${rec.residual.toExponential(2)} edgeX=${rec.exported.toFixed(4)}`;
+	return `t=${step} ${tag} reaches=${river.reaches.length} st=${w.stations} wt=${w.wet.toFixed(2)} len=${w.len.toFixed(1)} stor=${w.stor.toFixed(4)} flux=${w.flux.toFixed(5)} maxW=${w.maxW.toFixed(2)} maxQ=${w.maxQ.toFixed(4)} gTot=${FLOWGRAPH.total.toFixed(5)} gLost=${FLOWGRAPH.lost.toFixed(4)} springQ=${springHot ? springHot.discharge.toFixed(4) : 'none'} y=[${l.lo.toFixed(1)},${l.hi.toFixed(1)}] lap=${l.laps} span=[${MAP.lapOf(map, l.lo)},${MAP.lapOf(map, l.hi)}] massRes=${rec.residual.toExponential(2)} edgeX=${rec.exported.toFixed(4)} amtRes=${amt.residual.toExponential(2)} amtIn=${amt.spring.toFixed(3)} amtOut=${amt.exported.toFixed(3)} amtHeld=${amt.held.toFixed(3)}`
 }
 
 function setQ(v) {

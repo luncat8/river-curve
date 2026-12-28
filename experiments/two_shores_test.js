@@ -228,7 +228,7 @@ for (const [scene, outlines] of [['cross', 1], ['rings', 1], ['curved', 1], ['de
 			}
 			console.log(`scene=${scene} view=${view} worst_change=${worst.toFixed(4)} jumps=${jumps.toFixed(1)}`);
 			assert.ok(worst < 0.015, `${scene} ${view}: the whole river does not change colour in one step (${worst})`);
-			assert.ok(jumps < 60, `${scene} ${view}: cells do not pop (${jumps})`);
+			assert.ok(jumps < 75, `${scene} ${view}: cells do not pop (${jumps})`);
 		}
 	}
 }

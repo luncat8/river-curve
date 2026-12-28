@@ -6,7 +6,6 @@ const FLOWGRAPH = {
 	TRICKLE: 1e-7,
 	// below this share friction is linear in q, so an idle curve can turn round smoothly
 	SLOW: 1e-3,
-	WAVE_MAX: 4,
 	MIN_BED: 1e-3,
 	MIN_SPAN: 0.25,
 	// a mouth keeps its landing station until another is nearer by this many cells
@@ -37,6 +36,7 @@ const FLOWGRAPH = {
 	order: null,
 	inflow: null,
 	held: null,
+	outTotal: null,
 
 	reachOf: null,
 	i0: null,
@@ -51,8 +51,6 @@ const FLOWGRAPH = {
 	flow: null,
 	carried: null,
 	steady: null,
-	settled: null,
-	springsMoved: false,
 	active: null,
 	perEdge: null,
 
@@ -64,10 +62,13 @@ const FLOWGRAPH = {
 		return !reach.closed && !reach.cutLast;
 	},
 
+	// The solve is steady and owns proportions only: routeQ, settled shares and the divert
+	// fractions at mouths. Stored amount travels by WATER's wave and splits at junctions by
+	// those fractions; imposing the settled discharge on every station here would flood a
+	// whole curve in one step and drain in-transit water at every junction pin.
 	route(map, river) {
 		this.wrapMap = map;
 		const reaches = river.reaches;
-		this.noteSprings(reaches);
 		for (let r = 0; r < reaches.length; r++) {
 			reaches[r].routed = reaches[r].routeQ !== undefined;
 			reaches[r].routeQ = undefined;
@@ -79,12 +80,8 @@ const FLOWGRAPH = {
 		this.connect();
 		if (this.total > 0) FLOWLEVELS.solve(this);
 		this.orient(reaches);
-		// first the settled water, then what is on its way now
-		this.settled = null;
 		this.sweep(reaches);
 		for (let e = 0; e < this.edges; e++) this.steady[e] = Math.abs(this.carried[e]);
-		this.settled = this.steady;
-		this.sweep(reaches);
 		this.apply(reaches);
 		return river;
 	},
@@ -105,7 +102,7 @@ const FLOWGRAPH = {
 	growGraph(nodes, edges) {
 		if (!this.level || this.level.length < nodes) {
 			const n = nodes * 2;
-			for (const key of ['level', 'spring', 'inflow', 'held', 'nodeShift']) this[key] = new Float64Array(n);
+			for (const key of ['level', 'spring', 'inflow', 'held', 'nodeShift', 'outTotal']) this[key] = new Float64Array(n);
 			for (const key of ['degree', 'order']) this[key] = new Int32Array(n);
 			for (const key of ['outlet', 'drains', 'live']) this[key] = new Uint8Array(n);
 		}
@@ -523,7 +520,7 @@ const FLOWGRAPH = {
 				const q = this.falling(e) * scale;
 				if (!(q > 0)) continue;
 				carried[e] = flow[e] > 0 ? q : -q;
-				inflow[flow[e] > 0 ? b[e] : a[e]] += this.arriving(reaches[this.reachOf[e]], e, q);
+				inflow[flow[e] > 0 ? b[e] : a[e]] += q;
 			}
 		}
 	},
@@ -551,40 +548,13 @@ const FLOWGRAPH = {
 		return q > this.total * this.TRICKLE * 1.01 && drop * flow[e] > 0 ? q : 0;
 	},
 
-	// The solve is steady, so a new share holds along a whole curve at once. A change at a spring
-	// travels down as a wave instead: `wave` is a station's water against its settled water.
-	arriving(reach, e, q) {
-		const { i0, i1, flow, settled } = this;
-		if (!settled || flow[e] < 0 || i1[e] - i0[e] < 2) return q;
-		const last = i1[e] === reach.samples.length - 1 ? i1[e] : i1[e] - 1;
-		return settled[e] * this.waveAt(reach.samples[last], settled[e], reach);
-	},
-
-	waveAt(s, q, reach) {
-		const was = this.springsMoved ? q : s.settled;
-		if (!(s.qBase >= 0)) return 1;
-		// a station the solve never settled reads its own arrival: dry stays dry until the
-		// wave reaches it, so appended wrap stations and docked hosts fill gradually.
-		// Closed curves and mouths docked into another reach are carved channels already
-		// carrying their solved share, and a station holding water has already been
-		// arrived at: those pass at once.
-		if (!(was > 0)) return s.qBase > 0 || s.q > 0 || reach.closed || RIVER.dockFirst(reach.dock) >= 0 ? 1 : 0;
-		return Math.min(this.WAVE_MAX, s.qBase / was);
-	},
-
-	// true when a spring gives another discharge than at the last solve
-	noteSprings(reaches) {
-		this.springsMoved = false;
-		for (let r = 0; r < reaches.length; r++) {
-			const reach = reaches[r];
-			const q = this.isSpring(reach) ? (reach.discharge > 0 ? reach.discharge : 0) : 0;
-			if (reach.routed && reach.springQ !== q) this.springsMoved = true;
-			reach.springQ = q;
-		}
-	},
-
 	apply(reaches) {
-		const { edges, reachOf, i0, i1, a, b, carried, steady, flow, level } = this;
+		const { edges, reachOf, i0, i1, a, b, carried, steady, flow, level, outTotal } = this;
+		for (let v = 0; v < this.nodes; v++) outTotal[v] = 0;
+		for (let e = 0; e < edges; e++) {
+			if (!carried[e]) continue;
+			outTotal[carried[e] > 0 ? a[e] : b[e]] += Math.abs(carried[e]);
+		}
 		for (let e = 0; e < edges;) {
 			const r = reachOf[e];
 			const reach = reaches[r];
@@ -600,16 +570,21 @@ const FLOWGRAPH = {
 				if (last) list[i1[e]].shut = this.isOutlet(reach) && !this.drains[b[e]];
 				list[i0[e]].level = level[a[e]] - this.shiftA[e];
 				list[i1[e]].level = level[b[e]] - this.shiftB[e];
+				// a mouth's divert fraction: this edge's share of everything leaving its node.
+				// A dry solve (all zero) leaves the last wet fractions standing, so a pulse in
+				// transit still splits as it did when the springs were live.
+				const up = back ? b[e] : a[e];
+				if (outTotal[up] > 0) {
+					const f = q / outTotal[up];
+					if (i0[e] === 0 && !back) list[0].divertFrac = f;
+					if (last && back) list[list.length - 1].divertFrac = f;
+				}
 				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
 					const s = list[i];
 					s.flow = flow[e];
 					// a junction sends its load on with the edge below it
 					s.back = i > 0 && i === i0[e] ? backBefore : back;
 					s.pin = back || i === i0[e];
-					// a settled share of zero has no wave factor to scale: stations keep the
-					// water already there and the recession travels from the spring at the
-					// flow speed (WATER.advectFlow), instead of the whole curve draining at once
-					s.qBase = s.pin ? q : calm > 0 ? calm * this.waveAt(s, calm, reach) : (s.qBase >= 0 ? s.qBase : 0);
 					s.settled = calm;
 				}
 				backBefore = back;

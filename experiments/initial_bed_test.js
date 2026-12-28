@@ -132,7 +132,8 @@ for (const sample of samples) {
 	assert.ok(Number.isFinite(sample.speed), 'speed finite');
 	const ref = LAW.referenceWidth(sample.q, sample.d, sample.slope, reach.roughness);
 	close(sample.wRef, ref, 'w_ref from local slope');
-	close(sample.w, sample.wRef + sample.wExcess, 'width splits into reference plus excess');
+	close(sample.wExcess, sample.bed - sample.wRef, 'excess is carved bed beyond the reference');
+	assert.ok(sample.vol > 0, 'boot channel stands full of stored amount');
 	assert.ok(sample.w > 0, 'boot width positive');
 }
 const sp = RIVER.SAMPLE_SPACING;
@@ -177,14 +178,16 @@ for (let i = 2; i < samples.length - 2; i += 5) {
 }
 assert.ok(checked > 3, 'interior footprint strips were checked');
 
-// tilt change updates the live waterline/slope/reference; eroded excess survives the reference delta
+// tilt change updates the live waterline/slope; the carved bed and the stored amount survive it
 const before = samples[10];
 const excess0 = 2.5;
-before.w = before.wRef + excess0;
+before.bed = before.wRef + excess0;
 before.wExcess = excess0;
+const wet0 = before.w;
 RIVER.setTilt(map, reach, 0.1);
-close(samples[10].wExcess, excess0, 'eroded excess kept through tilt change');
-close(samples[10].w, samples[10].wRef + excess0, 'wet width follows reference plus excess');
+close(samples[10].bed, before.bed, 'carved bed kept through tilt change');
+close(samples[10].wExcess, samples[10].bed - samples[10].wRef, 'excess stays bed beyond the reference');
+close(samples[10].w, wet0, 'wet width is the stored amount, untouched by tilt');
 MAP.generate(map, 7, 0.1);
 map.tilt = 0.05;
 const again = RIVER.create(map, BED.generate(map, 64, 0, 6));

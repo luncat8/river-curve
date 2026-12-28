@@ -518,18 +518,19 @@ const assertSettled = (river, label) => {
 	assert.ok(dGuard < 1e-6, `circle kink guard zeroes hexagon kink move (${dGuard})`);
 	assert.ok(dRaw > 0.05, `unguarded hexagon implodes (${dRaw})`);
 
-	// 10e) WIDTH_SEED_BLEND eases birth width down instead of snapping in 1 step
+	// 10e) a hand-seeded discharge converts once to stored amount; birth width is the
+	// amount-derived normal width from then on (the prescribed-q WIDTH_SEED_BLEND
+	// easing is gone — amount arrival shapes birth width now)
 	const ease = mkReach([[20, 20], [30, 30], [40, 40], [50, 50]]);
 	ease.closed = true;
 	ease.routeQ = 0.002;
 	ease.samples.forEach(s => { s.w = 6; s.wRef = 6; });
-	const prevBlend = RIVER.WIDTH_SEED_BLEND;
-	RIVER.WIDTH_SEED_BLEND = 0.1;
 	RIVER.refresh(map, ease, true);
 	const w1 = ease.samples[1].w;
-	assert.ok(w1 < 6 && w1 > 4, `birth width eased smoothly instead of snapping (${w1})`);
-	assert.ok(!ease.widthSeeded, 'widthSeeded waits until eased near reference');
-	RIVER.WIDTH_SEED_BLEND = prevBlend;
+	assert.ok(w1 < 6 && w1 > 0, `birth width follows stored amount, not the hand-set width (${w1})`);
+	assert.ok(ease.samples[1].vol > 0, 'hand-seeded discharge converted to stored amount');
+	RIVER.refresh(map, ease, true);
+	assert.equal(ease.samples[1].w, w1, 'amount-derived width is stable across refresh');
 
 	// 10f) findCrossReachWeld ignores a bridge reach whose endpoints sit on two different reaches
 	const ra = mkReach([[10, 20], [30, 20], [50, 20]]);

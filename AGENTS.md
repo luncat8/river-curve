@@ -52,12 +52,12 @@ getObj().data().action()
 
 - keep this map updated when ownership changes:
 	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
-	law.js     — owns the law constants (`REF_DISCHARGE`) and the rates of one section (`flowScale`, `capacity`, `saturation`, `erosionDrive`, `depositionBudget`). edit for rate formulas, thresholds, turn damping.
+	law.js     — owns the law constants (`REF_DISCHARGE`) and the rates of one section (`flowScale`, `capacity`, `saturation`, `erosionDrive`, `depositionBudget`, `celerity`). edit for rate formulas, thresholds, turn damping.
 	bed.js     — owns the connection-map minimum path, the monotone initial channel dig and the geometric scene path builders (cross, rings). edit for path search rules, grade floor, channel band width, scene shapes.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	flow_levels.js — owns node levels of the central-line flow graph: Manning resistance over the heightmap, Newton solve. edit for channel resistance, solver limits.
-	flow_graph.js — owns the water split between connected central-line reaches: junction graph, downhill sweep, spring waves, results on reaches. edit for junction rules, which curves can carry water.
-	water.js   — owns the step pipeline, the central-line solver, erosion/deposition and centerline migration. edit for step order, hydraulics, solver modes, shore rates.
+	flow_graph.js — owns the water split between connected central-line reaches: junction graph, downhill sweep, steady shares and mouth divert fractions on reaches (never station discharge — amount rides `vol`). edit for junction rules, which curves can carry water.
+	water.js   — owns the step pipeline, stored-amount transport (`advectVolume`) and the water ledger, erosion/deposition and centerline migration. edit for step order, hydraulics, amount delivery at ends, shore rates.
 	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.
 	shores.js  — owns shores as closed directed loops (water on the left): node pool, contour seed, contact/reconnect, crossing repair, spacing, loop cleanup. edit for contact rules, spacing band, seeding.
 	shore_solver.js — owns the linear solver for the water level (flow-ordered Cholesky, tile solve, conjugate gradients). edit for tolerance, preconditioner.
@@ -67,7 +67,7 @@ getObj().data().action()
 	two_shores.js — owns the two-shores step: springs, bank forces, mass ledger. edit for what moves a shore and step order.
 	shore_metrics.js — owns the numbers behind the Two shores river views: per water cell, per bank, their scale, captions, data-tab figures. edit for what a view means and how its scale moves.
 	shore_view.js — owns drawing of those views: coloured water, bank bands, outlines, hover rows, old-bed tint. edit for how they look.
-	river.js   — owns central-line reaches, live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
+	river.js   — owns central-line reaches, stored amount per station (`vol` → derived `q`/`w` in `applyReachFlow`), live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
 	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), centerline bank ribbons, overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip.

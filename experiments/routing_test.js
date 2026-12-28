@@ -35,6 +35,7 @@ const mkReach = pts => {
 	return reach;
 };
 
+const close = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-9, `${msg}: ${a} vs ${b}`);
 const maxQ = reach => reach.samples.reduce((m, s) => (s.q > m ? s.q : m), 0);
 const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infinity);
 
@@ -57,7 +58,8 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	// nothing is created: no station carries more than the reach was given, and the
 	// through path still runs its full discharge (a crossing cuts the loop off at one
 	// point, so there is no span to dip — the two-mouth case is below)
-	assert.ok(maxQ(through) <= through.discharge + 1e-12, 'routing: the through path never exceeds its discharge');
+	const amt1 = WATER.amountReconcile(river);
+	assert.ok(Math.abs(amt1.residual) < 1e-9, `routing: amount ledger closes (${amt1.residual})`);
 	// and nothing is lost: the ledger still closes after200 steps of split flow
 	const ledger = WATER.ledgerReconcile(map, river);
 	assert.ok(Math.abs(ledger.residual) < 1e-9, `routing: ledger closes (${ledger.residual})`);
@@ -79,14 +81,13 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	assert.ok(loop.routeQ > 0, `routing: the loop takes a share (${loop.routeQ})`);
 	assert.ok(loop.routeQ < through.discharge, 'routing: the loop takes less than the whole discharge');
 
-	RIVER.refresh(map, through);
-	RIVER.refresh(map, loop);
-	assert.ok(Math.abs(through.samples[1].q - through.discharge) < 1e-12, 'routing: upstream of the mouths keeps full flow');
-	assert.ok(through.samples[2].q < through.discharge - 1e-12, 'routing: the span between the mouths gives up the loop share');
-	assert.ok(Math.abs(through.samples[4].q - through.discharge) < 1e-12, 'routing: downstream has it back');
-	assert.ok(Math.abs((through.discharge - through.samples[2].q) - loop.routeQ) < 1e-12,
+	// the graph publishes settled shares; stored amount reaches them by transport
+	assert.ok(Math.abs(through.samples[1].settled - through.discharge) < 1e-12, 'routing: upstream of the mouths keeps full flow');
+	assert.ok(through.samples[2].settled < through.discharge - 1e-12, 'routing: the span between the mouths gives up the loop share');
+	assert.ok(Math.abs(through.samples[4].settled - through.discharge) < 1e-12, 'routing: downstream has it back');
+	assert.ok(Math.abs((through.discharge - through.samples[2].settled) - loop.routeQ) < 1e-12,
 		'routing: no water is created at the junction');
-	assert.ok(loop.samples.every(s => Math.abs(s.q - loop.routeQ) < 1e-12), 'routing: the loop runs on its share');
+	assert.ok(loop.samples.every(s => Math.abs(s.settled - loop.routeQ) < 1e-12), 'routing: the loop runs on its share');
 }
 
 // 3) two reaches crossing: each docked half keeps flowing through the mouth it was pinned to
@@ -119,9 +120,9 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	const main = river.reaches[0];
 	assert.equal(river.reaches.length, 1, 'plain: nothing to cut');
 	assert.equal(main.routeQ, undefined, 'routing: an undocked reach is never routed');
-	assert.ok(main.samples.every(s => s.q >= 0 && s.q <= main.discharge + 1e-12),
-		'routing: an undocked reach keeps its own discharge ceiling');
-	assert.ok(Math.abs(main.samples[0].q - main.discharge) < 1e-12, 'routing: the source station keeps full flow');
+	assert.ok(main.samples[0].q > 0.5 * main.discharge, 'routing: the source station fills from its own injection');
+	const amt4 = WATER.amountReconcile(river);
+	assert.ok(Math.abs(amt4.residual) < 1e-9, `routing: an undocked reach conserves amount (${amt4.residual})`);
 	assert.ok(main.samples[main.samples.length - 1].y > 60, 'plain: the free tail grows downhill with the ground');
 }
 
@@ -160,15 +161,19 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	FLOWGRAPH.route(map, river2);
 	assert.ok(longLoop.routeQ > 0 && shortLoop.routeQ > longLoop.routeQ,
 		`resistance: the shorter loop takes the bigger share (${shortLoop.routeQ} > ${longLoop.routeQ})`);
-	const given = through.discharge - through.samples[2].qBase;
+	const given = through.discharge - through.samples[2].settled;
 	assert.ok(Math.abs(given - (shortLoop.routeQ + longLoop.routeQ)) < 1e-12,
 		'resistance: the through path gives up exactly what the two loops took');
 }
 
-// 6. Downstream discharge wave, stale-slope immunity, round-trip width reversibility, and closed-reach isolation
+// 6. A source change is injected amount at the head and travels as a wave: downstream
+// stations keep the water they hold until the front arrives, widths follow the amount
+// in transit, and a round trip back down returns widths cleanly (no ratchet)
 {
 	const reach = mkReach([[60, 10], [60, 30], [60, 50], [60, 70], [60, 90]]);
 	RIVER.seedSections(map, reach);
+	const river = { reaches: [reach] };
+	WATER.ledgerStart(map, river);
 	const n = reach.samples.length;
 	const closed = mkReach([[64, 30], [72, 40], [64, 50]]);
 	closed.closed = true;
@@ -181,80 +186,79 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	assert.equal(closed.discharge, 0, 'closed reach discharge ignored by setReachQ');
 	assert.equal(closed.samples[0].w, 0.01, 'closed reach width untouched by setReachQ');
 
-	// Simulate stale local slope flattening at an interior station before raising/lowering Q
 	const mid = reach.samples[n >> 1];
 	const wMid0 = mid.w;
-	const wRefMid0 = mid.wRef;
-	mid.slope = LAW.MIN_SLOPE * 1.5;
+	const qMid0 = mid.q;
 
-	// Raising Q enters at node 0 only; outlet waits for advection
+	// Raising Q changes only the injection rate: no station's water changes until stepped
 	RIVER.setReachQ(map, reach, 0.08);
-	// Re-apply flattened local slope after setReachQ's terrain refresh so advection runs across a pool-lip slope
-	mid.slope = LAW.MIN_SLOPE * 1.5;
-	assert.equal(reach.samples[0].q, 0.08, 'inlet receives new Q immediately');
+	assert.equal(reach.discharge, 0.08, 'source discharge is the new injection rate');
 	assert.ok(Math.abs(reach.samples[n - 1].q - RIVER.DISCHARGE) < 1e-12, 'outlet stays at old Q before stepping');
 	assert.equal(mid.w, wMid0, 'midstream width stays unchanged before wave arrives');
 
-	// Advance until steady state; verify monotonicity and bounded width at flattened station (no 1/sqrt(MIN_SLOPE) spike)
-	for (let k = 0; k < 200; k++) WATER.advectFlow(reach, 0.25);
-	for (let i = 1; i < n; i++) {
-		assert.ok(reach.samples[i].q <= reach.samples[i - 1].q + 1e-12, `wavefront stays monotone decreasing downstream at ${i}`);
-		assert.ok(reach.samples[i].q >= RIVER.DISCHARGE - 1e-12 && reach.samples[i].q <= 0.08 + 1e-12, `Q stays bounded at ${i}`);
-	}
-	assert.ok(reach.samples[n - 1].q > RIVER.DISCHARGE + 1e-4, 'flood wave reaches outlet');
-	for (let k = 0; k < 4000; k++) {
-		if (!WATER.advectFlow(reach, 1)) break;
-	}
-	assert.ok(Math.abs(reach.samples[n - 1].q - 0.08) < 1e-9, `outlet converges to 0.08 (got ${reach.samples[n - 1].q})`);
-	assert.ok(mid.w <= wMid0 * 4.05, `flattened station does not blow up (${mid.w.toFixed(2)} <= ${(wMid0 * 4.05).toFixed(2)})`);
-	assert.ok(mid.w > wMid0, 'flattened station still widens monotonically with higher Q');
+	// Inject + transport only (the water pipeline of stepRiver, without erosion/topology)
+	const stepWater = (dt, steps) => {
+		for (let k = 0; k < steps; k++) {
+			WATER.injectSources(river, dt);
+			WATER.advectVolume(map, river, reach, dt);
+			WATER.deliverVolume(reach);
+			RIVER.applyReachFlow(reach);
+		}
+	};
+	stepWater(0.25, 200);
+	assert.ok(reach.samples[0].q > qMid0, 'head fills first');
+	assert.ok(reach.samples[n - 1].q < reach.samples[0].q, 'outlet still waits for the front');
+	assert.ok(mid.q > qMid0 || mid.vol > 0, 'front is travelling through the reach');
 
-	// Round-trip back to DISCHARGE and below (0.005): reversible with zero ratchet and shrinks when Q drops
+	stepWater(1, 4000);
+	assert.ok(Math.abs(mid.q - 0.08) < 1e-6, `midstream converges to the new discharge (got ${mid.q})`);
+	assert.ok(mid.w > wMid0, 'midstream widens with the arriving amount');
+	const amt = WATER.amountReconcile(river);
+	assert.ok(Math.abs(amt.residual) < 1e-9, `amount ledger closes through the wave (${amt.residual})`);
+
+	// Round trip back to DISCHARGE: amount drains back down, width returns cleanly
 	RIVER.setReachQ(map, reach, RIVER.DISCHARGE);
-	mid.slope = LAW.MIN_SLOPE * 1.5;
-	for (let k = 0; k < 4000; k++) {
-		if (!WATER.advectFlow(reach, 1)) break;
-	}
+	stepWater(1, 4000);
 	assert.ok(Math.abs(mid.w - wMid0) < 1e-6, `round-trip Q returns width cleanly (${mid.w.toFixed(6)} vs ${wMid0.toFixed(6)})`);
-	assert.ok(Math.abs(mid.wRef - wRefMid0) < 1e-6, 'round-trip Q returns wRef cleanly');
+	assert.ok(Math.abs(mid.q - RIVER.DISCHARGE) < 1e-6, 'round-trip Q returns discharge cleanly');
 
 	RIVER.setReachQ(map, reach, 0.005);
-	mid.slope = LAW.MIN_SLOPE * 1.5;
-	for (let k = 0; k < 8000; k++) {
-		if (!WATER.advectFlow(reach, 1)) break;
-	}
-	assert.ok(mid.w < wMid0, `lowering Q narrows flattened station instead of widening (${mid.w.toFixed(2)} < ${wMid0.toFixed(2)})`);
-	assert.ok(mid.w > 0, 'lowering Q to 0.005 leaves positive wet width');
+	stepWater(1, 4000);
+	assert.ok(mid.w < wMid0, `lowering Q narrows the station (${mid.w.toFixed(2)} < ${wMid0.toFixed(2)})`);
+	assert.ok(mid.w > 0 && mid.q > 0, 'lowering Q to 0.005 leaves positive wet width');
 
-	// Steady-state exit: advectFlow returns false once converged (zero-work)
-	for (const s of reach.samples) s.qBase = 0.005;
-	assert.equal(WATER.advectFlow(reach, 0.25), false, 'steady state exits without work');
-	assert.ok(mid.w > 0, 'wet width unchanged in steady state');
-
-	// Flood wave entering a dry open reach propagates via upwind max(c_{i-1}, c_i) without stalling,
-	// and a zero-head excursion (tilt -> 0 -> tilt) holds width/qRef without double-adding
+	// Flood wave entering a dry open reach: dry stations draw no water until it arrives
 	const dry = mkReach([[80, 10], [80, 30], [80, 50], [80, 70]]);
 	RIVER.seedSections(map, dry);
-	for (const s of dry.samples) { s.q = s.qBase = s.qRef = 0; s.w = s.wRef = 0; s.wExcess = 0; }
+	for (const s of dry.samples) { s.q = s.qBase = s.qRef = 0; s.w = s.wRef = 0; s.wExcess = 0; s.vol = 0; s.volLive = true; }
+	const dryRiver = { reaches: [dry] };
+	WATER.amountStart(dryRiver);
 	RIVER.setReachQ(map, dry, 0.02);
-	assert.ok(dry.samples[0].q === 0.02 && dry.samples[0].w > 0, 'dry inlet opens when Q > 0');
-	assert.equal(dry.samples[1].q, 0, 'dry station 1 starts at 0');
-	for (let k = 0; k < 20; k++) WATER.advectFlow(dry, 0.25);
+	assert.equal(dry.samples[0].q, 0, 'dry inlet holds no water before the first step');
+	const stepDry = steps => {
+		for (let k = 0; k < steps; k++) {
+			WATER.injectSources(dryRiver, 1);
+			WATER.advectVolume(map, dryRiver, dry, 1);
+			WATER.deliverVolume(dry);
+			RIVER.applyReachFlow(dry);
+		}
+	};
+	stepDry(200);
+	assert.ok(dry.samples[0].q > 0 && dry.samples[0].w > 0, 'inlet fills from the source');
 	assert.ok(dry.samples[1].q > 0 && dry.samples[1].w > 0, 'flood wave enters dry station 1');
-	assert.ok(dry.samples[dry.samples.length - 1].q < dry.samples[1].q, 'wavefront stays downstream-ordered');
+	assert.ok(dry.samples[1].q < dry.samples[0].q, 'wavefront stays downstream-ordered');
+	const amtDry = WATER.amountReconcile(dryRiver);
+	assert.ok(Math.abs(amtDry.residual) < 1e-9, `dry-reach amount closes (${amtDry.residual})`);
 
+	// Zero-head excursion (tilt -> 0 -> tilt): amount and width hold, no double-adding
 	const z = mkReach([[90, 10], [90, 30], [90, 50]]);
 	RIVER.seedSections(map, z);
 	const wz0 = z.samples[0].w;
+	const qz0 = z.samples[0].q;
 	const oldTilt = map.tilt;
 	RIVER.setTilt(map, z, 0);
-	// zero head: the spring amount still enters at the head (amount decides, the
-	// gradient decides movement), but width holds still water without syncing
-	if (z.samples[0].wl <= z.samples[z.samples.length - 1].wl) {
-		assert.equal(z.samples[0].q, z.discharge, 'zero head holds the spring amount at the head station');
-		assert.equal(z.samples[0].qBase, z.discharge, 'zero head keeps the head discharge boundary');
-		assert.equal(z.samples[0].w, wz0, 'zero head holds stored width');
-	}
+	close(z.samples[0].q, qz0, 'zero head keeps the stored head water');
+	close(z.samples[0].w, wz0, 'zero head holds stored width');
 	RIVER.setTilt(map, z, oldTilt);
 	assert.ok(Math.abs(z.samples[0].w - wz0) < 1e-9, `restoring tilt does not double-add width (${z.samples[0].w} vs ${wz0})`);
 }
