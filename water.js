@@ -183,41 +183,30 @@ const WATER = {
 	},
 
 	// Where water leaving this end lands: a station object to receive it, null to pool at
-	// the end station, or 'exit' for the one genuine way out (a free tail at the sink row
-	// of a plain map). A wrapped tail is never an exit; a periodic loop hands back to its head.
+	// the end station, or 'exit' for the one genuine way out (a free tail at the sink row of
+	// a plain map). RIVER.endKind names the case; resolving a station is WATER's business.
 	endTarget(map, river, reach, last) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (!n) return null;
-		const at = last ? n - 1 : 0;
-		const endS = samples[at];
-		if (river) {
-			const r = river.reaches.indexOf(reach);
-			const dock = reach.dock;
-			const hostIdx = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
-			const host = hostIdx >= 0 && hostIdx < river.reaches.length && hostIdx !== r ? river.reaches[hostIdx] : null;
-			// a dock across the seam still lands on the host station folded home; the graph's
-			// same-lap rule frames steady levels, amount simply crosses at the meeting point
-			if (host && host.samples.length > 1) {
-				const at = FLOWGRAPH.landingStation(host.samples, endS);
-				if (at >= 0) return host.samples[at];
-			}
-			const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
-			if (backAt) {
-				for (let h = 0; h < river.reaches.length; h++) {
-					const hs = river.reaches[h].samples;
-					const idx = hs.indexOf(backAt);
-					if (idx >= 0) return hs[idx];
-				}
-			}
-		} else if (reach.dock && ((last && RIVER.dockLast(reach.dock) >= 0) || (!last && RIVER.dockFirst(reach.dock) >= 0))) {
-			return null;
+		const kind = RIVER.endKind(map, reach, last);
+		if (kind === 'ring') return samples[last ? 0 : n - 1];
+		if (kind === 'exit') return 'exit';
+		if (kind !== 'link' || !river) return null;
+		const r = river.reaches.indexOf(reach);
+		const dock = reach.dock;
+		const hostIdx = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
+		const host = hostIdx >= 0 && hostIdx < river.reaches.length && hostIdx !== r ? river.reaches[hostIdx] : null;
+		// a dock across the seam still lands on the host station folded home; the graph's
+		// same-lap rule frames steady levels, amount simply crosses at the meeting point
+		if (host && host.samples.length > 1) return host.samples[FLOWGRAPH.landingStation(host.samples, samples[last ? n - 1 : 0])];
+		const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
+		if (!backAt) return null;
+		for (let h = 0; h < river.reaches.length; h++) {
+			const idx = river.reaches[h].samples.indexOf(backAt);
+			if (idx >= 0) return river.reaches[h].samples[idx];
 		}
-		if (RIVER.isPeriodicLoop(map, reach)) return samples[last ? 0 : n - 1];
-		if (!last) return null;
-		if (reach.closed || reach.cutLast) return null;
-		if (!map) return null;
-		return RIVER.freeEndHolds(map, reach) ? null : 'exit';
+		return null;
 	},
 
 	// Finite-volume wave transport of stored amount: each station keeps vol, outflow is
@@ -257,8 +246,8 @@ const WATER = {
 		const A = WATER.amount;
 		// only a cut end expects a hand-off: an open tip with no target pools or grows by
 		// design, so its standing water is stored, not stranded in a handover
-		const heldF = !!(reach.closed || reach.cutFirst || (reach.dock && RIVER.dockFirst(reach.dock) >= 0));
-		const heldL = !!(reach.closed || reach.cutLast || (reach.dock && RIVER.dockLast(reach.dock) >= 0));
+		const heldF = RIVER.endKind(map, reach, false) === 'missing';
+		const heldL = RIVER.endKind(map, reach, true) === 'missing';
 		for (let k = 0; k < steps; k++) {
 			for (let i = n - 1; i >= 0; i--) {
 				const a = samples[i];

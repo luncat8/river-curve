@@ -665,49 +665,78 @@ const RIVER = {
 	WRAP_CHUNK: 4,
 	// discharge that counts as water present at a station
 	WRAP_FRONT: 1e-6,
-	// laps grown with no meeting before the seam closes the loop by hand-off instead
-	WRAP_LAPS: 2,
+	// One lap is the whole tile: a chain that winds further retraces the same stored cells
+	// at one more lift, so growth stops after one lap beyond the head and the tail settles
+	// or closes the ring there. Not a tuning knob — a representation invariant.
+	WRAP_SPAN: 1,
 
-	// an open mouth sitting on the downhill band of its lap: on a wrapping map its water
-	// leaves down the ramp and re-enters one lap lower at the opposite edge. Which edge is
-	// downhill follows the tile's own gradient (map+bilt), so the river runs and wraps the
-	// way gravity points, not the way the screen is drawn. A docked or tail-cut end already
-	// hands its water to another reach, so it never wraps. A head cut is only where this
-	// reach's water arrives, so it does not stop the tail from growing.
-	// true when a reach wraps all the way around a periodic axis so its tail meets its head
+	// one cross-section that meets itself: `closed` says so explicitly, and growth creates
+	// one when its tail lands back on its head. The fold confirms the ends meet on the tile
+	// and that the raw distance is the lift (whole tiles), never two mouths merely near each
+	// other at one elevation — that meeting is a junction, not a ring.
+	RING_TOL: 0.05,
 	isPeriodicLoop(map, reach) {
 		const s = reach && reach.samples;
 		if (!map || !s || s.length < 3 || (!map.wrapX && !map.wrapY)) return false;
 		const a = s[0];
 		const b = s[s.length - 1];
-		const rawDist = Math.hypot(b.x - a.x, b.y - a.y);
-		if (rawDist < Math.min(map.nx, map.ny) * 0.5) return false;
-		let dx = b.x - a.x;
-		let dy = b.y - a.y;
-		if (map.wrapX) dx -= map.nx * Math.round(dx / map.nx);
-		if (map.wrapY) dy -= map.ny * Math.round(dy / map.ny);
-		return dx * dx + dy * dy <= 1e-4;
+		const dx = b.x - a.x;
+		const dy = b.y - a.y;
+		const liftX = map.wrapX && Math.abs(dx) >= map.nx * 0.5;
+		const liftY = map.wrapY && Math.abs(dy) >= map.ny * 0.5;
+		if (!liftX && !liftY) return false;
+		// a ring is one lap: a chain that has wound further lands its tail more than one
+		// lap down, and handing that water to its head would run it back uphill
+		if (liftY && MAP.lapOf(map, b.y) - MAP.lapOf(map, a.y) !== 1) return false;
+		const tol2 = RIVER.RING_TOL * RIVER.RING_TOL;
+		return MAP.deltaX(map, dx) ** 2 + MAP.deltaY(map, dy) ** 2 <= tol2;
 	},
 
+	isRing(map, reach) {
+		return !!reach && (reach.closed || RIVER.isPeriodicLoop(map, reach));
+	},
+
+	// What one end of a reach is. Every seam rule reads from here instead of re-deciding the
+	// same cases; a caller that needs the receiving station resolves it (WATER.endTarget).
+	// ring    the reach closes on itself one lift apart: its tail feeds its head for good
+	// link    the end hands its water to a station of another reach (dock, cut joint, loop)
+	// exit    the free tail of a plain map at its sink row: the only water that leaves
+	// missing a cut/closed end whose hand-off died: no target, the amount ledger counts it
+	// pool    a free mouth: it holds its water and grows while a current feeds it
+	endKind(map, reach, last) {
+		const samples = reach && reach.samples;
+		if (!samples || !samples.length) return 'missing';
+		if (RIVER.isRing(map, reach)) return 'ring';
+		const dock = reach.dock;
+		const host = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
+		if (host >= 0) return 'link';
+		if (last ? reach.loopBackAt : reach.loopForwardAt) return 'link';
+		if (reach.closed || (last ? reach.cutLast : reach.cutFirst)) return 'missing';
+		if (!last) return 'pool';
+		if (!map || map.wrapY || reach.wrapFed || reach.wrapStalled) return 'pool';
+		const row = MAP.mod(samples[samples.length - 1].y, map.ny);
+		return row >= map.ny - 1 - RIVER.WRAP_BAND ? 'exit' : 'pool';
+	},
+
+	// an open mouth sitting on the downhill band of its lap: on a wrapping map its water
+	// leaves down the ramp and re-enters one lap lower at the opposite edge. Which edge is
+	// downhill follows the tile's own gradient (map+bilt), so the river runs and wraps the
+	// way gravity points, not the way the screen is drawn.
 	seamExit(map, reach) {
-		if (!map || !map.wrapY || !reach || reach.closed || reach.cutLast) return false;
-		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
-		if (RIVER.isPeriodicLoop(map, reach)) return false;
+		if (!map || !map.wrapY) return false;
+		if (RIVER.endKind(map, reach, true) !== 'pool') return false;
 		const samples = reach.samples;
-		if (!samples || samples.length < 2) return false;
+		if (samples.length < 2) return false;
 		const row = MAP.mod(samples[samples.length - 1].y, map.ny);
 		const edge = MAP.seamRow(map);
 		return MAP.lapSign(map) > 0 ? row >= edge - RIVER.WRAP_BAND : row <= edge + RIVER.WRAP_BAND;
 	},
 
-	// any open tail can grow: closed, tail-cut, periodic-loop and tail-docked ends already
-	// hand their water onward, so only a free mouth is a water end that may still run
+	// any open tail can grow: ring, tail-cut, tail-docked and handed-over ends already
+	// carry their water onward, so only a free mouth is a water end that may still run
 	openMouth(map, reach) {
-		if (!reach || reach.closed || reach.cutLast || reach.loopBack || reach.loopForward) return false;
-		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
-		if (RIVER.isPeriodicLoop(map, reach)) return false;
-		const samples = reach.samples;
-		return !!samples && samples.length >= 2;
+		if (RIVER.endKind(map, reach, true) !== 'pool') return false;
+		return reach.samples.length >= 2;
 	},
 
 	// discharge arriving at the free tail: the station above it (the tail's own reading
@@ -730,16 +759,10 @@ const RIVER = {
 	},
 
 	// a free tail holds its load unless it sits at the sink row of a non-wrapping map:
-	// docked and cut ends return their export to their host instead (WATER.returnExports)
+	// docked, ring and cut ends return their export to their host instead (WATER.returnExports)
 	freeEndHolds(map, reach) {
-		if (!reach || reach.closed || reach.cutLast) return false;
-		if (reach.dock && RIVER.dockLast(reach.dock) >= 0) return false;
-		const samples = reach.samples;
-		if (!samples || samples.length < 2) return false;
-		if (map && map.wrapY) return true;
-		if (reach.wrapFed || reach.wrapStalled) return true;
-		const ny = map && map.ny > 0 ? map.ny : RIVER.MAP_NY;
-		return MAP.mod(samples[samples.length - 1].y, ny) < ny - 1 - RIVER.WRAP_BAND;
+		if (!reach || !reach.samples || reach.samples.length < 2) return false;
+		return RIVER.endKind(map, reach, true) === 'pool';
 	},
 
 	// the user inlet is always station zero: Y-wrap continuation stations are appended
@@ -766,7 +789,7 @@ const RIVER = {
 		let entryCy = MAP.mod(Math.round(mouth.y), ny);
 		let seam = false;
 		if (map.wrapY && RIVER.seamExit(map, reach)) {
-			if (lap + 1 - MAP.lapOf(map, samples[0].y) > RIVER.WRAP_LAPS) {
+			if (lap + 1 - MAP.lapOf(map, samples[0].y) > RIVER.WRAP_SPAN) {
 				RIVER.wrapSettle(reach);
 				return reach;
 			}
@@ -1354,7 +1377,7 @@ const RIVER = {
 				return RIVER.wrapMeet(map, river, reach, bestHost);
 			}
 		}
-		if (reach.wrapLap - headLap >= RIVER.WRAP_LAPS) return RIVER.wrapSettle(reach);
+		if (reach.wrapLap - headLap >= RIVER.WRAP_SPAN) return RIVER.wrapSettle(reach);
 		RIVER.wrapAgain(map, river, reach);
 		return reach;
 	},
@@ -3561,7 +3584,7 @@ const RIVER = {
 				}
 				if (k === n - 1 && reach.loopBackAt) link(s, reach.loopBackAt);
 				if (k === 0 && reach.loopForwardAt) link(s, reach.loopForwardAt);
-				if (end && (reach.ring || RIVER.isPeriodicLoop(map, reach))) link(s, samples[k === 0 ? n - 1 : 0]);
+				if (end && RIVER.isRing(map, reach)) link(s, samples[k === 0 ? n - 1 : 0]);
 			}
 		}
 		RIVER.jointPooled = 0;

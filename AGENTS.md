@@ -51,7 +51,7 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g). edit for map size, noise field, slope model, erodibility.
+	map.js     — owns heightmap, noise, hills, ground sampling, true gradients, ero(g), the wrap fold (`deltaX`/`deltaY`), the ramp (`lapDrop`/`lapOf`/`flowGround`). edit for map size, noise field, slope model, erodibility, wrap arithmetic.
 	law.js     — owns the law constants (`REF_DISCHARGE`) and the rates of one section (`flowScale`, `capacity`, `saturation`, `erosionDrive`, `depositionBudget`, `celerity`). edit for rate formulas, thresholds, turn damping.
 	bed.js     — owns the connection-map minimum path, the monotone initial channel dig and the geometric scene path builders (cross, rings). edit for path search rules, grade floor, channel band width, scene shapes.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
@@ -67,7 +67,7 @@ getObj().data().action()
 	two_shores.js — owns the two-shores step: springs, bank forces, mass ledger. edit for what moves a shore and step order.
 	shore_metrics.js — owns the numbers behind the Two shores river views: per water cell, per bank, their scale, captions, data-tab figures. edit for what a view means and how its scale moves.
 	shore_view.js — owns drawing of those views: coloured water, bank bands, outlines, hover rows, old-bed tint. edit for how they look.
-	river.js   — owns central-line reaches, stored amount per station (`vol` → derived `q`/`w` in `applyReachFlow`), live waterline/slope/width seeding, bank footprints, local subdivide and the junction seam pool (`shareJoints`). edit for reach seeds, sample spacing, section footprints, subdivide rules, what a shared vertex pools.
+	river.js   — owns central-line reaches, the end model (`endKind`: ring/link/exit/missing/pool, `isRing`), stored amount per station (`vol` → derived `q`/`w` in `applyReachFlow`), live waterline/slope/width seeding, bank footprints, growth across the seam, local subdivide and the junction seam pool (`fuseJoints`). edit for reach seeds, sample spacing, section footprints, subdivide rules, what an end hands over, what a shared vertex pools.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
 	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), centerline bank ribbons (mitered, bend-aware offsets), overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip, how a bend offsets.
@@ -159,6 +159,7 @@ if user select or ask to stop: end the job with a next step suggestion (prompt t
 
 Central-line mode is live end to end on `index.html`: initial bed → reach seeding (`64×128` default / `128×256`, `Default | Curved | Wave`) → kinematic-wave `Q` propagation with anchored `slopeRef` width deltas → erosion/deposition with `Q / Q_ref`-scaled capacity and settling rate and closed sediment ledger → same-cell topology collapse, dual-end bridge docking, remnant reconnection/dedup/cap, and `Loops` tab (`Tight | Legacy | Off`) → 3-column studio UI with open left sidebar (19 river views incl. fixed `0–1–2` RGB balance factors, `Height | Total | Gradient | Plain` map views), always-visible colorbar + caption, IO bar (`Copy settings`, `Copy river`, `Paste`, `Screenshot`), `Draw` overlay + `Dig into sim`, and `Data` tab. Remaining open items and next track:
 
+- seam topology (`plan-seam-topology.md`): stage 1 shipped (one end model, ring closes on its head, one lap); stages 2-4 open — `reach.ringAt`, forced seam edge, real split vertices replacing docks, then the lap-frame meeting scanner goes (`NEXT-SESSION.md`)
 - Two shores is live (`plan-two-shores.md`); open there: meander amplitude in long runs, clear upper reaches stay wide; other sediment models in `plan-shore-experiments.md`
 - further modes in the selector (`gas P1`, `water body`, `spline+contours`), next `plan-water-body.md` if chosen
 - central-line in clear water with high capacity (`experiments/stall_diagnostic.js`): live side curves weave into about 100 pieces after 30000 steps, 15-20 ms/step; once, one contact between two of them used up the 64 topology passes for about 80 steps before it cleared

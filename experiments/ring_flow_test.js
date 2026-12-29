@@ -1,0 +1,66 @@
+// owns: the wrapped river as closed topology — a ring's tail feeds its head, so no end
+//        of a live network ever holds its water without a target
+// edit for: scene, step count, what a stranded end means
+const assert = require('node:assert/strict');
+const MAP = require('../map.js');
+const LAW = require('../law.js');
+const CURVE = require('../curve.js');
+global.MAP = MAP;
+global.LAW = LAW;
+global.CURVE = CURVE;
+const BED = global.BED = require('../bed.js');
+const RIVER = require('../river.js');
+global.RIVER = RIVER;
+global.FLOWGRAPH = require('../flow_graph.js');
+global.FLOWLEVELS = require('../flow_levels.js');
+const WATER = global.WATER = require('../water.js');
+
+const map = MAP.create(0.05, 64, 128);
+map.tilt = 0.2;
+map.wrapX = true;
+map.wrapY = true;
+MAP.generate(map, 7, 0.1, 16);
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+WATER.seedSediment(river);
+WATER.ledgerStart(map, river);
+
+const ringBefore = [];
+for (let t = 0; t < 8000; t++) {
+	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
+	if (t % 2000 !== 0) continue;
+	const amount = WATER.amountReconcile(river);
+	ringBefore.push(`${t}:${amount.held.toFixed(0)}`);
+}
+
+const amount = WATER.amountReconcile(river);
+assert.equal(amount.held, 0, `no water is stranded at a wrapped end: ${amount.held.toFixed(3)} held`);
+assert.ok(Math.abs(amount.residual) < 1e-8, `amount ledger closes: ${amount.residual}`);
+assert.equal(amount.exported, 0, 'a wrapped map exports no water');
+assert.ok(amount.stored > amount.spring * 0.5, 'the fed river keeps its water in the world');
+
+let rings = 0;
+for (const reach of river.reaches) {
+	const head = RIVER.endKind(map, reach, false);
+	const tail = RIVER.endKind(map, reach, true);
+	if (tail === 'ring') rings++;
+	if (tail !== 'ring') continue;
+	assert.equal(head, 'ring', 'a ring is closed at both ends');
+	assert.equal(WATER.endTarget(map, river, reach, true), reach.samples[0], 'a ring tail lands on its head');
+	assert.equal(WATER.endTarget(map, river, reach, false), reach.samples[reach.samples.length - 1], 'a ring head lands on its tail');
+}
+assert.ok(rings > 0, 'the wrapped scene grew a ring');
+
+for (const reach of river.reaches) {
+	for (const last of [false, true]) {
+		const kind = RIVER.endKind(map, reach, last);
+		const target = WATER.endTarget(map, river, reach, last);
+		if (kind === 'ring' || kind === 'link') assert.ok(target && target !== 'exit', `${kind} end resolves a station`);
+		if (kind === 'pool') assert.equal(target, null, 'a free mouth holds its own water');
+		if (kind === 'missing') assert.equal(target, null, 'a cut end without a hand-off is reported, never guessed');
+	}
+}
+
+const led = WATER.ledgerReconcile(map, river);
+assert.ok(Math.abs(led.residual) < 1e-6, `sediment ledger closes: ${led.residual}`);
+
+console.log(`ring_flow ok rings=${rings} stored=${amount.stored.toFixed(3)} spring=${amount.spring.toFixed(3)} held=${amount.held} held_trail=${ringBefore.join(',')}`);

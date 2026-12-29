@@ -412,3 +412,28 @@ water on. Three things the seam taught:
   every number identical. A fixture meant to notice filtered parties on
   `m.s.wet` — a field that does not exist — and reported no seam at all instead.
   Count the work a pass did (`RIVER.jointPooled`) and assert the count.
+
+## An end of a reach has one meaning — give it one place (2026-12-29)
+
+Five predicates answered "what is this end" (`isPeriodicLoop`, `seamExit`, `openMouth`,
+`freeEndHolds`, `WATER.endTarget`), each with its own lap rules. The case they all missed: a
+closed reach **is** a ring, so its tail must land on its head, but every predicate treated
+`closed` as "hands over nowhere" and the tail pooled for good. Short fixtures stayed green
+because they end before the pool matters; the amount ledger's `held` counter was the only
+witness — 1099.8 units at t=8000 and 10666 at t=12000 on the default scene, while `exported`
+stayed 0 and every ledger "closed". A closing ledger proves the books balance, not that water
+went where physics would send it. Classify an end once (`ring | link | exit | missing | pool`)
+and let every caller read that classification; report `missing` instead of guessing a target.
+
+A related trap on the same seam: **coincidence after folding is not identity**. Two ends that
+fold onto the same cell can be one lift apart, and a chain that has wound two laps folds onto
+its own start while standing two `lapDrop` below it — handing its tail water to the head then
+runs water *uphill* with the books balanced. A ring is exactly one lap down the hill; anything
+further is duplicate geometry over the same stored cells, because the tile has one terrain.
+Check the lift count, not just the folded distance.
+
+The reusable geometry discipline from the reference project (`water-graph-nodes`): canonical
+positions plus unwrapped displacement per edge, one fold helper (`nearXY`/`deltaWrap`) for
+every cross-seam query, and the lift carried by the edge rather than duplicated in every
+object. Its solver can do that because its elevation is a pure ramp; a periodic relief plus a
+monotone waterline needs the lift on the station. Borrow the identity rules, not the solver.
