@@ -319,7 +319,7 @@ const WATER = {
 	// A docked mouth takes its graph share of what leaves its landing station this step:
 	// fraction = the mouth edge's solved share of the node's outflow (persisted by
 	// FLOWGRAPH.route while springs are live, standing while a pulse is in transit).
-	divertVolume(river, reach, dt) {
+	divertVolume(map, river, reach, dt) {
 		const dock = reach.dock;
 		const samples = reach.samples;
 		if (!dock || !river || samples.length < 2) return;
@@ -327,12 +327,28 @@ const WATER = {
 		const tail = samples[samples.length - 1];
 		const hf = RIVER.dockFirst(dock);
 		const hl = RIVER.dockLast(dock);
-		if (hf >= 0 && hf < river.reaches.length && !head.back && head.divertFrac > 0) {
+		if (hf >= 0 && hf < river.reaches.length && !head.back && head.divertFrac > 0 && !WATER.handsOver(map, river, river.reaches[hf], head, true)) {
 			WATER.divertVol(river.reaches[hf], head, head.divertFrac, dt);
 		}
-		if (hl >= 0 && hl < river.reaches.length && tail.back && tail.divertFrac > 0) {
+		if (hl >= 0 && hl < river.reaches.length && tail.back && tail.divertFrac > 0 && !WATER.handsOver(map, river, river.reaches[hl], tail, false)) {
 			WATER.divertVol(river.reaches[hl], tail, tail.divertFrac, dt);
 		}
+	},
+
+	// A mouth that shares its host's end cross-section is that channel's continuation: the host's
+	// own transport carries the water across the seam (endTarget/deliverVolume for the amount,
+	// returnExports for the load). Diverting the mouth's graph share from that same station on
+	// top of the handover drains the node in one step — a full share emptied it outright — so the
+	// upstream stub runs dry, the downstream head swells, and every seam reads as a width step
+	// plus a bank blob. A mouth on an interior host station is a take-off and does divert.
+	// `outgoing` names the host end in question: the one water leaves from, or enters at.
+	handsOver(map, river, host, mouth, outgoing) {
+		if (!host || host.samples.length < 2 || !river || !mouth) return false;
+		const at = FLOWGRAPH.landingStation(host.samples, mouth);
+		const last = host.samples.length - 1;
+		if (at === last && outgoing) return WATER.endTarget(map, river, host, true) === mouth;
+		if (at === 0 && !outgoing) return WATER.endTarget(map, river, host, false) === mouth;
+		return false;
 	},
 
 	divertVol(host, mouth, frac, dt) {
@@ -889,7 +905,11 @@ const WATER = {
 		// there (returnExports), so only a genuinely free end loses sediment off the map
 		const loopBack = !!reach.loopBack;
 		const loopForward = !!reach.loopForward;
-		let lost = (dockedLast || loopBack || loopForward) ? 0 : exported;
+		// a closed circuit has no outflow to hand to: endTarget pools its amount at the tail,
+		// so the sediment that travelled with the water settles there too instead of leaving
+		const pooling = !!reach.closed && !dockedLast && !loopBack && !loopForward;
+		let lost = (dockedLast || loopBack || loopForward || pooling) ? 0 : exported;
+		if (pooling && exported > 0) reach.samples[reach.samples.length - 1].load += exported;
 		// a free tail short of a world edge is never a map exit: its load waits at the
 		// tip until the channel below it exists (growing, stalled in a pit, or settled)
 		if (lost > 0 && RIVER.freeEndHolds(map, reach)) {
@@ -897,7 +917,7 @@ const WATER = {
 			lost = 0;
 			out.exported = 0;
 		}
-		if (loopBack || loopForward) out.exported = 0;
+		if (loopBack || loopForward || pooling) out.exported = 0;
 		if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
@@ -988,11 +1008,14 @@ const WATER = {
 		// at a mouth splits by that share before anything moves
 		RIVER.ensureWrap(map, river);
 		FLOWGRAPH.route(map, river);
+		// seams first: a junction vertex two curves share is one cross-section, so its
+		// parties must carry one amount and one carved bed before anything moves
+		RIVER.shareJoints(map, river, WATER.endTarget);
 		WATER.injectSources(river, dt);
 		// junction inflow before any transport: every mouth takes its share of its landing
 		// station's outflow, so hosts then transport only what the mouths left behind
-		for (let r = 0; r < river.reaches.length; r++) WATER.divertVolume(river, river.reaches[r], dt);
-		WATER.divertInlets(river, dt);
+		for (let r = 0; r < river.reaches.length; r++) WATER.divertVolume(map, river, river.reaches[r], dt);
+		WATER.divertInlets(map, river, dt);
 		if (options && options.recycle) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options, river);
@@ -1020,15 +1043,15 @@ const WATER = {
 
 	// Sediment leaves a junction with the water: each mouth takes what its own discharge
 	// carries out of the landing station in this step, the host advects the rest.
-	divertInlets(river, dt) {
+	divertInlets(map, river, dt) {
 		const reaches = river.reaches;
 		for (let r = 0; r < reaches.length; r++) {
 			const { samples, dock, routeQ, tailIn } = reaches[r];
 			if (!dock || !(routeQ > 0 || tailIn > 0)) continue;
 			const head = samples[0];
 			const tail = samples[samples.length - 1];
-			if (!head.back && head.divertFrac > 0) WATER.divert(reaches[RIVER.dockFirst(dock)], head, head.divertFrac, dt);
-			if (tailIn > 0 && tail.divertFrac > 0) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tail.divertFrac, dt);
+			if (!head.back && head.divertFrac > 0 && !WATER.handsOver(map, river, reaches[RIVER.dockFirst(dock)], head, true)) WATER.divert(reaches[RIVER.dockFirst(dock)], head, head.divertFrac, dt);
+			if (tailIn > 0 && tail.divertFrac > 0 && !WATER.handsOver(map, river, reaches[RIVER.dockLast(dock)], tail, false)) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tail.divertFrac, dt);
 		}
 		return river;
 	},

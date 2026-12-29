@@ -391,3 +391,24 @@ Two specific traps this scene exposed:
   so a branch cut at a node ends up attached to a neighbour across the tile.
   A mouth created by a cut knows its host; only a purely geometric mouth should
   search.
+
+## A shared node must be able to drain (2026-12-29)
+
+Equalising an intensive state across the parties of a junction — volume per unit
+channel length, which is what sets width — is only right while that node passes
+water on. Three things the seam taught:
+
+- A pool that includes a station holding its own water (a closed leftover, a
+  settled tip) is a cup: every step adds, none leaves. The default scene reached
+  width 929 and 3269 stranded units by t=8000 while every short fixture passed.
+  Any pooling pass needs at least one long run asserting its bounds.
+- Never average a seed or an anchor across a node. `slopeRef` and `qRef` record
+  the channel a station was born into; sharing them moved the width anchor and
+  started the growth. The carved bed and rest width are state and are shared —
+  even at a confluence, where both parties were dug into the same hole.
+- A control run that changes nothing is evidence of dead code, not of innocence.
+  The seam gate asked a handover predicate with a reach in the mouth slot, so the
+  answer was never a station, nothing pooled, and three successive "fixes" left
+  every number identical. A fixture meant to notice filtered parties on
+  `m.s.wet` — a field that does not exist — and reported no seam at all instead.
+  Count the work a pass did (`RIVER.jointPooled`) and assert the count.

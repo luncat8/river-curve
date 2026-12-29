@@ -325,7 +325,7 @@ const solved = (map, reaches, label) => {
 	for (let t = 0; t < 400; t++) {
 		through.samples[at].load = 1;
 		const before = side.samples[0].load;
-		WATER.divertInlets(river, 0.02);
+		WATER.divertInlets(map, river, 0.02);
 		const cut = side.samples[0].load - before;
 		const below = through.samples.reduce((sum, s, i) => sum + (i > at ? s.load : 0), 0);
 		const out = WATER.advectReach(through, 0.02);

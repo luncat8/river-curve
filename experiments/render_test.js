@@ -357,4 +357,38 @@ assert.equal(RENDER.pointer.active, false, 'pointer clears');
 		close(RENDER.bankRX[i], RENDER.bankRX[i - 1], 'the right bank holds its line across the seam');
 	}
 }
+// banks at a bend: the offset follows the corner of the two offset lines instead of cutting
+// it, and the inner side is pulled in rather than folding through the channel
+{
+	const dist = (a, b, c, d) => Math.hypot(c - a, d - b);
+	const line = [{ x: 0, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 2 }, { x: 2, y: 4 }];
+	RENDER.computeBanks(line, () => 2, 1, line.length);
+	// a straight station sits exactly one half-width off the centreline on both sides
+	close(dist(line[3].x, line[3].y, RENDER.bankLX[3], RENDER.bankLY[3]), 1, 'a straight bank keeps its half-width');
+	close(dist(line[3].x, line[3].y, RENDER.bankRX[3], RENDER.bankRY[3]), 1, 'the other straight bank too');
+	// the corner at (2,0) turns left: the outer bank reaches the mitre corner (√2·hw), the
+	// inner one is shortened, and neither crosses the centreline
+	const mitre = Math.SQRT2;
+	assert.ok(dist(2, 0, RENDER.bankRX[1], RENDER.bankRY[1]) > 0.9 * mitre, 'the outer bank reaches the mitre corner instead of cutting it');
+	assert.ok(dist(2, 0, RENDER.bankLX[1], RENDER.bankLY[1]) < dist(2, 0, RENDER.bankRX[1], RENDER.bankRY[1]), 'the inner bank is the shortened side of the turn');
+}
+{
+	// a hook whose half-width exceeds the turn radius: both banks stay on their own side, so
+	// the ribbon cannot fold a cusp back through the channel
+	const hook = [];
+	for (let k = 0; k <= 16; k++) {
+		const a = -Math.PI / 2 + (k / 16) * Math.PI * 1.7;
+		hook.push({ x: 6 + 1.6 * Math.cos(a), y: 6 + 1.6 * Math.sin(a) });
+	}
+	RENDER.computeBanks(hook, () => 4, 1, hook.length);
+	const side = (i, x, y) => {
+		const a = hook[Math.max(0, i - 1)];
+		const b = hook[Math.min(hook.length - 1, i + 1)];
+		return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+	};
+	for (let i = 1; i < hook.length - 1; i++) {
+		assert.ok(side(i, RENDER.bankLX[i], RENDER.bankLY[i]) >= -1e-9, `the left bank stays left through the hook at ${i}`);
+		assert.ok(side(i, RENDER.bankRX[i], RENDER.bankRY[i]) <= 1e-9, `the right bank stays right through the hook at ${i}`);
+	}
+}
 console.log('render_fixtures=pass');

@@ -643,34 +643,73 @@ const RENDER = {
 		}
 	},
 
+	// Mitered, bend-aware bank offsets: a perpendicular taken on the chord through a vertex cuts
+	// the corner, so a meander reads as a pinch and, once the half-width passes the local turn
+	// radius, the inner bank folds through the channel and draws a cusp. Offset along the bisector
+	// of the two edges instead, and shorten only the inner side — a bend is asymmetric anyway, cut
+	// bank outside and point bar inside.
+	BANK_MITER_CAP: 2,         // how far a miter may stretch past the half-width
+	BANK_INNER_RADIUS: 0.85,   // the inner offset stays inside this fraction of the turn radius
 	computeBanks(pts, wAt, ws, n) {
 		this.ensureBankScratch(n);
 		const lx = this.bankLX;
 		const ly = this.bankLY;
 		const rx = this.bankRX;
 		const ry = this.bankRY;
+		const cap = this.BANK_MITER_CAP;
+		const innerCap = this.BANK_INNER_RADIUS;
 		const last = n - 1;
 		for (let i = 0; i < n; i++) {
-			let ax;
-			let ay;
-			let bx;
-			let by;
-			const a = pts[i > 0 ? i - 1 : 0];
-			const b = pts[i < last ? i + 1 : last];
-			ax = a.x;
-			ay = a.y;
-			bx = b.x;
-			by = b.y;
-			let dx = bx - ax;
-			let dy = by - ay;
+			const px = pts[i].x;
+			const py = pts[i].y;
+			const a = pts[i > 0 ? i - 1 : i];
+			const b = pts[i < last ? i + 1 : i];
+			const inX = px - a.x;
+			const inY = py - a.y;
+			const outX = b.x - px;
+			const outY = b.y - py;
+			const inL = Math.hypot(inX, inY);
+			const outL = Math.hypot(outX, outY);
+			let dx = outX;
+			let dy = outY;
+			if (outL === 0) {
+				dx = inX;
+				dy = inY;
+			}
+			let turn = 0;
+			let cos = 1;
+			let ds = Math.max(inL, outL);
+			if (inL > 0 && outL > 0) {
+				const ua = inX / inL;
+				const va = inY / inL;
+				const ub = outX / outL;
+				const vb = outY / outL;
+				cos = ua * ub + va * vb;
+				turn = ua * vb - va * ub;
+				dx = ua + ub;
+				dy = va + vb;
+				ds = (inL + outL) * 0.5;
+			}
 			const len = Math.hypot(dx, dy) || 1;
 			dx /= len;
 			dy /= len;
 			const hw = 0.5 * wAt(i) * ws;
-			lx[i] = pts[i].x - dy * hw;
-			ly[i] = pts[i].y + dx * hw;
-			rx[i] = pts[i].x + dy * hw;
-			ry[i] = pts[i].y - dx * hw;
+			// 1/cos(theta/2) along the bisector is the offset-line corner; a hairpin takes the cap
+			let miter = 1 / Math.sqrt((1 + cos) * 0.5);
+			if (!(miter <= cap)) miter = cap;
+			// an inner bank further in than the curve's own radius folds over
+			let inner = 1;
+			if (turn !== 0 && hw > 0) {
+				const limit = (innerCap * ds) / (2 * hw * miter * Math.sqrt((1 - cos) * 0.5));
+				if (limit < 1) inner = limit;
+			}
+			// a positive turn bends onto the left normal, so there the left bank is the inner one
+			const lScale = turn > 0 ? inner : 1;
+			const rScale = turn < 0 ? inner : 1;
+			lx[i] = px - dy * hw * miter * lScale;
+			ly[i] = py + dx * hw * miter * lScale;
+			rx[i] = px + dy * hw * miter * rScale;
+			ry[i] = py - dx * hw * miter * rScale;
 		}
 	},
 

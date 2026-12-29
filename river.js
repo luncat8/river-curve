@@ -3409,6 +3409,134 @@ const RIVER = {
 		return river;
 	},
 
+	// One vertex, one cross-section: curve ends meeting inside JOINT_POOL_R are one station, so
+	// before anything moves they pool their water, their load and the bed they were dug into, and
+	// re-split the amount by the arc each owns - which is what makes the width either side of a
+	// seam match.  Bookkept at each end instead, a station drains faster than it refills and the
+	// seam reads as a knot with a wall through it.
+	// Only a seam that can drain pools: `takes` is WATER.endTarget (injected, since river.js must
+	// not reach into water.js) and names where an end's outflow lands, so a closed leftover or a
+	// settled tip - which holds its water - is never filled.  The counts below ask for exactly two
+	// reaches meeting end to end, one giving; a confluence or crossing shares the carved bed it was
+	// dug into and keeps its own water, its slope and its reference discharge.
+	JOINT_POOL_R: 0.5,
+	jointMembers: [],
+	jointGroups: [],
+	// seams the last pass pooled
+	jointPooled: 0,
+	shareJoints(map, river, takes) {
+		const reaches = river.reaches;
+		const members = RIVER.jointMembers;
+		const poolR2 = RIVER.JOINT_POOL_R * RIVER.JOINT_POOL_R;
+		let mc = 0;
+		RIVER.jointPooled = 0;
+		for (let r = 0; r < reaches.length; r++) {
+			const samples = reaches[r].samples;
+			const n = samples.length;
+			if (n < 2) continue;
+			for (let k = 0; k < n; k++) {
+				const s = samples[k];
+				if (!s.joint && !s.dockAt && !s.land) continue;
+				if (k !== 0 && k !== n - 1 && !s.joint) continue;
+				const m = members[mc] || (members[mc] = { s: null, r: 0, span: 0, end: false, to: null, gives: false, pooled: false });
+				m.s = s;
+				m.pooled = false;
+				m.r = r;
+				m.span = RIVER.sectionSpan(samples, k);
+				m.end = k === 0 || k === n - 1;
+				m.gives = k === n - 1 || !!s.back;
+				m.to = m.end && takes ? takes(map, river, reaches[r], k === n - 1) : null;
+				mc++;
+			}
+		}
+		const groups = RIVER.jointGroups;
+		let gc = 0;
+		for (let a = 0; a < mc; a++) {
+			const ma = members[a];
+			let found = -1;
+			for (let g = 0; g < gc && found < 0; g++) {
+				const list = groups[g];
+				for (let k = 0; k < list.length; k++) {
+					const mb = members[list[k]];
+					if (mb.r === ma.r) continue;
+					if (RIVER.jointNear2(ma.s, mb.s, poolR2)) { found = g; break; }
+				}
+			}
+			if (found < 0) {
+				const list = groups[gc] || (groups[gc] = []);
+				list.length = 0;
+				list.push(a);
+				gc++;
+			} else groups[found].push(a);
+		}
+		for (let g = 0; g < gc; g++) {
+			const list = groups[g];
+			const count = list.length;
+			if (count < 2) continue;
+			let spans = 0, vol = 0, load = 0, bed = 0;
+			let ends = 0, gives = 0, recv = 0, lands = 0, rs = 0;
+			for (let k = 0; k < count; k++) {
+				const m = members[list[k]];
+				const s = m.s;
+				let seen = false;
+				for (let h = 0; h < k && !seen; h++) seen = members[list[h]].r === m.r;
+				if (!seen) rs++;
+				spans += m.span;
+				vol += s.vol > 0 ? s.vol : 0;
+				load += s.load > 0 ? s.load : 0;
+				bed += s.bed > 0 ? s.bed : 0;
+				if (m.end) ends++;
+				if (m.gives) { gives++; if (RIVER.jointMember(list, members, m.to) >= 0) lands++; }
+				else recv++;
+			}
+			bed /= count;
+			for (let k = 0; k < count; k++) {
+				const m = members[list[k]];
+				m.s.bed = bed;
+				if (!(m.s.wRef > bed)) m.s.wRef = bed;
+			}
+			// a seam, not a confluence: two reaches, all parties at their ends, one giving to the other
+			if (rs !== 2 || ends !== count || gives !== 1 || recv < 1 || lands !== 1 || spans <= 0) continue;
+			let volLeft = vol;
+			let loadLeft = load;
+			for (let k = 0; k < count; k++) {
+				const m = members[list[k]];
+				const s = m.s;
+				const share = m.span / spans;
+				if (k + 1 === count) {
+					s.vol = volLeft;
+					s.load = loadLeft;
+				} else {
+					s.vol = vol * share;
+					s.load = load * share;
+					volLeft -= s.vol;
+					loadLeft -= s.load;
+				}
+				s.volLive = true;
+				m.pooled = true;
+			}
+			RIVER.jointPooled++;
+		}
+		for (let g = gc; g < groups.length; g++) groups[g].length = 0;
+		return river;
+	},
+
+	// the member of a node group a station object is, or -1
+	jointMember(list, members, station) {
+		if (!station) return -1;
+		for (let k = 0; k < list.length; k++) if (members[list[k]].s === station) return k;
+		return -1;
+	},
+
+	// wrap-aware squared distance between two stations, within the pooled radius
+	jointNear2(a, b, r2) {
+		let dx = b.x - a.x;
+		let dy = b.y - a.y;
+		if (RIVER.WRAP_X) dx -= RIVER.MAP_NX * Math.round(dx / RIVER.MAP_NX);
+		if (RIVER.WRAP_Y) dy -= RIVER.MAP_NY * Math.round(dy / RIVER.MAP_NY);
+		return dx * dx + dy * dy <= r2;
+	},
+
 	// the two visits of one crossing share a bond id: migration displaces them by their own
 	// curvature, so without this the node drifts apart and the same crossing re-fires
 	// forever (each fire adds two stations — the junction count runs away). Snap bonded

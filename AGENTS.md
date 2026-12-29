@@ -67,10 +67,10 @@ getObj().data().action()
 	two_shores.js — owns the two-shores step: springs, bank forces, mass ledger. edit for what moves a shore and step order.
 	shore_metrics.js — owns the numbers behind the Two shores river views: per water cell, per bank, their scale, captions, data-tab figures. edit for what a view means and how its scale moves.
 	shore_view.js — owns drawing of those views: coloured water, bank bands, outlines, hover rows, old-bed tint. edit for how they look.
-	river.js   — owns central-line reaches, stored amount per station (`vol` → derived `q`/`w` in `applyReachFlow`), live waterline/slope/width seeding, bank footprints and local subdivide. edit for reach seeds, sample spacing, section footprints, subdivide rules.
+	river.js   — owns central-line reaches, stored amount per station (`vol` → derived `q`/`w` in `applyReachFlow`), live waterline/slope/width seeding, bank footprints, local subdivide and the junction seam pool (`shareJoints`). edit for reach seeds, sample spacing, section footprints, subdivide rules, what a shared vertex pools.
 	balance.js — owns the 19-mode river view catalog, balance-factor ramps/captions and zero-alloc erosion–deposition factor evaluation via CURVE/LAW/WATER. edit for view modes, ramps, balance scores, legend copy.
 	network.js — owns planar overlay graph splitting (T/X/self-intersections), dual-law conductance (Manning + RIVER.channelConductance), unit-head solver, junction IN/OUT currents, hit-testing and 4-connected polyline rasterization. edit for overlay graph/solver rules and dig rasterization.
-	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), centerline bank ribbons, overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip.
+	render.js  — owns canvas, aspect-preserving draw, map/river views (incl. Plain), centerline bank ribbons (mitered, bend-aware offsets), overlay layers, colorbar legend with caption and enriched tooltip. edit for draw layers, colors, debug views, tooltip, how a bend offsets.
 	ui.js      — owns the 3-column studio DOM (left #views sidebar, right #ioBar and Sim/Loops/Draw/Data tabs) and the row table. edit for controls layout, tabs, row specs.
 	report.js  — owns compact plain-text reports, clipboard copy/paste and report parsing into river snapshots. edit for report fields, formatting, parser.
 	main.js    — owns boot, tab/panel wiring, pointer tools (Inspect/Draw/Inlet/Outlet/Source), paste and overlay/dig glue. edit for load order, boot, wiring.

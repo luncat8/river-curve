@@ -874,20 +874,24 @@ for (const seed of [3, 8]) {
 	river.reaches.push(trib);
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
-	run(map, river, 1500);
+	// settle past the contact: a junction that ponds before it cuts holds water for a few
+	// hundred steps, and the channel below it only carries the sum once the node is open
+	run(map, river, 3000);
 	const G = FLOWGRAPH;
 	close(G.total, stem.discharge + 0.03, 'both springs enter the graph', 1e-9);
 	assert.equal(G.lost, 0, 'nothing is lost between the springs and the host');
-	let stemMax = 0;
+	// read the merged share from the network, not from a reach object: topology cuts rename the
+	// pieces, so `stem` may by now be only the segment above the junction
+	let merged = 0;
 	let tribMax = 0;
 	for (let e = 0; e < G.edges; e++) {
 		const r = river.reaches[G.reachOf[e]];
 		const c = Math.abs(G.carried[e]);
-		if (r === stem) stemMax = Math.max(stemMax, c);
 		if (r.samples.indexOf(tribHead) >= 0) tribMax = Math.max(tribMax, c);
+		else merged = Math.max(merged, c);
 	}
 	close(tribMax, 0.03, 'the tributary branch carries its spring', 1e-9);
-	assert.ok(stemMax > tribMax, 'the host below the junction carries more than the tributary alone');
+	assert.ok(merged >= stem.discharge + 0.03 - 1e-9, `the host below the junction carries both springs: ${merged}`);
 	// stations survive topology cuts: the live spring is the piece holding the head station
 	let live = null;
 	for (const r of river.reaches) if (r.samples.indexOf(tribHead) >= 0 && FLOWGRAPH.isSpring(r)) live = r;
