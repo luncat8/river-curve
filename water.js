@@ -20,8 +20,9 @@ const WATER = {
 	celScratch: null,
 	// mass ledger: terrain0 + load0 is the closure baseline; recycled mass returns to a source, pending waits
 	ledger: { terrain0: 0, load0: 0, input: 0, eroded: 0, deposited: 0, exported: 0, recycled: 0, pending: 0 },
-	// water amount ledger: springs in, genuine exits and vanished pools out; held water
-	// (pooled at a settled tail) stays stored in its station, counted in `held` as a flow
+	// water amount ledger: springs in, genuine exits and vanished pools out; `held` counts
+	// only water stranded at a cut end whose hand-off is missing — a settled or growing
+	// open tip pools by design, stays stored in its station, and is not counted
 	amount: { stored0: 0, spring: 0, exported: 0, pooled: 0, held: 0, moved: 0 },
 
 	MAX_CFL: 0.9,
@@ -254,6 +255,10 @@ const WATER = {
 		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
 		const step = dt / steps;
 		const A = WATER.amount;
+		// only a cut end expects a hand-off: an open tip with no target pools or grows by
+		// design, so its standing water is stored, not stranded in a handover
+		const heldF = !!(reach.closed || reach.cutFirst || (reach.dock && RIVER.dockFirst(reach.dock) >= 0));
+		const heldL = !!(reach.closed || reach.cutLast || (reach.dock && RIVER.dockLast(reach.dock) >= 0));
 		for (let k = 0; k < steps; k++) {
 			for (let i = n - 1; i >= 0; i--) {
 				const a = samples[i];
@@ -264,8 +269,8 @@ const WATER = {
 				let frac = cel[i] * step / eff;
 				if (!(frac > 0)) continue;
 				if (frac > 1) frac = 1;
-				if (back && i === 0 && toF === null) { A.held += a.vol * frac; continue; }
-				if (!back && i === n - 1 && toL === null) { A.held += a.vol * frac; continue; }
+				if (back && i === 0 && toF === null) { if (heldF) A.held += a.vol * frac; continue; }
+				if (!back && i === n - 1 && toL === null) { if (heldL) A.held += a.vol * frac; continue; }
 				const mass = a.vol * frac;
 				a.vol -= mass;
 				A.moved += mass;

@@ -18,14 +18,6 @@ const run = (map, river, steps) => {
 	return river;
 };
 const springOf = river => river.reaches.find(r => FLOWGRAPH.isSpring(r));
-const peakVol = river => {
-	let best = null;
-	let bestVol = -1;
-	for (const r of river.reaches) for (const s of r.samples) {
-		if (s.vol > bestVol) { bestVol = s.vol; best = s; }
-	}
-	return best;
-};
 const closeAmt = (river, label) => {
 	const rec = WATER.amountReconcile(river);
 	const scale = Math.max(1, Math.abs(rec.spring));
@@ -63,10 +55,21 @@ const closeAmt = (river, label) => {
 	assert.ok(storedOn > stored0 + 5, `stored amount rises while injecting: ${stored0} -> ${storedOn}`);
 	// the self-meeting split may have retired the boot object: switch off the live piece
 	RIVER.setReachQ(map, springOf(river), 0);
-	const peakPath = [peakVol(river).y];
+	// seam crossing is measured at the front, not the single wettest station: junction
+	// pooling mixes a loop's profile, so the maximum wanders while the front laps on —
+	// what must hold is water beyond the seam, sustained, while total moved keeps growing
+	const seamVolNow = () => {
+		let v = 0;
+		for (const r of river.reaches) for (const s of r.samples) if (s.y >= map.ny) v += s.vol || 0;
+		return v;
+	};
+	const seamOn = seamVolNow();
+	assert.ok(seamOn > 1, `the pulse front crossed the Y seam while injecting: seam volume ${seamOn.toFixed(3)}`);
+	const movedOn = WATER.amount.moved;
+	let seamMin = Infinity;
 	for (let t = 0; t < 3000; t++) {
 		WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
-		if (t % 25 === 0) peakPath.push(peakVol(river).y);
+		if (t % 250 === 249) seamMin = Math.min(seamMin, seamVolNow());
 	}
 	closeAmt(river, 'pulse off');
 	assert.equal(FLOWGRAPH.total, 0, 'the graph total falls to zero with the source');
@@ -74,12 +77,9 @@ const closeAmt = (river, label) => {
 	assert.equal(WATER.amount.exported, 0, 'the pulse never leaves the wrapped map');
 	const storedOff = WATER.storedVolume(river);
 	assert.ok(Math.abs(storedOff - storedOn) < 1e-6, `stored amount conserved after switch-off: ${storedOn} -> ${storedOff}`);
-	const crossedAt = peakPath.findIndex(y => y >= map.ny);
-	assert.ok(crossedAt > 0, `the peak crossed the Y seam: ${peakPath.map(y => y.toFixed(0)).join(',')}`);
-	for (let i = 1; i <= crossedAt; i++) {
-		assert.ok(peakPath[i] >= peakPath[i - 1] - 2, `peak travels downstream to the seam: step ${i} ${peakPath[i - 1]} -> ${peakPath[i]}`);
-	}
-	assert.ok(peakPath.slice(crossedAt).filter(y => y >= map.ny).length >= 3, 'the peak keeps circulating past the seam');
+	assert.ok(seamMin > 1, `water keeps circulating past the seam: least seam volume ${seamMin.toFixed(3)}`);
+	assert.ok(WATER.amount.moved - movedOn > 3 * storedOn,
+		`the pulse keeps moving around the loop: moved ${movedOn.toFixed(1)} -> ${WATER.amount.moved.toFixed(1)}`);
 	let maxQ = 0;
 	for (const r of river.reaches) for (const s of r.samples) maxQ = Math.max(maxQ, s.q);
 	assert.ok(maxQ < 1.5 * Q, `no ballooning discharge: ${maxQ}`);

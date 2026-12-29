@@ -185,10 +185,16 @@ const FLOWGRAPH = {
 	dock(reaches, r, first, last) {
 		const { base, root, nodeAt, touched } = this;
 		const list = reaches[r].samples;
-		const atF = first >= 0 ? this.landing(reaches[first].samples, list[0]) : -1;
-		const atL = last >= 0 ? this.landing(reaches[last].samples, list[list.length - 1]) : -1;
-		let f = first >= 0 ? this.settleAt(reaches[first].samples, list[0], atF) : -1;
-		let l = last >= 0 ? this.settleAt(reaches[last].samples, list[list.length - 1], atL) : -1;
+		// a pinned dock joins at its pinned station: the identity the weld recorded, not
+		// whichever passage a geometric landing happens to prefer this step
+		let f = first >= 0 && list[0].dockAt ? reaches[first].samples.indexOf(list[0].dockAt) : -1;
+		let l = last >= 0 && list[list.length - 1].dockAt ? reaches[last].samples.indexOf(list[list.length - 1].dockAt) : -1;
+		const atF = f >= 0 ? f : first >= 0 ? this.landing(reaches[first].samples, list[0]) : -1;
+		const atL = l >= 0 ? l : last >= 0 ? this.landing(reaches[last].samples, list[list.length - 1]) : -1;
+		if (f < 0 && first >= 0) f = this.settleAt(reaches[first].samples, list[0], atF);
+		if (l < 0 && last >= 0) l = this.settleAt(reaches[last].samples, list[list.length - 1], atL);
+		if (f >= 0 && list[0].dockAt) list[0].land = reaches[first].samples[f];
+		if (l >= 0 && list[list.length - 1].dockAt) list[list.length - 1].land = reaches[last].samples[l];
 		// both mouths at one station still leave a way past each other along the host
 		if (first >= 0 && first === last && f === l && reaches[first].samples.length > 1) {
 			const top = reaches[first].samples.length - 1;
@@ -217,6 +223,22 @@ const FLOWGRAPH = {
 		const li = this.settleAt(hs, end, at);
 		if (li < 0 || li >= hs.length) return true;
 		return MAP.lapOf(map, end.y) === MAP.lapOf(map, hs[li].y);
+	},
+
+	// A dock joins the graph as a junction when it is a same-lap junction, or when a
+	// spring's pinned station is the very spot its mouth sits on, one lap apart: on the
+	// torus the two coincide and the per-edge lap shifts carry the junction. A cut piece
+	// docking across the lap is this lap's boundary exit, never a junction — joining it
+	// would close a circulation that gains a lapDrop every time around.
+	dockJoinable(map, reaches, r, endIdx, hostIdx) {
+		if (hostIdx < 0) return false;
+		if (this.sameLap(map, reaches, r, endIdx, hostIdx)) return true;
+		if (!this.isSpring(reaches[r])) return false;
+		const end = reaches[r].samples[endIdx];
+		if (!end.dockAt) return false;
+		const dx = MAP.deltaX(map, end.dockAt.x - end.x);
+		const dy = MAP.deltaY(map, end.dockAt.y - end.y);
+		return dx * dx + dy * dy <= RIVER.DOCK_R * RIVER.DOCK_R;
 	},
 
 	build(map, reaches) {
@@ -252,9 +274,12 @@ const FLOWGRAPH = {
 				const mine = reaches[r].samples;
 				const firstHost = this.host(reaches, r, RIVER.dockFirst(dock));
 				const lastHost = this.host(reaches, r, RIVER.dockLast(dock));
+				// a docked reach enters the graph even when its dock is a boundary exit of
+				// its own lap rather than a junction, or its spring vanishes with the lap
+				if (firstHost >= 0 || lastHost >= 0) touched[r] = 1;
 				this.dock(reaches, r,
-					firstHost >= 0 && this.sameLap(map, reaches, r, 0, firstHost) ? firstHost : -1,
-					lastHost >= 0 && this.sameLap(map, reaches, r, mine.length - 1, lastHost) ? lastHost : -1);
+					firstHost >= 0 && this.dockJoinable(map, reaches, r, 0, firstHost) ? firstHost : -1,
+					lastHost >= 0 && this.dockJoinable(map, reaches, r, mine.length - 1, lastHost) ? lastHost : -1);
 			}
 			// a periodic wrap loop on the same Y lap connects its tail back to its head
 			if (RIVER.isPeriodicLoop(map, reaches[r])) {
@@ -348,11 +373,11 @@ const FLOWGRAPH = {
 		if (!this.isOutlet(reach)) return;
 		// a periodic loop closes onto itself across the seam: no free exit
 		if (RIVER.isPeriodicLoop(map, reach)) return;
-		// a docked mouth ends inside the reach it opens into: when on the same Y lap the
-		// shared node is a junction to flow through, not an outlet. A cross-Y-lap dock
+		// a docked mouth ends inside the reach it opens into: a joinable dock shares its
+		// node as a junction to flow through, not an outlet. A non-joinable cross-lap dock
 		// leaves this lap downhill and drains at this lap's boundary outlet.
 		const dockL = this.host(reaches, r, RIVER.dockLast(reach.dock));
-		if (dockL >= 0 && this.sameLap(map, reaches, r, n - 1, dockL)) return;
+		if (dockL >= 0 && this.dockJoinable(map, reaches, r, n - 1, dockL)) return;
 		const v = nodeAt[g + n - 1];
 		outlet[v] = 1;
 		if (!list[n - 1].shut) drains[v] = 1;

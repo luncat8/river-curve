@@ -2952,6 +2952,23 @@ const RIVER = {
 	// read as a fresh crossing by the next report.
 	jointStamp: 0,
 
+	// a loop hand-off station is live only while the tail still ends on it (within
+	// DOCK_R, toroidally) and the station still exists in some reach: growth and cuts
+	// move the tail on, and a stale identity would teleport its outflow back upstream
+	// forever while blocking the mouth from growing
+	loopHandStale(river, tail, at) {
+		if (!at) return true;
+		let dx = at.x - tail.x;
+		let dy = at.y - tail.y;
+		if (RIVER.WRAP_X) dx -= RIVER.MAP_NX * Math.round(dx / RIVER.MAP_NX);
+		if (RIVER.WRAP_Y) dy -= RIVER.MAP_NY * Math.round(dy / RIVER.MAP_NY);
+		if (dx * dx + dy * dy > RIVER.DOCK_R * RIVER.DOCK_R) return true;
+		for (let r = 0; r < river.reaches.length; r++) {
+			if (river.reaches[r].samples.indexOf(at) >= 0) return false;
+		}
+		return true;
+	},
+
 	// Clear joint flags (and orphaned bonds) no longer referenced by any live bonded pair
 	// or live docked reach mouth. Without this, absorbed loops leave permanent pinned kinks
 	// that disable anti-kink, block remesh folding, and blind findTopoWeld/findTopoCross.
@@ -3013,9 +3030,13 @@ const RIVER = {
 			if (!(tl >= 0 && tl < n)) tl = -1;
 			// a dock is only as good as its landing: a cut that moved the target station
 			// away leaves the mouth pointing rows upstream, so resolve the landing and
-			// drop the stale end - the mouth then holds or grows free like any open end
-			if (tf >= 0 && !(reaches[tf].samples.length > 1 && FLOWGRAPH.landingStation(reaches[tf].samples, list[0]) >= 0)) tf = -1;
-			if (tl >= 0 && !(reaches[tl].samples.length > 1 && FLOWGRAPH.landingStation(reaches[tl].samples, list[list.length - 1]) >= 0)) tl = -1;
+			// drop the stale end - the mouth then holds or grows free like any open end.
+			// A pinned mouth's landing is its pinned station: identity, never a raw
+			// geometric landing on another lap's passage (which also rewrites `land`)
+			const dockLive = (host, m) => host && host.samples.length > 1 &&
+				((m.dockAt && host.samples.indexOf(m.dockAt) >= 0) || FLOWGRAPH.landingStation(host.samples, m) >= 0);
+			if (tf >= 0 && !dockLive(reaches[tf], list[0])) tf = -1;
+			if (tl >= 0 && !dockLive(reaches[tl], list[list.length - 1])) tl = -1;
 			if (tf < 0 && tl < 0) {
 				reach.dock = null;
 				continue;
@@ -3051,6 +3072,28 @@ const RIVER = {
 					if (dx * dx + dy * dy <= dockR2) ts[i].jKeep = stamp;
 				}
 			}
+		}
+		// 2b) live loop hand-offs: a loopBackAt/loopForwardAt identity whose tail has moved
+		// on is dropped and the tail opened as a free river end (the head end of a closed
+		// piece stays cut, exactly as a released dock mouth behaves in dockFollow)
+		for (let r = 0; r < n; r++) {
+			const reach = reaches[r];
+			const list = reach.samples;
+			if (!list.length) continue;
+			const tail = list[list.length - 1];
+			if (reach.loopBackAt && RIVER.loopHandStale(river, tail, reach.loopBackAt)) {
+				reach.loopBack = null;
+				reach.loopBackAt = null;
+				reach.closed = false;
+				reach.cutLast = false;
+			}
+			if (reach.loopForwardAt && RIVER.loopHandStale(river, tail, reach.loopForwardAt)) {
+				reach.loopForward = null;
+				reach.loopForwardAt = null;
+				reach.closed = false;
+				reach.cutLast = false;
+			}
+			if (reach.dockVisit && list.indexOf(reach.dockVisit) < 0) reach.dockVisit = null;
 		}
 		// 3) release unreferenced joints and fold any trapped short span / hairpin
 		let any = false;
@@ -3601,6 +3644,11 @@ const RIVER = {
 			// transits - handovers, mutual rings, pass-through stations, confluences
 			const outSide = at === reach.samples.length - 1 ? !s.back : !!s.back;
 			m.transit = !(m.end && m.to === null && outSide);
+			// a spring branch the steady graph assigns no flow transits nothing: it
+			// impounds what it holds instead of drawing a pooled share that keeps a
+			// dried branch's tail wet forever (cut pieces are through-segments of the
+			// host channel and pool as before)
+			if (m.end && !(reach.routeQ > 0) && FLOWGRAPH.isSpring(reach)) m.transit = false;
 			spans += m.span;
 			bed += s.bed > 0 ? s.bed : 0;
 			if (m.transit) {
