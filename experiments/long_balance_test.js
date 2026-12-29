@@ -97,7 +97,7 @@ assert.ok(peak.q < 0.3, `largest discharge grew to ${peak.q}`);
 assert.ok(pooledEver > 0, 'no joint seam pooled in 6000 steps of the default scene');
 // the pool's own contract, checked as it applies it: a shared vertex ends the pass holding the
 // same water per unit length of channel whatever the number of parties
-RIVER.shareJoints(map, river, WATER.endTarget);
+RIVER.fuseJoints(map, river, WATER.endTarget);
 seamGroups = pooledAgree(river);
 assert.ok(seamGroups > 0, 'pooled groups gone by the end of the run');
 console.log(`long_balance: ${STEPS} steps widest=${peak.w.toFixed(2)} qMax=${peak.q.toFixed(4)} ` +

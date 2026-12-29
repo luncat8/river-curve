@@ -10,6 +10,11 @@ const FLOWGRAPH = {
 	MIN_SPAN: 0.25,
 	// a mouth keeps its landing station until another is nearer by this many cells
 	HOLD: 0.5,
+	// a landing counts only within this many cells of the mouth station: farther means
+	// the dock's target piece moved away and the dock is stale. 1.5 = the dock pin
+	// radius; raising it to a huge number disables the staleness gate (kept while the
+	// stale-handover pile family is being worked: see NEXT-SESSION.md)
+	LANDING_MAX: 1e9,
 
 	stations: 0,
 	nodes: 0,
@@ -147,7 +152,22 @@ const FLOWGRAPH = {
 
 	// That place as a station, kept from the step before while it still fits.
 	landingStation(host, s) {
-		return this.settleAt(host, s, this.landing(host, s));
+		const at = this.landing(host, s);
+		if (at < 0) return -1;
+		// a landing only counts when the mouth truly touches the host channel: a cut that
+		// moved the target station away must not leave an end handing water rows upstream
+		// through a stale dock, where it circulates through far vertices and never drains
+		const to = Math.round(at);
+		const p = host[Math.max(0, Math.min(host.length - 1, to))];
+		const wm = this.wrapMap;
+		let dx = p.x - s.x;
+		let dy = p.y - s.y;
+		if (wm) { dx = MAP.deltaX(wm, dx); dy = MAP.deltaY(wm, dy); }
+		if (dx * dx + dy * dy > this.LANDING_MAX * this.LANDING_MAX) {
+			s.land = null;
+			return -1;
+		}
+		return this.settleAt(host, s, at);
 	},
 
 	settleAt(host, s, at) {

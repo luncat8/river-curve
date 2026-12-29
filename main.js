@@ -852,17 +852,17 @@ const LOOP_PRESETS = {
 	tight: {
 		collapseLen: 18, collapseMerge: 8, collapseRadius: 3.5,
 		shrinkDryOnly: true, shrinkByDt: true, shrinkRate: 0.001, shrinkMax: 0.03,
-		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 1, widthSeedBlend: 0.1,
+		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 1,
 	},
 	legacy: {
 		collapseLen: 72, collapseMerge: 16, collapseRadius: 0,
 		shrinkDryOnly: false, shrinkByDt: false, shrinkRate: 0.001, shrinkMax: 0.03,
-		collapseLinger: 12, closedKinkGuard: false, closedKinkScale: 1, widthSeedBlend: 1,
+		collapseLinger: 12, closedKinkGuard: false, closedKinkScale: 1,
 	},
 	off: {
 		collapseLen: 0, collapseMerge: 0, collapseRadius: 0,
 		shrinkDryOnly: true, shrinkByDt: true, shrinkRate: 0, shrinkMax: 0.03,
-		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 0, widthSeedBlend: 0,
+		collapseLinger: 12, closedKinkGuard: true, closedKinkScale: 0,
 	},
 };
 
@@ -894,7 +894,6 @@ function applyLoopSettings(cfg) {
 	setNum('collapseLinger', RIVER, 'COLLAPSE_LINGER', 'collapse-linger');
 	setBool('closedKinkGuard', WATER, 'CLOSED_KINK_GUARD', 'closed-kink-guard');
 	setNum('closedKinkScale', WATER, 'CLOSED_KINK_SCALE', 'closed-kink-scale');
-	setNum('widthSeedBlend', RIVER, 'WIDTH_SEED_BLEND', 'width-seed-blend');
 }
 
 function refreshView() {
@@ -944,7 +943,6 @@ function captureSettings() {
 		collapseLinger: RIVER.COLLAPSE_LINGER,
 		closedKinkGuard: WATER.CLOSED_KINK_GUARD,
 		closedKinkScale: WATER.CLOSED_KINK_SCALE,
-		widthSeedBlend: RIVER.WIDTH_SEED_BLEND,
 		mapView: RENDER.mapView,
 		riverView: RENDER.riverView,
 	};
@@ -1254,11 +1252,6 @@ function wire() {
 		id: 'closed-kink-scale', label: 'Closed kink scale', min: 0, max: 1, step: 0.05, value: WATER.CLOSED_KINK_SCALE,
 		format: v => `${Math.round(v * 100)}%`,
 		onInput: v => { WATER.CLOSED_KINK_SCALE = v; },
-	});
-	UI.slider({
-		id: 'width-seed-blend', label: 'Birth width ease', min: 0, max: 1, step: 0.05, value: RIVER.WIDTH_SEED_BLEND,
-		format: v => v >= 1 ? 'snap' : v <= 0 ? 'keep' : `${Math.round(v * 100)}%`,
-		onInput: v => { RIVER.WIDTH_SEED_BLEND = v; },
 	});
 	const loopNote = UI.box('loopNote', 'note');
 	loopNote.textContent = 'A radius 2–3 cell loop has arc 2πr ≈ 13–19 c (diameter 2–3 c ≈ 6–9 c). Set Collapse arc len to 0 to disable shrink/merge.';

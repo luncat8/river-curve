@@ -198,7 +198,8 @@ const WATER = {
 			// a dock across the seam still lands on the host station folded home; the graph's
 			// same-lap rule frames steady levels, amount simply crosses at the meeting point
 			if (host && host.samples.length > 1) {
-				return host.samples[FLOWGRAPH.landingStation(host.samples, endS)];
+				const at = FLOWGRAPH.landingStation(host.samples, endS);
+				if (at >= 0) return host.samples[at];
 			}
 			const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
 			if (backAt) {
@@ -477,7 +478,11 @@ const WATER = {
 		out.driveL = straightDrive + (kappa < 0 ? bendDrive : 0);
 		out.driveR = straightDrive + (kappa > 0 ? bendDrive : 0);
 		out.bendDrive = bendDrive;
-		out.referenceCost = sample.d > 0 && sample.ds > 0 ? sample.d * sample.ds : 0;
+		// the booking divisor is the strip the sweep cuts, floored like transport's span:
+		// bonded junction visits sit microscopically apart, and an unfloored divisor turns
+		// one cut cell into a huge width delta that the seam pool then averages into every
+		// party of the vertex
+		out.referenceCost = sample.d > 0 && sample.ds > 0 ? sample.d * Math.max(sample.ds, WATER.MIN_SPAN) : 0;
 		return out;
 	},
 
@@ -649,9 +654,9 @@ const WATER = {
 				res.spent = 0;
 				res.cells = 0;
 				WATER.depositFootprint(map, sample, fp, budget, dnMax, res);
-				if (!(res.spent > 0)) continue;
-				sample.load -= res.spent;
-				const shrink = sample.ds > 0 && sample.d > 0 ? res.spent / (sample.d * sample.ds) : 0;
+			if (!(res.spent > 0)) continue;
+			sample.load -= res.spent;
+			const shrink = sample.ds > 0 && sample.d > 0 ? res.spent / (sample.d * Math.max(sample.ds, WATER.MIN_SPAN)) : 0;
 				if (fp === sample.fpInL) {
 					shrinkL += shrink;
 					sample.dwL = (sample.dwL || 0) - shrink;
@@ -1010,7 +1015,7 @@ const WATER = {
 		FLOWGRAPH.route(map, river);
 		// seams first: a junction vertex two curves share is one cross-section, so its
 		// parties must carry one amount and one carved bed before anything moves
-		RIVER.shareJoints(map, river, WATER.endTarget);
+		RIVER.fuseJoints(map, river, WATER.endTarget);
 		WATER.injectSources(river, dt);
 		// junction inflow before any transport: every mouth takes its share of its landing
 		// station's outflow, so hosts then transport only what the mouths left behind
@@ -1084,9 +1089,12 @@ const WATER = {
 			const { samples, dock } = reach;
 			const host = dock ? reaches[RIVER.dockLast(dock)] : null;
 			if (host) {
-				host.samples[FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1])].load += reach.lastExport;
-				reach.lastExport = 0;
-				continue;
+				const at = FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1]);
+				if (at >= 0) {
+					host.samples[at].load += reach.lastExport;
+					reach.lastExport = 0;
+					continue;
+				}
 			}
 			// a junction tail (loop piece closing on its junction, or an upstream piece
 			// ending at the junction its successor docks to) returns its export to that

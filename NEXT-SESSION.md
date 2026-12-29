@@ -1,89 +1,102 @@
-# Next session: lakes (P3) — hold nodes become basins
+# Next session: finish junction fusion — the stale-handover family
 
-Branch: `arena/12619e8b-river-curve`. Shipped on it: P2 water amount, per
-`plan-water-conservation.md` and the investigation in
-`plan-pulse-investigation.md`. Full suite 29/29 (incl. new
-`experiments/water_amount_test.js`); the acceptance pulse (default 64×128,
-Q max then 0) circulates across the Y seam indefinitely with the amount
-ledger at round-off (`amtRes≈1e-14`, `amtIn=4.800`, `amtOut=0`).
+Branch: `arena/f084c6b7-river-curve`. The junction-fusion rewrite
+(`plan-junction-fusion.md`) is committed on it. Suite 27/29: everything green
+except the two fixtures below, which share one defect family — **an end of a
+reach holds its water because its handover target went stale after topology
+churn**. Fix that family, write `experiments/seam_fusion_test.js` (contract in
+the plan), and junction fusion is done.
 
-## What P2 changed (the architecture now)
+## The two RED fixtures
 
-- Discharge is derived, never prescribed: `s.vol` per station is the state;
-  `RIVER.applyReachFlow` derives `q = c·vol/span`, wet width
-  `(5/3)·vol/(d·span)`, `speed` from those (in `refresh`, before transport).
-- `WATER.advectVolume` carries amount at kinematic celerity `LAW.celerity`
-  (CFL substeps); boundary outflow goes through `deliverVolume`: dock host
-  station (cross-lap allowed), pool at the end station, or `amount.exported`
-  only at a genuine sink exit. `WATER.amount` is the water ledger; the Data
-  tab shows in/out/stored/residual next to the sediment ledger.
-- `FLOWGRAPH` publishes steady shares only: `settled` per station and
-  `divertFrac` at mouths. Junctions split arriving amount (`divertVol`, rate
-  `κ = F·frac/(1−frac+F·frac)` — plain `frac·F` double-counts the outflow);
-  springs inject `Q·dt` at the head (`injectSources`). Sediment splits with
-  the same κ form in `WATER.divert`.
-- `tailQ` reads the station above the tail (a pooling tail's own reading is
-  impounded volume, not arriving discharge).
-- Two latent topology bugs fixed along the way: `releaseStaleJoints` bond
-  pairs now measure tile distance (cross-lap pairs read as paired), and
-  `findTopoCross`/`findAllCrossings` skip crossings within `JOINT_R` of a
-  joint endpoint (coincident joint piles at worked-over junctions otherwise
-  re-insert visits forever — the +128-stations/step explosion).
-- `RIVER.sectionSpan` is floored at `WATER.MIN_SPAN` like transport.
-- Deaths of the old model to remember: `WIDTH_SEED_BLEND` easing (constant
-  remains in law.js, unused), prescribed `qBase` wave (`WATER.advectFlow`
-  deleted), instant widening on Q change (width follows arriving amount).
+1. `experiments/water_amount_test.js:85` — `no ballooning discharge: 3.79`
+   (default 64×128 scene, wrap both, pulse Q 0.08 × 300 steps then 0, then
+   3000 more). One station piles the whole pulse: r1 i67 (x20.9, y165.9 —
+   lap 2) holds `vol=11.18`, `w=354` while neighbours hold 0.04.
+   Diagnosis: r1 is a cut piece (`cutFirst`, dock `toFirst=0`); `cutPiece`
+   copied `loopBackAt` by reference from the retired `from` reach, so the
+   station it names belongs to NO live reach. `WATER.endTarget` then finds no
+   `backAt` in any reach, `isPeriodicLoop` is false, `freeEndHolds` returns
+   true on a wrapY map → toL = null → the tail's outflow is HELD every step
+   (`A.held += vol·frac`) → the pile. Fix direction: validate
+   `loopBackAt`/`loopForwardAt` by identity each topology pass (station still a
+   member of a live reach, still within tile `JOINT_R` of the mouth); on
+   failure re-resolve the wrap re-entry geometrically (landing on the
+   lap-below channel) or drop it and let wrap growth continue the channel.
+   Same check for `dockVisit`. Probe recipe: rebuild `/tmp/balloon2.js`
+   (replicate the pulse scene, after 3300 steps dump every sample's
+   vol/ds/back/land/dockAt, watch one `WATER.stepRiver` phase-by-phase).
 
-## Junction seams (2026-12-29)
+2. `experiments/wrap_test.js:874` (case 5) — `both springs enter the graph:
+   0.02 != 0.05`. Two springs (stem 0.02 + trib 0.03) grow into one host on a
+   flat wrapY map. The trib keeps `isSpring`, `discharge=0.03`, a live dock
+   (`toLast=0`), but its `routeQ` decays to 0.000 during the cut cascade at
+   t≈1200–1500 and the junction node stops routing its share. NOTE: chaotic —
+   ulp-level seed changes move where this fails (it failed later at :905
+   "zeroed branch dried" before the width-law rewrite). Probe recipe: rebuild
+   `/tmp/case5_probe.js` (32×64 flat map, dig stem + trib path, dump
+   reaches/dock/routeQ every 500 steps).
 
-Per `plan-mesh-topology.md` defects 1–2, on `arena/70f384f7-river-curve`: a
-docked mouth shares its host's cross-section. `RIVER.shareJoints` runs before
-transport each step and pools amount, load and carved bed across the parties of
-a vertex — split by the arc each owns, so width per unit channel matches either
-side of the seam. Who may pool is water.js's answer (`WATER.endTarget`, injected
-as `takes`): a station that holds its own water is never filled. `slopeRef` and
-`qRef` stay each station's own; averaging them made a seam stop draining and
-grow past the tile (`qMax` 8.17, width 929, 3269 units stranded by t=8000).
-`render.js` offsets the banks along the bisector instead of the chord, with the
-inner side pulled inside the turn radius. Full suite 29/29 including the new
-`experiments/long_balance_test.js`, the only fixture long enough to see a seam
-that will not drain (6000 steps of the default scene).
+## What shipped in the fusion commit (all green)
 
-## Settled question (carried over)
+- `RIVER.applyReachFlow`: one width law — `wet=(5/3)·vol/(d·span)`,
+  `dry = bed>0?bed:(wRef>0?wRef:DEFAULT)`, `w=max(wet,dry)`,
+  `wExcess=bed−wRef`. The `bed:=w` ratchet is gone; `wRef` never rises to
+  terrain. `LAW.widthAfterReferenceChange`, `RIVER.WIDTH_SEED_BLEND`
+  (+ presets/UI), report `widthEase` all removed; routing/initial_bed tests
+  updated to the new law.
+- `RIVER.fuseJoints`/`fuseSeam`/`jointMember` (replaced `shareJoints`):
+  identity links = `dockAt`, `land`, bond pairs, `loopBackAt`/`loopForwardAt`,
+  ring/periodic tail↔head, missing-landing fallback. `fuseSeam` pools bed
+  over ALL members; pools vol+load over **transit** parties (an end impounds
+  only when `endTarget` is null in the flowing direction) split by owned arc.
+  long_balance: `widest=20.26 qMax=0.1844 stored=36.5203 pooled=4 seams=4`.
+- Width-delta booking (`referenceCost`, deposit shrink) floors the divisor by
+  `WATER.MIN_SPAN` — piled junction stations read microscopic `ds` and used to
+  birth a 31.68 bed.
+- Seed width anchors to the reach grade on local flats
+  (`sampleSlopeRef` in `seedSections`); `seedSections` writes bed/w/wRef from
+  ONE width (a 1-ulp bed>w used to snap `w` up on the next refresh).
+- `FLOWGRAPH.landingStation` staleness-gate plumbing exists but is DORMANT
+  (`LANDING_MAX: 1e9`): when enabled it rejects landings farther than the
+  given radius and returns −1; guards for −1 are in at five call sites
+  (`endTarget`, `returnExports`, the fuseJoints fallback,
+  `releaseStaleJoints` dock revalidation, `landingStation` itself).
 
-Neither a mode nor a gate for free tails: behaviour is emergent from arriving
-amount and the live tilt gradient.
+## The landing gate experiment (do NOT re-derive; results below)
 
-## Next (P3)
+With `LANDING_MAX = 1.5` AND a Y lap-align fold in `landing()`
+(`sy -= ny·round((sy−dy)/ny)` per segment, segment deltas folded by shortest
+rep, `dyOf` in `settleAt`): the stale-dock circulation died (trib
+`G.total=0.05` held to t=3000) and mesh_flow stayed green — but
+long_balance stranded 76.3 in a handover and case-5 blocked, because
+`route()`'s lap/node framing still assumes raw-coordinate landings. Plain
+shortest-rep folding (`deltaY` on the mouth delta) is WRONG on its own: it
+maps a genuine 63-row same-lap distance to −1 on a 64-row map. Conclusion:
+fix family (1)/(2) first, then set `LANDING_MAX = 1.5` and re-introduce the
+per-segment lap-align fold together, re-running long_balance + case-5 +
+water_amount immediately.
 
-Per `plan-lakes-central-line.md`: hold nodes become basins with
-stage–volume fill; `amount.pooled` becomes lake volume. A pooling tail today
-impounds volume in its end station (width inflates with `vol`); lakes give
-that water a stage instead.
+## Standing acceptance (user's terms)
 
-Also worth doing, in any order:
+Source Q to max for a few seconds, then 0: water propagates downhill by
+height gradient, wraps the Y seam, keeps flowing to infinity with the amount
+ledger closed; new rivers join existing ones as real seamless merged topology
+(one station set per vertex, no width/angle steps). Old wrong tests may be
+deleted; AGENTS.md house rules apply (single-tab indent, no hot-path
+allocations, ≤600 lines/file, L0 every batch, L1 smoke, bisect-friendly
+commits, worklog in `archive/`); `git push` "Invalid username or token" is
+expected — the user applies it manually.
 
-- Browser visual check of the acceptance scene (headless fixtures cannot
-  prove the pulse reads correctly on screen): default scene, Source Q max
-  for a few seconds, then 0 — pulse should run the channel, reappear at the
-  top, keep circulating; behind it the width returns to birth width.
-  `experiments/seam_view.js` rasterizes the ribbon headlessly in the meantime.
-- Topology still leaves two stations at one junction vertex: the seam reads
-  continuous because the pool rewrites both every step, not because the curve
-  fused. Folding them is the joint `bed` ratchet's real fix (8.86 at the seam
-  against ~1.55 upstream — `applyWidth` books `bed += dwL + dwR` per step).
-- Near-dry width collapse: `vol > 0` with `w = 0` along reach 2 of the default
-  scene (`bed` 1.6–1.9); `width_probe.js` prints the stations.
-- Geometric turns of 40 degrees and more remain unfused.
-- Remove the now-dead `WIDTH_SEED_BLEND`/`widthAfterReferenceChange` if
-  nothing references them (check `grep` first; UI slider may still name it).
+## Order of work
 
-## Standing rules
-
-- Wrap is never special: free ends and segments behave alike; amount crosses
-  at the meeting point (the graph's same-lap rule frames steady levels only).
-- Water is conserved: the graph total is the live springs, never more;
-  `amountReconcile` residual stays at round-off.
-- A ramp direction is state (`MAP.lapSign` from the tilt), never a mean of
-  the tile's own noise; one signed helper for laps, seams and edges.
-- AGENTS.md style/validation law; plans are standalone artifacts; worklog at end.
+1. Probe + fix stale `loopBackAt`/`loopForwardAt`/`dockVisit` after cuts
+   (water_amount balloon). Likely in `resolveTopology`/`releaseStaleJoints`.
+2. Probe case-5 node routing (trib `routeQ` decay) — suspect
+   `FLOWGRAPH.route` node framing when the landing station is inside a pile.
+3. Enable `LANDING_MAX = 1.5` + per-segment lap-align fold; full suite.
+4. Write `experiments/seam_fusion_test.js` per plan contract (bed ≤1.6×
+   non-joint neighbours within 6 stations @3000 steps; `w ≥ bed` where water
+   sits; no interior turn >40° at seams; pulse ledger closes, exported 0).
+5. Full suite green → visual check with the user (archive/1.webp scene) →
+   P3 lakes per the plan.

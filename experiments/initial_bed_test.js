@@ -126,12 +126,16 @@ const samples = reach.samples;
 assert.ok(samples.length > 8, 'reach has samples');
 assert.ok(samples[0].y < 1 && samples[samples.length - 1].y > ny - 2, 'endpoints pinned to source and outlet');
 for (let i = 1; i < samples.length; i++) assert.ok(samples[i].wl < samples[i - 1].wl, `waterline descends at ${i}`);
+const sReach0 = RIVER.reachSlope(samples);
 for (const sample of samples) {
 	assert.ok(sample.slope > 0, 'every seeded slope is positive');
 	assert.ok(Number.isFinite(sample.kappa), 'curvature finite');
 	assert.ok(Number.isFinite(sample.speed), 'speed finite');
-	const ref = LAW.referenceWidth(sample.q, sample.d, sample.slope, reach.roughness);
-	close(sample.wRef, ref, 'w_ref from local slope');
+	// the seed anchors to the reach grade on local flats: a near-zero local slope must not
+	// divide the width up into a wide spot
+	const anchored = sample.slope > sReach0 ? sample.slope : sReach0;
+	const ref = LAW.referenceWidth(sample.q, sample.d, anchored, reach.roughness);
+	close(sample.wRef, ref, 'w_ref from anchored slope');
 	close(sample.wExcess, sample.bed - sample.wRef, 'excess is carved bed beyond the reference');
 	assert.ok(sample.vol > 0, 'boot channel stands full of stored amount');
 	assert.ok(sample.w > 0, 'boot width positive');
@@ -184,10 +188,12 @@ const excess0 = 2.5;
 before.bed = before.wRef + excess0;
 before.wExcess = excess0;
 const wet0 = before.w;
+const vol0 = before.vol;
 RIVER.setTilt(map, reach, 0.1);
 close(samples[10].bed, before.bed, 'carved bed kept through tilt change');
 close(samples[10].wExcess, samples[10].bed - samples[10].wRef, 'excess stays bed beyond the reference');
-close(samples[10].w, wet0, 'wet width is the stored amount, untouched by tilt');
+close(samples[10].vol, vol0, 'stored amount untouched by tilt');
+close(samples[10].w, Math.max(wet0, before.bed), 'width follows the carved channel and the standing amount through a tilt change');
 MAP.generate(map, 7, 0.1);
 map.tilt = 0.05;
 const again = RIVER.create(map, BED.generate(map, 64, 0, 6));

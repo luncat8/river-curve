@@ -224,7 +224,8 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 
 	RIVER.setReachQ(map, reach, 0.005);
 	stepWater(1, 4000);
-	assert.ok(mid.w < wMid0, `lowering Q narrows the station (${mid.w.toFixed(2)} < ${wMid0.toFixed(2)})`);
+	assert.ok(Math.abs(mid.q - 0.005) < 1e-6, `lowering Q converges discharge (${mid.q})`);
+	assert.ok(Math.abs(mid.w - mid.bed) < 1e-9, `lowering Q recedes to the carved channel (${mid.w.toFixed(6)} vs bed ${mid.bed.toFixed(6)})`);
 	assert.ok(mid.w > 0 && mid.q > 0, 'lowering Q to 0.005 leaves positive wet width');
 
 	// Flood wave entering a dry open reach: dry stations draw no water until it arrives

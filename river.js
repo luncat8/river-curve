@@ -191,6 +191,12 @@ const RIVER = {
 			dockAt: null,
 			dockAtFirst: null,
 			dockAtLast: null,
+			// per-step seam scan: live stamp, and the reach/index a link partner resolves at
+			fuseMark: 0,
+			fuseR: 0,
+			fuseI: 0,
+			// seam slot assigned while the fusion pass collects its members
+			fuseTag: -1,
 		};
 		sample.fpOutL = RIVER.footprint();
 		sample.fpOutR = RIVER.footprint();
@@ -229,15 +235,14 @@ const RIVER = {
 		const sReach = RIVER.reachSlope(samples);
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			const ref = LAW.referenceWidth(q, sample.d, sample.slope, reach.roughness);
+			// the seed width answers to the anchored slope, not the station's own pooled
+			// waterline step: a flat or pooled stretch keeps the reach's grade instead of
+			// dividing the width by a near-zero local slope and birthing a wide spot
+			const ref = LAW.referenceWidth(q, sample.d, RIVER.sampleSlopeRef(sample, q, reach.roughness, sReach), reach.roughness);
 			sample.q = q;
 			sample.qBase = q;
 			sample.qRef = q;
 			sample.slopeRef = sample.slope > LAW.MIN_SLOPE ? sample.slope : 0;
-			sample.wRef = ref;
-			sample.w = ref > 0 ? ref : RIVER.DEFAULT_WIDTH;
-			sample.bed = sample.w;
-			sample.wExcess = sample.w - sample.wRef;
 			// the seeded channel stands full of its seed discharge: that water is stored
 			// amount and drains downstream by transport, it is not a standing prescription
 			const span = RIVER.sectionSpan(samples, i);
@@ -245,7 +250,13 @@ const RIVER = {
 			const c = LAW.celerity(sample.d, sRef, reach.roughness);
 			sample.vol = q > 0 && c > 0 && span > 0 ? q / c * span : 0;
 			sample.volLive = true;
-			if (sample.vol > 0 && sample.d > 0 && span > 0) sample.w = (5 / 3) * sample.vol / (sample.d * span);
+			// bed, width and excess must agree on ONE width: a bed left a rounding step
+			// above the standing width makes the next refresh snap the width up and
+			// read as a change before any water moved
+			sample.w = sample.vol > 0 && sample.d > 0 && span > 0 ? (5 / 3) * sample.vol / (sample.d * span) : (ref > 0 ? ref : RIVER.DEFAULT_WIDTH);
+			sample.wRef = ref;
+			sample.bed = sample.w;
+			sample.wExcess = sample.bed - sample.wRef;
 		}
 		reach.qSeeded = true;
 		RIVER.buildFootprints(map, reach);
@@ -591,9 +602,12 @@ const RIVER = {
 				const ref = LAW.referenceWidth(q, s.d, sRef, rough);
 				if (ref > 0) s.wRef = ref;
 			} else if (!(s.qRef >= 0)) s.qRef = 0;
+			// the section width is the carved channel with the water standing in it: the bed is
+			// terrain the water answers to, never the other way round, so a pulse widens the
+			// water above bankful and a recession returns it to the channel it carved
 			const dryW = s.bed > 0 ? s.bed : (s.wRef > 0 ? s.wRef : RIVER.DEFAULT_WIDTH);
-			s.w = s.vol > 0 && span > 0 && s.d > 0 ? (5 / 3) * s.vol / (s.d * span) : dryW;
-			if (q > 0 && s.w > s.bed) s.bed = s.w;
+			const wetW = s.vol > 0 && span > 0 && s.d > 0 ? (5 / 3) * s.vol / (s.d * span) : 0;
+			s.w = wetW > dryW ? wetW : dryW;
 			s.wExcess = s.bed - s.wRef;
 			s.speed = LAW.speed(q, s.w, s.d);
 		}
@@ -862,6 +876,7 @@ const RIVER = {
 		if (mouth.wRef > 0) reach.wrapWRef = mouth.wRef;
 		else if (mouth.w > 0) reach.wrapWRef = mouth.w;
 		else if (!(reach.wrapWRef > 0)) reach.wrapWRef = 1;
+		if (mouth.bed > 0) reach.wrapBed = mouth.bed;
 		if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
 		else if (mouth.q > 0) reach.wrapQ = mouth.q;
 		else if (!(reach.wrapQ >= 0)) reach.wrapQ = 0;
@@ -1410,9 +1425,20 @@ const RIVER = {
 			px.push(ux);
 			py.push(MAP.lapRow(map, reach.wrapLap, (path[k] / nx) | 0));
 		}
-		const raw = RIVER.resample(Float64Array.from(px), Float64Array.from(py), px.length);
+		// the appended chunk gets the smoothing a seeded path gets: the monotone trace walks
+		// cell centres, and resampled without these passes every turn of the trace stays in
+		// the stations as a hard 45-degree corner the elastic pass may not touch (joints aside)
+		const gx = Float64Array.from(px);
+		const gy = Float64Array.from(py);
+		for (let pass = 0; pass < RIVER.SMOOTH_PASSES; pass++) {
+			RIVER.smoothArray(gx);
+			RIVER.smoothArray(gy);
+		}
+		const raw = RIVER.resample(gx, gy, px.length);
 		// new stations take the reference width and discharge the mouth carries now, not
-		// the snapshot from when the route was stored: the arriving wave syncs from there
+		// the snapshot from when the route was stored: the arriving wave syncs from there.
+		// The bed comes from the mouth too: the dig continues the trench the mouth already
+		// has, so a pulse running while the tail grows never writes wide children
 		const headLap = MAP.lapOf(map, samples[0].y);
 		let mouthSlopeRef = 0;
 		for (let i = samples.length - 1; i >= 0; i--) {
@@ -1420,21 +1446,23 @@ const RIVER = {
 			const mouth = samples[i];
 			if (mouth.wRef > 0) reach.wrapWRef = mouth.wRef;
 			else if (mouth.w > 0) reach.wrapWRef = mouth.w;
+			if (mouth.bed > 0) reach.wrapBed = mouth.bed;
 			if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
 			else if (mouth.q > 0) reach.wrapQ = mouth.q;
 			mouthSlopeRef = mouth.slopeRef || 0;
 			break;
 		}
 		const wNew = reach.wrapWRef > 0 ? reach.wrapWRef : 1;
+		const bedNew = reach.wrapBed > 0 ? reach.wrapBed : wNew;
 		const qNew = reach.wrapQ >= 0 ? reach.wrapQ : 0;
 		const rawStart = samples.length;
 		for (let i = 1; i < raw.n; i++) {
 			const s = RIVER.section(raw.x[i], raw.y[i]);
-			s.w = wNew;
+			s.w = bedNew;
 			s.wRef = wNew;
-			s.bed = wNew;
+			s.bed = bedNew;
 			s.slopeRef = mouthSlopeRef;
-			s.wExcess = 0;
+			s.wExcess = bedNew - wNew;
 			s.q = 0;
 			s.qBase = 0;
 			s.qRef = qNew;
@@ -1800,7 +1828,6 @@ const RIVER = {
 	COLLAPSE_LINGER: 12,  // ticks a small leftover lingers before it is merged away
 	SHRINK_RATE: 0.001,   // fraction of distance to centroid covered per dt (or per step)
 	SHRINK_MAX: 0.03,     // cells per step a shrink may move one station
-	WIDTH_SEED_BLEND: 0.1, // how fast a new closed loop eases toward routed reference width (1=snap, 0=keep)
 	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, reconnect: 0, cap: 0, skip: 0 },
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)
@@ -2745,6 +2772,7 @@ const RIVER = {
 			piece.wrapCx = from.wrapCx;
 			piece.wrapSeam = from.wrapSeam;
 			piece.wrapWRef = from.wrapWRef;
+			piece.wrapBed = from.wrapBed;
 			piece.wrapQ = from.wrapQ;
 			piece.wrapStalled = from.wrapStalled;
 			piece.wrapMouth = from.wrapMouth;
@@ -2983,10 +3011,16 @@ const RIVER = {
 			// range only: a self index is a mouth on the own body, kept like any dock
 			if (!(tf >= 0 && tf < n)) tf = -1;
 			if (!(tl >= 0 && tl < n)) tl = -1;
+			// a dock is only as good as its landing: a cut that moved the target station
+			// away leaves the mouth pointing rows upstream, so resolve the landing and
+			// drop the stale end - the mouth then holds or grows free like any open end
+			if (tf >= 0 && !(reaches[tf].samples.length > 1 && FLOWGRAPH.landingStation(reaches[tf].samples, list[0]) >= 0)) tf = -1;
+			if (tl >= 0 && !(reaches[tl].samples.length > 1 && FLOWGRAPH.landingStation(reaches[tl].samples, list[list.length - 1]) >= 0)) tl = -1;
 			if (tf < 0 && tl < 0) {
 				reach.dock = null;
 				continue;
 			}
+			if (tf !== RIVER.dockFirst(dock) || tl !== RIVER.dockLast(dock)) RIVER.setDock(reach, tf, tl, reaches, r);
 			if (tf >= 0) {
 				const m = list[0];
 				const ts = reaches[tf].samples;
@@ -3409,21 +3443,207 @@ const RIVER = {
 		return river;
 	},
 
-	// One vertex, one cross-section: curve ends meeting inside JOINT_POOL_R are one station, so
-	// before anything moves they pool their water, their load and the bed they were dug into, and
-	// re-split the amount by the arc each owns - which is what makes the width either side of a
-	// seam match.  Bookkept at each end instead, a station drains faster than it refills and the
-	// seam reads as a knot with a wall through it.
-	// Only a seam that can drain pools: `takes` is WATER.endTarget (injected, since river.js must
-	// not reach into water.js) and names where an end's outflow lands, so a closed leftover or a
-	// settled tip - which holds its water - is never filled.  The counts below ask for exactly two
-	// reaches meeting end to end, one giving; a confluence or crossing shares the carved bed it was
-	// dug into and keeps its own water, its slope and its reference discharge.
-	JOINT_POOL_R: 0.5,
+	// One vertex, one cross-section: the stations topology welded to one point - a docked mouth
+	// and its exact host vertex, bonded crossing visits, a loop piece closing on its junction, a
+	// periodic loop's tail on its head - are one section. They pool the carved bed they were dug
+	// into, and a seam that hands water end to end also pools its amount and re-splits it by the
+	// arc each party owns, which is what makes the width either side of a seam match. Bookkept at
+	// each end instead, a station drains faster than it refills and the seam reads as a knot with
+	// a wall through it. Membership is by identity (dockAt, land, bond, loop pairs), never by
+	// distance: a party that migrated or a landing station that slid stays in its own seam, so a
+	// pooled volume can never land on a span too small to hold it.
+	// Only a seam that can drain pools water: `takes` is WATER.endTarget (injected, since
+	// river.js must not reach into water.js) and names where an end's outflow lands, so a closed
+	// leftover or a settled tip - which holds its water - is never filled. The counts below ask
+	// for exactly two reaches meeting end to end, one giving; a confluence or crossing shares the
+	// carved bed it was dug into and keeps its own water, its slope and its reference discharge.
+	fuseStamp: 0,
+	fuseEdges: [],
+	fuseRoot: null,
+	fuseRootGroup: null,
 	jointMembers: [],
 	jointGroups: [],
-	// seams the last pass pooled
+	// seams the last pass fused
 	jointPooled: 0,
+
+	fuseJoints(map, river, takes) {
+		const reaches = river.reaches;
+		const stamp = ++RIVER.fuseStamp;
+		for (let r = 0; r < reaches.length; r++) {
+			const samples = reaches[r].samples;
+			for (let k = 0; k < samples.length; k++) {
+				const s = samples[k];
+				s.fuseMark = stamp;
+				s.fuseR = r;
+				s.fuseI = k;
+				s.fuseTag = -1;
+			}
+		}
+		const edges = RIVER.fuseEdges;
+		let ec = 0;
+		const link = (a, b) => {
+			if (!b || b.fuseMark !== stamp || b === a) return;
+			if (ec + 1 > edges.length) edges.length = ec + 8;
+			edges[ec] = a;
+			edges[ec + 1] = b;
+			ec += 2;
+		};
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			const samples = reach.samples;
+			const n = samples.length;
+			if (n < 2) continue;
+			const dock = reach.dock;
+			const tf = dock ? RIVER.dockFirst(dock) : -1;
+			const tl = dock ? RIVER.dockLast(dock) : -1;
+			for (let k = 0; k < n; k++) {
+				const s = samples[k];
+				const end = k === 0 || k === n - 1;
+				if (!end && !s.joint && !s.dockAt && !s.land) continue;
+				if (s.dockAt) link(s, s.dockAt);
+				if (s.land) link(s, s.land);
+				if (s.bond) {
+					for (let j = k + 1; j < n; j++) {
+						if (samples[j].bond === s.bond) { link(s, samples[j]); break; }
+					}
+				}
+				// a mouth whose graph landing was skipped (a cross-lap dock the graph frames
+				// per lap) still meets its host at the vertex the topology pinned; when the
+				// landing is missing, resolve it the way delivery does
+				if (end && !s.dockAt && !s.land) {
+					const hostIdx = k === n - 1 ? tl : tf;
+					const host = hostIdx >= 0 && hostIdx < reaches.length && hostIdx !== r ? reaches[hostIdx] : null;
+					const at = host && host.samples.length > 1 ? FLOWGRAPH.landingStation(host.samples, s) : -1;
+					if (at >= 0) link(s, host.samples[at]);
+				}
+				if (k === n - 1 && reach.loopBackAt) link(s, reach.loopBackAt);
+				if (k === 0 && reach.loopForwardAt) link(s, reach.loopForwardAt);
+				if (end && (reach.ring || RIVER.isPeriodicLoop(map, reach))) link(s, samples[k === 0 ? n - 1 : 0]);
+			}
+		}
+		RIVER.jointPooled = 0;
+		if (!ec) {
+			for (let g = 0; g < RIVER.jointGroups.length; g++) RIVER.jointGroups[g].length = 0;
+			return river;
+		}
+		// slots: one per distinct station touched by an edge; groups are the connected parts
+		let slots = 0;
+		for (let e = 0; e < ec; e += 2) {
+			if (edges[e].fuseTag < 0) edges[e].fuseTag = slots++;
+			if (edges[e + 1].fuseTag < 0) edges[e + 1].fuseTag = slots++;
+		}
+		if (!RIVER.fuseRoot || RIVER.fuseRoot.length < slots) RIVER.fuseRoot = new Int32Array(Math.max(slots, 64));
+		if (!RIVER.fuseRootGroup || RIVER.fuseRootGroup.length < slots) RIVER.fuseRootGroup = new Int32Array(Math.max(slots, 64));
+		const root = RIVER.fuseRoot;
+		const rootGroup = RIVER.fuseRootGroup;
+		for (let i = 0; i < slots; i++) {
+			root[i] = i;
+			rootGroup[i] = -1;
+		}
+		const find = i => {
+			while (root[i] !== i) i = root[i] = root[root[i]];
+			return i;
+		};
+		for (let e = 0; e < ec; e += 2) root[find(edges[e].fuseTag)] = find(edges[e + 1].fuseTag);
+		const groups = RIVER.jointGroups;
+		const members = RIVER.jointMembers;
+		let gc = 0;
+		let mc = 0;
+		for (let e = 0; e < ec; e += 2) {
+			for (let h = 0; h < 2; h++) {
+				const s = edges[e + h];
+				const rt = find(s.fuseTag);
+				let g = rootGroup[rt];
+				if (g < 0) {
+					g = gc++;
+					rootGroup[rt] = g;
+					const fresh = groups[g] || (groups[g] = []);
+					fresh.length = 0;
+				}
+				const list = groups[g];
+				let seen = false;
+				for (let k = 0; k < list.length && !seen; k++) seen = members[list[k]].s === s;
+				if (seen) continue;
+				const m = members[mc] || (members[mc] = { s: null, r: 0, span: 0, end: false, to: null, gives: false, pooled: false });
+				m.s = s;
+				m.pooled = false;
+				m.r = s.fuseR;
+				const reach = reaches[s.fuseR];
+				const at = s.fuseI;
+				m.span = RIVER.sectionSpan(reach.samples, at);
+				m.end = at === 0 || at === reach.samples.length - 1;
+				m.gives = at === reach.samples.length - 1 || !!s.back;
+				m.to = m.end && takes ? takes(map, river, reach, at === reach.samples.length - 1) : null;
+				list.push(mc);
+				mc++;
+			}
+		}
+		for (let g = gc; g < groups.length; g++) groups[g].length = 0;
+		for (let g = 0; g < gc; g++) RIVER.fuseSeam(river, groups[g], members);
+		return river;
+	},
+
+	// pool one fused vertex: the parties share the bed they were dug into; a two-reach
+	// end-to-end handover also shares the amount standing in the vertex, split by the arc
+	// each party owns so every party reads the same water per unit channel
+	fuseSeam(river, list, members) {
+		const count = list.length;
+		if (count < 2) return;
+		let spans = 0, vol = 0, load = 0, bed = 0;
+		let transit = 0;
+		for (let k = 0; k < count; k++) {
+			const m = members[list[k]];
+			const s = m.s;
+			const reach = river.reaches[m.r];
+			const at = s.fuseI;
+			// an end impounds when the transport holds its water here: outflow through
+			// this end suppressed in the direction the water flows. Everything else
+			// transits - handovers, mutual rings, pass-through stations, confluences
+			const outSide = at === reach.samples.length - 1 ? !s.back : !!s.back;
+			m.transit = !(m.end && m.to === null && outSide);
+			spans += m.span;
+			bed += s.bed > 0 ? s.bed : 0;
+			if (m.transit) {
+				transit++;
+				vol += s.vol > 0 ? s.vol : 0;
+				load += s.load > 0 ? s.load : 0;
+			}
+		}
+		bed /= count;
+		for (let k = 0; k < count; k++) members[list[k]].s.bed = bed;
+		// one channel of water split by owned arc; parties that impound keep their own
+		if (transit < 2 || !(spans > 0)) return;
+		let volLeft = vol;
+		let loadLeft = load;
+		let left = transit;
+		for (let k = 0; k < count; k++) {
+			const m = members[list[k]];
+			const s = m.s;
+			if (!m.transit) continue;
+			const share = m.span / spans;
+			if (--left === 0) {
+				s.vol = volLeft;
+				s.load = loadLeft;
+			} else {
+				s.vol = vol * share;
+				s.load = load * share;
+				volLeft -= s.vol;
+				loadLeft -= s.load;
+			}
+			s.volLive = true;
+			m.pooled = true;
+		}
+		RIVER.jointPooled++;
+	},
+
+	jointMember(list, members, station) {
+		if (!station) return -1;
+		for (let k = 0; k < list.length; k++) {
+			if (members[list[k]].s === station) return k;
+		}
+		return -1;
+	},
+
 	shareJoints(map, river, takes) {
 		const reaches = river.reaches;
 		const members = RIVER.jointMembers;

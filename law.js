@@ -43,11 +43,6 @@ const LAW = {
 		return q * roughness / (Math.pow(depth, 5 / 3) * Math.sqrt(s));
 	},
 
-	widthAfterReferenceChange(width, oldReference, newReference, slope) {
-		if (slope <= 0) return width;
-		return Math.max(0, width + newReference - oldReference);
-	},
-
 	// material budget per unit speed·step for clean-water exchange; live UI may override this
 	ERODE_RATE: 0.01,
 	// Bend-only scaling keeps curvature-driven migration visible without amplifying symmetric straight widening.

@@ -16,7 +16,7 @@ const REPORT = {
 		lines.push(`world scene=${state.scene}${sizeStr} seed=${state.seed} noise=${state.noise.toFixed(2)} noiseScale=${state.noiseScale > 0 ? state.noiseScale : 16} wrapX=${state.wrapX ? 1 : 0} wrapY=${state.wrapY ? 1 : 0} tilt=${state.tilt.toFixed(2)} depth=${state.depth.toFixed(3)} sourceDrop=${state.sourceDrop}`);
 		lines.push(`river q=${state.q.toFixed(3)} n=${state.roughness.toFixed(2)} erode=${state.erodeRate.toFixed(3)} bendX=${state.bendScale} depositTurn=${state.depositTurn.toFixed(3)} curvKnee=${state.curvKnee.toFixed(3)} curvScale=${state.curvScale.toFixed(3)} source=${state.sourceSediment.toFixed(2)} loop=${state.recycle ? 1 : 0} cap=${state.capacity.toFixed(2)} deposit=${state.depositRate.toExponential(1)}`);
 		if (state.collapseLen !== undefined) {
-			lines.push(`loops len=${state.collapseLen} merge=${state.collapseMerge} rad=${state.collapseRadius} dryOnly=${state.shrinkDryOnly ? 1 : 0} shrink=${state.shrinkRate} byDt=${state.shrinkByDt ? 1 : 0} shrinkMax=${state.shrinkMax} linger=${state.collapseLinger} kinkGuard=${state.closedKinkGuard ? 1 : 0} kinkScale=${state.closedKinkScale} widthEase=${state.widthSeedBlend}`);
+			lines.push(`loops len=${state.collapseLen} merge=${state.collapseMerge} rad=${state.collapseRadius} dryOnly=${state.shrinkDryOnly ? 1 : 0} shrink=${state.shrinkRate} byDt=${state.shrinkByDt ? 1 : 0} shrinkMax=${state.shrinkMax} linger=${state.collapseLinger} kinkGuard=${state.closedKinkGuard ? 1 : 0} kinkScale=${state.closedKinkScale}`);
 		}
 		lines.push(`views map=${state.mapView} river=${state.riverView}`);
 		return lines.join('\n');
@@ -217,7 +217,7 @@ const REPORT = {
 			recycle: null, capacity: null, depositRate: null,
 			collapseLen: null, collapseMerge: null, collapseRadius: null,
 			shrinkDryOnly: null, shrinkByDt: null, shrinkRate: null, shrinkMax: null,
-			collapseLinger: null, closedKinkGuard: null, closedKinkScale: null, widthSeedBlend: null,
+			collapseLinger: null, closedKinkGuard: null, closedKinkScale: null,
 			mapView: null, riverView: null, hasAny: false,
 		};
 		let q0 = null;
@@ -264,7 +264,7 @@ const REPORT = {
 				const numPairs = [
 					['len', 'collapseLen'], ['merge', 'collapseMerge'], ['rad', 'collapseRadius'],
 					['shrink', 'shrinkRate'], ['shrinkMax', 'shrinkMax'], ['linger', 'collapseLinger'],
-					['kinkScale', 'closedKinkScale'], ['widthEase', 'widthSeedBlend'],
+					['kinkScale', 'closedKinkScale'],
 				];
 				for (const [k, field] of numPairs) set(field, REPORT.parseKeyNum(line, k));
 				const boolPairs = [
