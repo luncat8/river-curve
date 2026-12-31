@@ -74,10 +74,10 @@ caller reads `endFacts`; no second predicate may re-derive the same rules.
 `BED.digToLower` is the `Dig to nearest lower point` control. It gates artificial digging, not the
 flow law (`plan-initial-bed.md`):
 
-- **on** — a walk that reaches a local minimum connects the pit to the nearest cell of the draining
-  set: a cell with a strictly descending path to the open boundary, or to the Y seam. The connection
-  follows the shortest clear line and the bed envelope falls at `MIN_GRADE` along it, so the dug
-  bed has one monotone gradient from the pit to the gradient it joins. The walk resumes there.
+- **on** — a walk that reaches a local minimum connects the pit to the nearest strictly lower cell
+  in the downhill half-plane. The connection follows the shortest clear line and the bed envelope
+  falls at `MIN_GRADE` along it, so the dug bed has one monotone gradient from the pit to the
+  gradient it joins. The walk resumes there.
 - **off** — no artificial digging anywhere: no initial channel, no grown channel, no pit connection.
   The heightmap changes only through the water model's erosion and deposition. A walk follows the
   existing surface and stops at its first local minimum; the end holds its water there.
