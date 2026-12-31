@@ -29,6 +29,7 @@ function makeContext() {
 		moveTo(x, y) { calls.ops.push({ op: 'move', x, y }); },
 		lineTo(x, y) { calls.lines++; calls.ops.push({ op: 'line', x, y }); },
 		closePath() { calls.ops.push({ op: 'close' }); },
+		arc(x, y, r, a0, a1) { calls.ops.push({ op: 'arc', x, y, r, a0, a1 }); },
 		fill() { calls.fills++; calls.ops.push({ op: 'fill' }); },
 		clip() { calls.ops.push({ op: 'clip' }); },
 		stroke() {

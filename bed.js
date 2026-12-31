@@ -21,9 +21,12 @@ const BED = {
 		return BED.MIN_GRADE;
 	},
 
-	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row
-	generate(map, sx, sy, halfBand) {
-		const path = BED.trace(map, sx, sy, true);
+	// downhill walk, pit jumps to the nearest lower cell, lines never revisit a cell; ends on the bottom sink row.
+	// digPits defaults to on (a full channel to the sink); the app passes the "dig to nearest
+	// lower point" checkbox, so a world built while it is off starts as a short run that stops
+	// at its first pit, exactly like a continuation traced under the same rule
+	generate(map, sx, sy, halfBand, digPits) {
+		const path = BED.trace(map, sx, sy, digPits === undefined ? true : !!digPits);
 		BED.dig(map, path, halfBand);
 		return path;
 	},

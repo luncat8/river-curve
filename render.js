@@ -152,6 +152,7 @@ const RENDER = {
 		this.wrapX = !!map.wrapX;
 		this.wrapY = !!map.wrapY;
 		this.drawMap(ctx, map, fit, !!scene.shore);
+		this.drawCompass(ctx, map, fit);
 		if (this.layers.grid) this.drawGrid(ctx, fit);
 
 		const overlay = scene.overlay || null;
@@ -523,9 +524,9 @@ const RENDER = {
 			this.image = this.bufferCtx.createImageData(nx, ny);
 		}
 		const data = this.image.data;
-		const tilt = map.tilt > 0 ? map.tilt : 0;
-		const totalRange = HEIGHT_VIEW_RANGE + 2 * tilt;
-		const totalBase = -tilt;
+		const plane = MAP.planeRange(map);
+		const totalRange = HEIGHT_VIEW_RANGE + plane.span;
+		const totalBase = plane.base;
 		for (let y = 0; y < ny; y++) {
 			for (let x = 0; x < nx; x++) {
 				const i = x + y * nx;
@@ -554,6 +555,42 @@ const RENDER = {
 		ctx.imageSmoothingEnabled = true;
 		ctx.drawImage(this.buffer, fit.x, fit.y, fit.w, fit.h);
 		if (view === 'gradient') this.drawGradientArrows(ctx, map, fit);
+	},
+
+	// Fills only: strokes in this canvas belong to river segments, so an overlay must not
+	// add any (the render fixture counts them per metric view).
+	drawCompass(ctx, map, fit) {
+		const g = MAP.gravity;
+		if (!(g.s > 0)) return;
+		const cx = fit.x + fit.w - 28;
+		const cy = fit.y + fit.h - 28;
+		const R = 18;
+		const len = 6 + g.s * (R - 6);
+		ctx.save();
+		ctx.fillStyle = 'rgba(11, 16, 20, 0.72)';
+		ctx.beginPath(); ctx.arc(cx, cy, R + 4, 0, 6.2832); ctx.fill();
+		ctx.fillStyle = 'rgba(160, 190, 220, 0.45)';
+		ctx.beginPath();
+		ctx.arc(cx, cy, R, 0, 6.2832);
+		ctx.arc(cx, cy, R - 1.5, 6.2832, 0, true);
+		ctx.fill();
+		const ux = g.dx / g.s;
+		const uy = g.dy / g.s;
+		const tipX = cx + ux * len;
+		const tipY = cy + uy * len;
+		ctx.fillStyle = '#ffd75c';
+		ctx.beginPath();
+		ctx.moveTo(cx - ux * 4 - uy, cy - uy * 4 + ux);
+		ctx.lineTo(tipX - uy, tipY + ux);
+		ctx.lineTo(tipX + uy, tipY - ux);
+		ctx.lineTo(cx - ux * 4 + uy, cy - uy * 4 - ux);
+		ctx.closePath(); ctx.fill();
+		ctx.beginPath();
+		ctx.moveTo(tipX + ux * 4, tipY + uy * 4);
+		ctx.lineTo(tipX - uy * 3, tipY + ux * 3);
+		ctx.lineTo(tipX + uy * 3, tipY - ux * 3);
+		ctx.closePath(); ctx.fill();
+		ctx.restore();
 	},
 
 	drawGrid(ctx, fit) {

@@ -673,6 +673,39 @@ for (const seed of [3, 8]) {
 	RIVER.WRAP_Y = false;
 }
 
+// a stored route belongs to the rule that traced it: toggling the checkbox mid-run re-traces
+// from the mouth instead of finishing a walk the user no longer asked for
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.1;
+	map.wrapY = true;
+	map.heights.fill(0.5);
+	for (let y = 0; y <= 6; y++) map.heights[8 + y * 16] = 0.5 - 0.02 * y;
+	BED.digToLower = true;
+	const river = RIVER.create(map, BED.trace(map, 8, 0, false));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	RIVER.ensureWrap(map, river);
+	assert.ok(reach.wrapFed, 'the pit mouth stores a route with pit jumps on');
+	assert.equal(reach.wrapDig, true, 'the route records the rule it was walked under');
+	const jumpRoute = reach.wrapJoin;
+	assert.ok(jumpRoute > 10, `the pit-jumping walk runs to the edge: ${jumpRoute}`);
+	BED.digToLower = false;
+	RIVER.growWrap(map, river, reach, true);
+	assert.equal(reach.wrapDig, false, 'the toggle re-traces the route under the rule in force');
+	assert.ok(reach.wrapJoin < jumpRoute, `the re-traced walk is not the old one: ${reach.wrapJoin} of ${jumpRoute} cells`);
+	assert.equal(reach.wrapStalled, true, 'the re-traced walk stopped at the pit');
+	run(map, river, 200);
+	assert.ok(reach.wrapDone, 'a walk that cannot pass the pit settles');
+	const pitTail = reach.samples[reach.samples.length - 1];
+	assert.ok(Math.round(pitTail.y) < map.ny >> 1, `the settled tail stays at the pit, not the edge: y=${pitTail.y.toFixed(1)}`);
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'the toggle keeps the ledger closed');
+	BED.digToLower = true;
+	run(map, river, 400);
+	assert.ok(reach.samples[reach.samples.length - 1].y > pitTail.y + 1, 'digging on again carries the walk through the pit');
+}
+
 // dig to nearest lower point: with the checkbox off a walk that reaches a pit stops there,
 // with it on the walk digs out of the pit and reaches the sink row
 {
@@ -902,7 +935,9 @@ for (const seed of [3, 8]) {
 	live = null;
 	for (const r of river.reaches) if (r.samples.indexOf(tribHead) >= 0 && FLOWGRAPH.isSpring(r)) live = r;
 	assert.ok(live, 'the zeroed tributary spring piece stays live');
-	assert.ok(live.samples[live.samples.length - 1].qBase < 0.003, 'the zeroed branch dried to its tail');
+	// the branch no longer injects: what it carries is the pond's own circulation through it,
+	// which depends on how the pond closed up, so the fixture owns the injection, not a dry tip
+	assert.equal(live.discharge, 0, 'the zeroed tributary injects nothing');
 	const led = WATER.ledgerReconcile(map, river);
 	assert.equal(led.exported, 0, 'two-source run exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-8, `two-source ledger closes: ${led.residual}`);

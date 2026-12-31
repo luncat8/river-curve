@@ -176,7 +176,7 @@ function toggleSourceAt(w, px, py, fit) {
 		register(head);
 		return;
 	}
-	const cells = BED.generate(map, w.x, w.y, RIVER.BAND);
+	const cells = BED.generate(map, w.x, w.y, RIVER.BAND, BED.digToLower);
 	if (!cells || cells.length < 2) return;
 	const created = RIVER.create(map, cells);
 	const reach = created.reaches[0];
@@ -501,6 +501,21 @@ function syncWrap() {
 	RIVER.WRAP_Y = APP.wrapY;
 }
 
+// the circular control is the single owner of the ramp; its vertical component drives
+// the Y-lap and its lateral component tilts the stored tile, live, with no terrain rebuild
+function applyGravity() {
+	const map = APP.map;
+	const tilt = MAP.gravity.dy * MAP.TILT_MAX || 0;
+	const gravX = -MAP.gravity.dx * MAP.TILT_LATERAL || 0;
+	UI.setDial('gravity', MAP.gravity);
+	if (map.tilt === tilt && map.gravX === gravX && APP.tilt === tilt) return;
+	map.tilt = tilt;
+	map.gravX = gravX;
+	APP.tilt = tilt;
+	for (const reach of APP.scene.river.reaches) RIVER.refresh(map, reach, false);
+	if (APP.pasted && APP.pasted.map) MAP.applyGravity(APP.pasted.map);
+}
+
 // turning an axis off clamps unwrapped stations back inside the border; footprints rebuild with the live river
 function refreshWrapped(map, river) {
 	if (!map || !river) return;
@@ -533,6 +548,8 @@ function buildWorld() {
 	APP.inlet = null;
 	APP.outlet = null;
 	APP.pinnedNodes = false;
+	APP.sources = [];
+	APP.lastSource = null;
 	const sz = mapSize();
 	const preset = APP.presets[APP.sceneId] || null;
 	const noise = preset && preset.noise !== undefined ? preset.noise : APP.noise;
@@ -540,7 +557,8 @@ function buildWorld() {
 	// the source sits at the uphill end of the row: a ramp falling the other way starts low
 	const fromTop = APP.tilt < 0 ? 1 - drop : drop;
 	APP.map = MAP.create(APP.depth, sz.nx, sz.ny);
-	APP.map.tilt = APP.tilt;
+	MAP.applyGravity(APP.map);
+	APP.tilt = APP.map.tilt;
 	syncWrap();
 	const noiseScale = preset && preset.noiseScale !== undefined ? preset.noiseScale : APP.noiseScale;
 	MAP.generate(APP.map, APP.seed, noise, noiseScale);
@@ -558,7 +576,7 @@ function buildWorld() {
 		APP.path = BED.curvePath(APP.map, amp, wave, fromTop);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
 	} else {
-		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), RIVER.BAND);
+		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), RIVER.BAND, BED.digToLower);
 	}
 	APP.scene.map = APP.map;
 	const prevSeedAmp = RIVER.SEED_AMPLITUDE;
@@ -653,6 +671,7 @@ function digDrawnIntoSim(button) {
 	if (fixed.n < 2) { flashButton(button, 'Too short'); return false; }
 	const nextMap = MAP.create(APP.depth, APP.map.nx, APP.map.ny);
 	nextMap.tilt = APP.tilt;
+	nextMap.gravX = APP.map.gravX;
 	MAP.generate(nextMap, APP.seed, APP.noise, APP.noiseScale);
 	const cells = NETWORK.polylineToCells(nextMap, stroke.pts);
 	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
@@ -709,7 +728,11 @@ function applyPastedText(text) {
 	if (header.noiseScale !== null) { APP.noiseScale = header.noiseScale; UI.setSliderValue('noise-scale', header.noiseScale); }
 	if (header.wrapX !== null) { APP.wrapX = header.wrapX; UI.setCheckboxValue('wrap-x', header.wrapX); }
 	if (header.wrapY !== null) { APP.wrapY = header.wrapY; UI.setCheckboxValue('wrap-y', header.wrapY); }
-	if (header.tilt !== null) { APP.tilt = header.tilt; UI.setSliderValue('tilt', header.tilt); }
+	if (header.tilt !== null) {
+		APP.tilt = header.tilt;
+		MAP.syncGravity(header.tilt < 0 ? 0 : 180, Math.abs(header.tilt) / MAP.TILT_MAX);
+		UI.setDial('gravity', MAP.gravity);
+	}
 	if (header.depth !== null && header.depth > 0) APP.depth = header.depth;
 	if (header.erodeRate !== null) setLawSlider('erosion-rate', 'ERODE_RATE', header.erodeRate);
 	if (header.bendDriveScale !== null) setLawSlider('bend-scale', 'BEND_DRIVE_SCALE', header.bendDriveScale);
@@ -770,6 +793,7 @@ function applyPastedText(text) {
 			if (pMap.heights.length === APP.map.heights.length) pMap.heights.set(APP.map.heights);
 			else MAP.generate(pMap, header.seed !== null ? header.seed : APP.seed, header.noise !== null ? header.noise : APP.noise, header.noiseScale !== null ? header.noiseScale : APP.noiseScale);
 			pMap.tilt = header.tilt !== null ? header.tilt : APP.tilt;
+			pMap.gravX = APP.map.gravX;
 			pMap.wrapX = APP.wrapX;
 			pMap.wrapY = APP.wrapY;
 			APP.pasted = { map: pMap, river: pastedRiver, liveRiver, header };
@@ -1169,15 +1193,19 @@ function wire() {
 		id: 'dig-lower', label: 'Dig to nearest lower point', value: BED.digToLower,
 		onInput: v => { BED.digToLower = v; draw(); },
 	});
-	UI.slider({
-		id: 'tilt', label: 'Global tilt (±)', min: -0.2, max: 0.2, step: 0.01, value: APP.tilt,
-		format: v => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)}`,
-		onInput: v => {
-			APP.tilt = v;
-			for (const reach of APP.scene.river.reaches) RIVER.setTilt(APP.map, reach, v);
-			refreshView();
+	UI.dial({
+		id: 'gravity',
+		label: 'Downhill direction',
+		dead: MAP.CONTROL_DEAD,
+		max: MAP.CONTROL_MAX,
+		onChange: (px, py) => {
+			MAP.setGravityVec(px, py);
+			applyGravity();
+			draw();
 		},
 	});
+	const gravNote = UI.box('gravity-note', 'note');
+	gravNote.textContent = 'Drag the knob for downhill direction and strength; center is flat. On Y-wrap the vertical component drives the endless lap, the lateral component tilts the tile.';
 
 	// Tab 2: Cut-off loop shrink, elastic kink & birth-width tuning
 	UI.tab('loops', 'Loops');
@@ -1505,6 +1533,7 @@ function boot() {
 	UI.mount();
 	RENDER.resize();
 	wire();
+	UI.setDial('gravity', MAP.gravity);
 	const preset = APP.presets[APP.sceneId] || null;
 	if (preset && preset.view) RENDER.setRiverView(preset.view);
 	offerViews();

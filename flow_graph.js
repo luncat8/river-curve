@@ -54,8 +54,21 @@ const FLOWGRAPH = {
 	active: null,
 	perEdge: null,
 
+	// a head that a live source feeds: what a mouth may not be welded shut for
+	fed(reach) {
+		return !reach.cutFirst && reach.discharge > 0;
+	},
+
+	// a head mouth a source feeds from the map. Such a mouth is an inlet, so topology never
+	// welds it shut; a closed ring's spring is internal to its own course and welds freely.
+	inlet(reach) {
+		return FLOWGRAPH.fed(reach) && !reach.closed;
+	},
+
+	// a reach that takes water in at its head. Topology (`closed`) and inflow (`discharge`)
+	// are separate facts: a ring that closes on itself can still carry a spring
 	isSpring(reach) {
-		return !reach.closed && !reach.cutFirst;
+		return FLOWGRAPH.fed(reach) || (!reach.closed && !reach.cutFirst);
 	},
 
 	isOutlet(reach) {

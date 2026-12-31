@@ -199,7 +199,8 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	const ctx = {
 		fillStyle: '', strokeStyle: '', lineWidth: 1, imageSmoothingEnabled: true,
 		setTransform() {}, clearRect() {}, fillRect() {}, save() {}, restore() {},
-		drawImage() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+		drawImage() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, arc() {},
+		closePath() {}, fill() {},
 		createImageData(width, height) { return { width, height, data: new Uint8ClampedArray(width * height * 4) }; },
 		putImageData() {}, measureText(text) { return { width: text.length * 7 }; }, fillText() {}, strokeRect() {},
 	};

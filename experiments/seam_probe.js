@@ -45,7 +45,7 @@ function tribPts() {
 }
 for (let r = 0; r < river.reaches.length; r++) {
 	const S = river.reaches[r].samples;
-	console.log(`r${r} n=${S.length} spring=${FLOWGRAPH.isSpring(river.reaches[r])} outlet=${FLOWGRAPH.isOutlet(river.reaches[r])} dock=${JSON.stringify(river.reaches[r].dock)} loopBack=${river.reaches[r].loopBack ? river.reaches.indexOf(river.reaches[r].loopBack) : '-'}`);
+	console.log(`r${r} n=${S.length} spring=${FLOWGRAPH.isSpring(river.reaches[r])} outlet=${FLOWGRAPH.isOutlet(river.reaches[r])} dock=${JSON.stringify(river.reaches[r].dock)} ringAt=${river.reaches[r].ringAt ? 'x' + river.reaches[r].ringAt.x.toFixed(1) + ' y' + river.reaches[r].ringAt.y.toFixed(1) : '-'}`);
 	const rows = [];
 	const H = num('head', 6), T = num('tail', 6);
 	for (let i = 0; i < S.length; i++) {

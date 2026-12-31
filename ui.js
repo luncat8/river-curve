@@ -14,6 +14,7 @@ const UI = {
 	tabButtons: new Map(),
 	rows: new Map(),
 	cmodeButtons: [],
+	dials: new Map(),
 
 	mount() {
 		if (this.panel) return;
@@ -325,6 +326,90 @@ const UI = {
 		for (const btn of list) {
 			btn.className = btn.dataset && btn.dataset.opt === value ? 'active' : '';
 		}
+	},
+
+	// circular direction/strength control; emits raw dial coordinates so the owning
+	// physics module decides the angle and dead-zone mapping
+	dial(spec) {
+		const row = document.createElement('div');
+		row.className = 'dial-row';
+		const head = document.createElement('div');
+		head.className = 'row-head';
+		const name = document.createElement('span');
+		name.textContent = spec.label;
+		const value = document.createElement('span');
+		value.className = 'value';
+		head.append(name, value);
+		const canvas = document.createElement('canvas');
+		canvas.width = 140;
+		canvas.height = 140;
+		canvas.className = 'dial';
+		const state = { thetaDeg: 180, s: 1, dx: 0, dy: 1 };
+		const draw = () => {
+			const g = canvas.getContext && canvas.getContext('2d');
+			if (!g) return;
+			const R = 62;
+			const dead = (spec.dead || 0) * R / (spec.max || 60);
+			g.clearRect(0, 0, 140, 140);
+			g.strokeStyle = '#5b7ca8';
+			g.lineWidth = 1.5;
+			g.beginPath(); g.arc(70, 70, R, 0, 6.2832); g.stroke();
+			g.strokeStyle = 'rgba(255,255,255,0.18)';
+			g.beginPath(); g.arc(70, 70, dead, 0, 6.2832); g.stroke();
+			g.beginPath();
+			g.moveTo(70, 8); g.lineTo(70, 132);
+			g.moveTo(8, 70); g.lineTo(132, 70);
+			g.stroke();
+			g.fillStyle = '#9fb6d9';
+			g.font = '10px system-ui, sans-serif';
+			g.textAlign = 'center';
+			g.fillText('0°', 70, 18);
+			g.fillText('180°', 70, 131);
+			g.fillText('90°', 124, 73);
+			g.fillText('270°', 16, 73);
+			const dist = state.s > 0 ? dead + state.s * (R - dead) : 0;
+			const kx = 70 + state.dx / (state.s || 1) * dist;
+			const ky = 70 + state.dy / (state.s || 1) * dist;
+			g.strokeStyle = '#ffd75c';
+			g.lineWidth = 2;
+			g.beginPath(); g.moveTo(70, 70); g.lineTo(kx, ky); g.stroke();
+			g.beginPath(); g.arc(state.s > 0 ? kx : 70, state.s > 0 ? ky : 70, 6, 0, 6.2832);
+			g.fillStyle = '#ffd75c';
+			g.fill();
+			g.strokeStyle = '#0b1220';
+			g.stroke();
+			value.textContent = state.s <= 0 ? 'flat' : `${Math.round(state.thetaDeg)}° · ${Math.round(state.s * 100)}%`;
+		};
+		let dragging = false;
+		const emit = ev => {
+			const r = canvas.getBoundingClientRect();
+			const k = 140 / (r.width || 140);
+			const px = (ev.clientX - r.left) * k - 70;
+			const py = (ev.clientY - r.top) * k - 70;
+			if (spec.onChange) spec.onChange(px, py);
+		};
+		canvas.addEventListener('pointerdown', ev => {
+			dragging = true;
+			if (typeof canvas.setPointerCapture === 'function') canvas.setPointerCapture(ev.pointerId);
+			emit(ev);
+		});
+		canvas.addEventListener('pointermove', ev => { if (dragging) emit(ev); });
+		canvas.addEventListener('pointerup', () => { dragging = false; });
+		canvas.addEventListener('pointercancel', () => { dragging = false; });
+		row.append(head, canvas);
+		this.addRow(spec.id, row);
+		this.rows.set(`${spec.id}-canvas`, canvas);
+		this.rows.set(`${spec.id}-value`, value);
+		this.dials.set(spec.id, { state, draw });
+		draw();
+		return canvas;
+	},
+
+	setDial(id, state) {
+		const dial = this.dials.get(id);
+		if (!dial) return;
+		Object.assign(dial.state, state);
+		dial.draw();
 	},
 
 	buttons(spec) {

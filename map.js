@@ -1,9 +1,16 @@
-// owns: heightmap grid, seeded gradient-noise baseline and the virtual-reserve terrain ledger
-// edit for: terrain storage, noise/tilt, carve/fill accounting, reserve rules
+// owns: heightmap grid, gradient-noise baseline, downhill gravity vector and terrain ledger
+// edit for: terrain storage, noise/tilt/gravity, carve/fill accounting, reserve rules
 
 const MAP_BITS = new ArrayBuffer(4);
 const MAP = {
 	NX: 128,
+	// the circular direction control writes both components of one plane ramp:
+	// vertical drives the endless Y-lap, lateral steers across a tile
+	TILT_MAX: 0.2,
+	TILT_LATERAL: 0.2,
+	CONTROL_DEAD: 10,
+	CONTROL_MAX: 60,
+	gravity: { thetaDeg: 180, s: 1, dx: 0, dy: 1 },
 	NY: 256,
 	SIZES: {
 		'64x128': { nx: 64, ny: 128 },
@@ -25,6 +32,7 @@ const MAP = {
 			ny: h,
 			depth: depth,
 			tilt: 0,
+			gravX: 0,
 			wrapX: false,
 			wrapY: false,
 			heights: new Float32Array(size),
@@ -115,12 +123,58 @@ const MAP = {
 		map.reserve.fill(map.depth);
 	},
 
-	// live tilt ramp in height units (same scale as noise amplitude): +map.tilt on the top row,
-	// -map.tilt on the bottom row, mean zero; heights stay untilted so regeneration and the mass invariant never see it
+	// Circular ramp control: 0° points up, 90° right, 180° down (the default Y-lap direction).
+	// Distance from the dial's dead zone sets strength; the plane is the single source of truth
+	// for map.tilt (vertical) and map.gravX (lateral), so fixtures that set tilt directly still work.
+	syncGravity(thetaDeg, s) {
+		const rad = ((thetaDeg % 360) + 360) % 360 * Math.PI / 180;
+		const g = MAP.gravity;
+		g.thetaDeg = ((thetaDeg % 360) + 360) % 360;
+		g.s = s < 0 ? 0 : s > 1 ? 1 : s;
+		g.dx = Math.sin(rad) * g.s || 0;
+		g.dy = -Math.cos(rad) * g.s || 0;
+		return g;
+	},
+
+	setGravityVec(px, py) {
+		const dist = Math.hypot(px, py);
+		if (dist < MAP.CONTROL_DEAD) return MAP.syncGravity(0, 0);
+		const theta = (Math.atan2(px, -py) * 180 / Math.PI + 360) % 360;
+		const s = (dist - MAP.CONTROL_DEAD) / (MAP.CONTROL_MAX - MAP.CONTROL_DEAD);
+		return MAP.syncGravity(theta, s > 1 ? 1 : s);
+	},
+
+	applyGravity(map) {
+		const g = MAP.gravity;
+		map.tilt = g.dy * MAP.TILT_MAX || 0;
+		map.gravX = -g.dx * MAP.TILT_LATERAL || 0;
+		return g;
+	},
+
+	// inverse used when a report restores a tilt snapshot without a dial angle
+	readGravity(map) {
+		const y = (map.tilt || 0) / MAP.TILT_MAX;
+		const x = -(map.gravX || 0) / MAP.TILT_LATERAL;
+		const s = Math.min(1, Math.hypot(x, y));
+		const theta = s > 0 ? (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360 : 180;
+		return MAP.syncGravity(theta, s);
+	},
+
+	// plane ramp in height units (same scale as noise amplitude), mean zero on both axes;
+	// heights stay untilted so regeneration and the mass invariant never see it
 	tiltAt(map, i) {
-		const last = map.ny - 1;
-		if (!(last > 0) || !map.tilt) return 0;
-		return map.tilt * (1 - 2 * ((i / map.nx) | 0) / last);
+		const lastY = map.ny - 1;
+		const lastX = map.nx - 1;
+		let z = 0;
+		if (lastY > 0 && map.tilt) z += map.tilt * (1 - 2 * ((i / map.nx) | 0) / lastY);
+		if (lastX > 0 && map.gravX) z += map.gravX * (2 * (i % map.nx) / lastX - 1);
+		return z;
+	},
+
+	// symmetric envelope of the plane, used to normalise the total-height view
+	planeRange(map) {
+		const half = Math.abs(map.tilt || 0) + Math.abs(map.gravX || 0);
+		return { base: -half, span: half * 2 };
 	},
 
 	ground(map, i) {

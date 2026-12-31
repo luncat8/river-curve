@@ -38,6 +38,13 @@ assert.ok(Math.abs(amount.residual) < 1e-8, `amount ledger closes: ${amount.resi
 assert.equal(amount.exported, 0, 'a wrapped map exports no water');
 assert.ok(amount.stored > amount.spring * 0.5, 'the fed river keeps its water in the world');
 
+// toroidal gap between a station and a folded position: what "lands on" means for a ring
+function gapTo(map, a, b) {
+	const dx = MAP.deltaX(map, b.x - a.x);
+	const dy = MAP.deltaY(map, b.y - a.y);
+	return Math.hypot(dx, dy);
+}
+
 let rings = 0;
 for (const reach of river.reaches) {
 	const head = RIVER.endKind(map, reach, false);
@@ -45,8 +52,17 @@ for (const reach of river.reaches) {
 	if (tail === 'ring') rings++;
 	if (tail !== 'ring') continue;
 	assert.equal(head, 'ring', 'a ring is closed at both ends');
-	assert.equal(WATER.endTarget(map, river, reach, true), reach.samples[0], 'a ring tail lands on its head');
-	assert.equal(WATER.endTarget(map, river, reach, false), reach.samples[reach.samples.length - 1], 'a ring head lands on its tail');
+	const s = reach.samples;
+	const toHead = WATER.endTarget(map, river, reach, true);
+	const toTail = WATER.endTarget(map, river, reach, false);
+	// a ring end lands either on the opposite mouth one lap home (a self-closing reach)
+	// or on a contact station shared with the piece across the split (same cell)
+	const onRing = (t) => gapTo(map, t, s[0]) <= RIVER.DOCK_R || gapTo(map, t, s[s.length - 1]) <= RIVER.DOCK_R;
+	assert.ok(onRing(toHead), 'a ring tail lands on a ring station');
+	assert.ok(onRing(toTail), 'a ring head lands on a ring station');
+	for (const t of [toHead, toTail]) {
+		assert.ok(river.reaches.some((h) => h.samples.indexOf(t) >= 0), 'a ring station is a live reach station');
+	}
 }
 assert.ok(rings > 0, 'the wrapped scene grew a ring');
 

@@ -160,7 +160,7 @@ walk(document.body, element => {
 });
 const sliders = inputs.filter(input => input.type === 'range');
 const checkboxes = inputs.filter(input => input.type === 'checkbox');
-assert.equal(sliders.length, 28, 'panel has 15 sim, 8 loop and 5 draw/overlay sliders');
+assert.equal(sliders.length, 26, 'panel has 13 sim, 8 loop and 5 draw/overlay sliders');
 assert.equal(checkboxes.length, 16, 'layout has 8 layer, 3 loop, recycle, compare, 2 wrap and dig-to-lower checkboxes');
 const findButton = label => buttons.find(button => button.textContent === label);
 const rowInput = id => vm.runInContext(`UI.rows.get(${JSON.stringify(id + '-input')})`, scope);
@@ -203,7 +203,7 @@ findButton('Default').dispatch('click');
 assert.equal(vm.runInContext('APP.sceneId', scope), 'default', 'scene button switches back to the default scene');
 
 const noiseInput = rowInput('noise');
-const tiltInput = rowInput('tilt');
+const gravityCanvas = vm.runInContext('UI.rows.get("gravity-canvas")', scope);
 const speedInput = rowInput('speed');
 const dischargeInput = rowInput('discharge');
 const roughnessInput = rowInput('roughness');
@@ -308,9 +308,24 @@ wrapYInput.dispatch('change');
 assert.equal(vm.runInContext('APP.wrapY', scope), false, 'Y-wrap toggles back off');
 assert.equal(yReach.samples.filter(s => s.y >= app.map.ny).length, 0, 'turning Y-wrap off drops the continuation');
 assert.ok(yReach.samples.every(s => s.shift === 0), 'turning Y-wrap off restores the plain tile');
-tiltInput.value = '0.1';
-tiltInput.dispatch('input');
-assert.equal(app.map.tilt, 0.1, 'tilt slider updates the live potential');
+gravityCanvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 140, height: 140 });
+const dialAt = (x, y) => {
+	gravityCanvas.dispatch('pointerdown', { clientX: x, clientY: y, pointerId: 1 });
+	gravityCanvas.dispatch('pointerup', { pointerId: 1 });
+};
+dialAt(70, 132);
+assert.equal(app.map.tilt, 0.2, 'bottom of the dial points the ramp down Y');
+dialAt(70, 105);
+assert.equal(app.map.tilt, 0.1, 'dial distance sets ramp strength');
+dialAt(124, 70);
+assert.ok(Math.abs(app.map.tilt) < 1e-12, 'horizontal dial flattens the Y ramp');
+assert.ok(app.map.gravX < -0.15, 'horizontal dial tilts across X');
+dialAt(70, 8);
+assert.equal(app.map.tilt, -0.2, 'top of the dial reverses the Y ramp');
+dialAt(70, 70);
+assert.equal(app.map.tilt, 0, 'dial center is flat');
+dialAt(70, 105);
+assert.equal(app.map.tilt, 0.1, 'dial restores a half-strength downhill ramp');
 
 // playback: boot runs, step advances one fixed dt, pause toggles the clock, reset rebuilds the world
 assert.equal(app.paused, false, 'boot starts running');
@@ -421,6 +436,26 @@ canvas.dispatch('pointerdown', { clientX: srcFit.x + headPt.x * srcFit.scale, cl
 assert.equal(added.discharge, 0, 'clicking the spring head removes the source');
 assert.equal(app.sources.length, 0, 'removed source leaves the source list');
 assert.equal(vm.runInContext('sliderTarget()', scope), app.scene.river.reaches[0], 'slider falls back to the boot spring');
+
+// source click also works on a Y-wrapped map with the dial's plane active
+wrapYInput.checked = true;
+wrapYInput.dispatch('change');
+vm.runInContext("setTool('source')", scope);
+const beforeWrapSrc = app.scene.river.reaches.length;
+canvas.dispatch('pointerdown', { clientX: srcFit.x + 40 * srcFit.scale, clientY: srcFit.y + 40 * srcFit.scale, button: 0 });
+const wrappedSrc = app.scene.river.reaches[beforeWrapSrc];
+assert.ok(wrappedSrc && wrappedSrc.discharge > 0, 'source click adds a spring on a Y-wrapped map');
+for (let k = 0; k < 30; k++) vm.runInContext('WATER.stepRiver(APP.map, APP.scene.river, 0.25, WATER.DN_MAX)', scope);
+const wrapLed = vm.runInContext('WATER.ledgerReconcile(APP.map, APP.scene.river)', scope);
+assert.equal(wrapLed.exported, 0, 'a wrapped source exports no sediment');
+assert.ok(Math.abs(wrapLed.residual) < 1e-8, 'a wrapped source keeps the ledger closed');
+const wHead = wrappedSrc.samples[0];
+const wx = vm.runInContext('MAP.mod', scope)(wHead.x, app.map.nx);
+const wy = vm.runInContext('MAP.mod', scope)(wHead.y, app.map.ny);
+canvas.dispatch('pointerdown', { clientX: srcFit.x + wx * srcFit.scale, clientY: srcFit.y + wy * srcFit.scale, button: 0 });
+assert.equal(vm.runInContext('APP.sources.length', scope), 0, 'a wrapped source is removable at its marker');
+wrapYInput.checked = false;
+wrapYInput.dispatch('change');
 vm.runInContext("setTool('inspect')", scope);
 
 // report buttons copy compact plain-text snapshots (clipboard is optional in the stub)

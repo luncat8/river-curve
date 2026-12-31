@@ -190,7 +190,9 @@ const WATER = {
 		const n = samples.length;
 		if (!n) return null;
 		const kind = RIVER.endKind(map, reach, last);
-		if (kind === 'ring') return samples[last ? 0 : n - 1];
+		// a ring station is one object shared by both pieces at a contact; only a closed
+		// reach without a contact folds its own tail back onto its own head
+		if (kind === 'ring') return reach.ringAt || samples[last ? 0 : n - 1];
 		if (kind === 'exit') return 'exit';
 		if (kind !== 'link' || !river) return null;
 		const r = river.reaches.indexOf(reach);
@@ -200,12 +202,6 @@ const WATER = {
 		// a dock across the seam still lands on the host station folded home; the graph's
 		// same-lap rule frames steady levels, amount simply crosses at the meeting point
 		if (host && host.samples.length > 1) return host.samples[FLOWGRAPH.landingStation(host.samples, samples[last ? n - 1 : 0])];
-		const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
-		if (!backAt) return null;
-		for (let h = 0; h < river.reaches.length; h++) {
-			const idx = river.reaches[h].samples.indexOf(backAt);
-			if (idx >= 0) return river.reaches[h].samples[idx];
-		}
 		return null;
 	},
 
@@ -900,14 +896,13 @@ const WATER = {
 		// loses sediment. A wrap tail is never a map exit: mid-growth its load waits at the
 		// tip, a closed lap returns it to the source with the water, a dock hands it over
 		const dockedLast = reach.dock && RIVER.dockLast(reach.dock) >= 0;
-		// a loop piece ends on the junction its head docked to: what it lets out returns
-		// there (returnExports), so only a genuinely free end loses sediment off the map
-		const loopBack = !!reach.loopBack;
-		const loopForward = !!reach.loopForward;
+		// a ring piece's tail lands on a shared contact station, so what it lets out returns
+		// there (returnExports) instead of leaving the map
+		const ringed = !!reach.ringAt;
 		// a closed circuit has no outflow to hand to: endTarget pools its amount at the tail,
 		// so the sediment that travelled with the water settles there too instead of leaving
-		const pooling = !!reach.closed && !dockedLast && !loopBack && !loopForward;
-		let lost = (dockedLast || loopBack || loopForward || pooling) ? 0 : exported;
+		const pooling = !!reach.closed && !dockedLast && !ringed;
+		let lost = (dockedLast || ringed || pooling) ? 0 : exported;
 		if (pooling && exported > 0) reach.samples[reach.samples.length - 1].load += exported;
 		// a free tail short of a world edge is never a map exit: its load waits at the
 		// tip until the channel below it exists (growing, stalled in a pit, or settled)
@@ -916,7 +911,7 @@ const WATER = {
 			lost = 0;
 			out.exported = 0;
 		}
-		if (loopBack || loopForward || pooling) out.exported = 0;
+		if (ringed || pooling) out.exported = 0;
 		if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
@@ -1090,15 +1085,14 @@ const WATER = {
 					continue;
 				}
 			}
-			// a junction tail (loop piece closing on its junction, or an upstream piece
-			// ending at the junction its successor docks to) returns its export to that
-			// junction's station, found by identity so renumbered reaches cannot strand it
-			const backAt = reach.loopBack ? reach.loopBackAt : reach.loopForwardAt;
-			if (!backAt) continue;
+			// a ring piece's tail landed on a shared contact station: its export settles
+			// there, found by identity so renumbered reaches cannot strand it
+			const at = reach.ringAt;
+			if (!at) continue;
 			let target = null;
 			for (let h = 0; h < reaches.length && !target; h++) {
-				const at = reaches[h].samples.indexOf(backAt);
-				if (at >= 0) target = reaches[h].samples[at];
+				const idx = reaches[h].samples.indexOf(at);
+				if (idx >= 0) target = reaches[h].samples[idx];
 			}
 			if (!target && dock && RIVER.dockFirst(dock) >= 0) {
 				const first = reaches[RIVER.dockFirst(dock)];

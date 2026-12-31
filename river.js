@@ -693,7 +693,7 @@ const RIVER = {
 	},
 
 	isRing(map, reach) {
-		return !!reach && (reach.closed || RIVER.isPeriodicLoop(map, reach));
+		return !!reach && (!!reach.ringAt || reach.closed || RIVER.isPeriodicLoop(map, reach));
 	},
 
 	// What one end of a reach is. Every seam rule reads from here instead of re-deciding the
@@ -710,7 +710,6 @@ const RIVER = {
 		const dock = reach.dock;
 		const host = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
 		if (host >= 0) return 'link';
-		if (last ? reach.loopBackAt : reach.loopForwardAt) return 'link';
 		if (reach.closed || (last ? reach.cutLast : reach.cutFirst)) return 'missing';
 		if (!last) return 'pool';
 		if (!map || map.wrapY || reach.wrapFed || reach.wrapStalled) return 'pool';
@@ -903,6 +902,9 @@ const RIVER = {
 		if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
 		else if (mouth.q > 0) reach.wrapQ = mouth.q;
 		else if (!(reach.wrapQ >= 0)) reach.wrapQ = 0;
+		// the rule this route was walked under: the checkbox is read once per trace, and a
+		// toggle makes the stored route stale (growWrap re-traces from the mouth)
+		reach.wrapDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
 		reach.wrapFed = true;
 		return reach;
 	},
@@ -1239,12 +1241,11 @@ const RIVER = {
 	},
 
 	// the continuation met the own body at the contact (selfJoin): split the reach at the
-	// contact like any cross-reach cut. The upstream piece keeps the spring and ends at
-	// the junction (cutLast); the loop piece docks its head onto it there and ends at the
-	// same point as a free tail, so the flow graph carries the discharge through a real
-	// junction node and what the tail lets out returns to that junction (loopBack) instead
-	// of leaving the map. A loop no longer than COLLAPSE_MERGE is a leftover hugging the
-	// channel: fold its stations into the contact station and end the reach there.
+	// contact like any cross-reach cut. Both pieces share one junction station by identity
+	// (`ringAt`): the loop piece's tail feeds the upstream contact and the upstream piece's
+	// tail feeds the loop's head, so water and sediment cross the ring without a hand-off
+	// to another reach object. A loop no longer than COLLAPSE_MERGE is a leftover hugging
+	// the channel: fold its stations into the contact station and end the reach there.
 	wrapSelfDock(map, river, reach) {
 		const jn = RIVER.selfJoin;
 		RIVER.wrapTruncate(reach, jn.tailSeg, jn.tailU, jn.tailX, jn.tailY);
@@ -1261,10 +1262,12 @@ const RIVER = {
 		const idx = river.reaches.indexOf(reach);
 		if (river.reaches.length >= RIVER.REACH_CAP) {
 			// at the cap the pin is the only room left: the self-dock as a fallback
-			reach.dockVisit = visit;
 			RIVER.setDock(reach, RIVER.dockFirst(reach.dock), idx, river.reaches, idx);
 			const tail = samples[samples.length - 1];
-			if (reach.dock && RIVER.dockLast(reach.dock) === idx) tail.joint = true;
+			if (reach.dock && RIVER.dockLast(reach.dock) === idx) {
+				tail.dockAt = visit;
+				tail.joint = true;
+			}
 			return RIVER.wrapSettle(reach);
 		}
 		const partA = samples.slice(0, at + 1);
@@ -1281,12 +1284,9 @@ const RIVER = {
 		RIVER.setDock(extra, idx, -1, river.reaches, river.reaches.length - 1);
 		keep.samples[keep.samples.length - 1].joint = true;
 		extra.samples[0].joint = true;
-		extra.loopBack = keep;
-		extra.loopBackAt = keep.samples[keep.samples.length - 1];
-		// the upstream piece ends at the same junction: what it advects out there
-		// passes into the loop piece's head station (loopForward), never off the map
-		keep.loopForward = extra;
-		keep.loopForwardAt = extra.samples[0];
+		// one station per end: each piece's tail feeds the contact station on the other side
+		extra.ringAt = keep.samples[keep.samples.length - 1];
+		keep.ringAt = extra.samples[0];
 		RIVER.wrapSettle(keep);
 		RIVER.wrapSettle(extra);
 		// the original object is retired by the split; captured references read finished
@@ -1407,6 +1407,15 @@ const RIVER = {
 	growWrap(map, river, reach, force) {
 		if (!reach.wrapFed || (reach.dock && RIVER.dockLast(reach.dock) >= 0)) return reach;
 		if (!reach.wrapPath) return reach;
+		// the stored route was walked under the rule in force when it was traced: once the
+		// checkbox moves, the rest of it is not the walk the user asked for, so the mouth
+		// re-traces from where it stands
+		if (!!reach.wrapDig !== (typeof BED !== 'undefined' ? !!BED.digToLower : false)) {
+			reach.wrapFed = false;
+			reach.wrapPath = null;
+			RIVER.startGrow(map, river, reach);
+			return reach.wrapFed ? RIVER.growWrap(map, river, reach, force) : reach;
+		}
 		if (map) {
 			RIVER.MAP_NX = map.nx;
 			RIVER.MAP_NY = map.ny;
@@ -1558,12 +1567,12 @@ const RIVER = {
 					if (samples.length) {
 						samples[samples.length - 1].load += load;
 						samples[samples.length - 1].vol += vol;
-					} else if (load > 0 && reach.loopBackAt) {
+					} else if (load > 0 && reach.ringAt) {
 						// a whole continuation piece strips away: its load returns to the
 						// junction station it closed on
 						let home = false;
 						for (let h = 0; h < river.reaches.length && !home; h++) {
-							const at = river.reaches[h].samples.indexOf(reach.loopBackAt);
+							const at = river.reaches[h].samples.indexOf(reach.ringAt);
 							if (at >= 0) {
 								river.reaches[h].samples[at].load += load;
 								river.reaches[h].samples[at].vol += vol;
@@ -1578,11 +1587,7 @@ const RIVER = {
 						reach.dock.toLast = -1;
 						if (RIVER.dockFirst(reach.dock) < 0) reach.dock = null;
 					}
-					if (removed > 0) {
-						reach.dockVisit = null;
-						reach.loopBack = null;
-						reach.loopBackAt = null;
-					}
+					if (removed > 0) reach.ringAt = null;
 				}
 			}
 			if (cut < 0) continue;
@@ -2654,7 +2659,7 @@ const RIVER = {
 			const touch2 = RIVER.TOUCH * RIVER.TOUCH;
 			const dF2 = hit.iB === 0 ? (list[0].x - hit.bx) ** 2 + (list[0].y - hit.by) ** 2 : Infinity;
 			const dL2 = hit.iB + 1 === lastIdx ? (list[lastIdx].x - hit.bx) ** 2 + (list[lastIdx].y - hit.by) ** 2 : Infinity;
-			const nearF = dF2 <= touch2 && !FLOWGRAPH.isSpring(split);
+			const nearF = dF2 <= touch2 && !FLOWGRAPH.inlet(split);
 			const nearL = dL2 <= touch2 && !FLOWGRAPH.isOutlet(split);
 			if (nearF || nearL) {
 				let changed = false;
@@ -2719,20 +2724,19 @@ const RIVER = {
 		RIVER.setDock(keep, keepF, canDockA ? hit.rA : -1, river.reaches, hit.rB);
 		RIVER.setDock(extra, canDockA ? hit.rA : -1, extraL, river.reaches, extraIdx);
 		// a downstream piece whose free tail ends exactly on a junction station (a loop
-		// piece closing on the junction it was cut from) returns its export there
+		// piece closing on the junction it was cut from) hands its water to that station
 		if (!extra.cutLast && RIVER.dockLast(extra.dock) < 0) {
 			const tail = extra.samples[extra.samples.length - 1];
 			const r2 = RIVER.JOINT_R * RIVER.JOINT_R;
 			const hosts = [through, keep];
-			for (let h = 0; h < hosts.length && !extra.loopBack; h++) {
+			for (let h = 0; h < hosts.length && !extra.ringAt; h++) {
 				for (let i = 0; i < hosts[h].samples.length; i++) {
 					const s = hosts[h].samples[i];
 					if (!s.joint) continue;
 					const dxw = MAP.deltaX(map, s.x - tail.x);
 					const dyw = MAP.deltaY(map, s.y - tail.y);
 					if (dxw * dxw + dyw * dyw <= r2) {
-						extra.loopBack = hosts[h];
-						extra.loopBackAt = s;
+						extra.ringAt = s;
 						break;
 					}
 				}
@@ -2804,11 +2808,8 @@ const RIVER = {
 			piece.wrapSettleY = from.wrapSettleY;
 			piece.wrapSettleQ = from.wrapSettleQ;
 			piece.wrapSettleDig = from.wrapSettleDig;
-			piece.dockVisit = from.dockVisit;
-			piece.loopBack = from.loopBack;
-			piece.loopBackAt = from.loopBackAt;
-			piece.loopForward = from.loopForward;
-			piece.loopForwardAt = from.loopForwardAt;
+			piece.wrapDig = from.wrapDig;
+			piece.ringAt = from.ringAt;
 		}
 		return piece;
 	},
@@ -2828,10 +2829,7 @@ const RIVER = {
 		reach.wrapSettleY = samples.length ? samples[samples.length - 1].y : undefined;
 		reach.wrapSettleQ = RIVER.tailQ(reach);
 		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
-		reach.loopBack = null;
-		reach.loopBackAt = null;
-		reach.loopForward = null;
-		reach.loopForwardAt = null;
+		reach.ringAt = null;
 		if (!dock) return reach;
 		const first = RIVER.dockFirst(dock);
 		const last = RIVER.dockLast(dock);
@@ -2975,11 +2973,10 @@ const RIVER = {
 	// read as a fresh crossing by the next report.
 	jointStamp: 0,
 
-	// a loop hand-off station is live only while the tail still ends on it (within
+	// a ring's target station is live only while the tail still ends on it (within
 	// DOCK_R, toroidally) and the station still exists in some reach: growth and cuts
 	// move the tail on, and a stale identity would teleport its outflow back upstream
-	// forever while blocking the mouth from growing
-	loopHandStale(river, tail, at) {
+	ringStale(river, tail, at) {
 		if (!at) return true;
 		let dx = at.x - tail.x;
 		let dy = at.y - tail.y;
@@ -3084,8 +3081,6 @@ const RIVER = {
 				const ts = reaches[tl].samples;
 				if (m.joint) m.jKeep = stamp;
 				if (m.dockAt && ts.indexOf(m.dockAt) >= 0) m.dockAt.jKeep = stamp;
-				// a self-dock's contact visit sits a lap away in raw coords: kept by reference
-				if (tl === r && reach.dockVisit) reach.dockVisit.jKeep = stamp;
 				for (let i = 0; i < ts.length; i++) {
 					if (!ts[i].joint) continue;
 					let dx = ts[i].x - m.x;
@@ -3096,27 +3091,22 @@ const RIVER = {
 				}
 			}
 		}
-		// 2b) live loop hand-offs: a loopBackAt/loopForwardAt identity whose tail has moved
-		// on is dropped and the tail opened as a free river end (the head end of a closed
-		// piece stays cut, exactly as a released dock mouth behaves in dockFollow)
+		// 2b) a ring's single shared station: keep its joint pin while the tail still meets
+		// it; once growth or a cut moves the tail away, release the tail as a free end
 		for (let r = 0; r < n; r++) {
 			const reach = reaches[r];
 			const list = reach.samples;
 			if (!list.length) continue;
-			const tail = list[list.length - 1];
-			if (reach.loopBackAt && RIVER.loopHandStale(river, tail, reach.loopBackAt)) {
-				reach.loopBack = null;
-				reach.loopBackAt = null;
+			if (!reach.ringAt) continue;
+			if (RIVER.ringStale(river, list[list.length - 1], reach.ringAt)) {
+				reach.ringAt = null;
 				reach.closed = false;
 				reach.cutLast = false;
+				continue;
 			}
-			if (reach.loopForwardAt && RIVER.loopHandStale(river, tail, reach.loopForwardAt)) {
-				reach.loopForward = null;
-				reach.loopForwardAt = null;
-				reach.closed = false;
-				reach.cutLast = false;
-			}
-			if (reach.dockVisit && list.indexOf(reach.dockVisit) < 0) reach.dockVisit = null;
+			if (list[0].joint) list[0].jKeep = stamp;
+			if (list[list.length - 1].joint) list[list.length - 1].jKeep = stamp;
+			reach.ringAt.jKeep = stamp;
 		}
 		// 3) release unreferenced joints and fold any trapped short span / hairpin
 		let any = false;
@@ -3143,7 +3133,6 @@ const RIVER = {
 		const stubLen = RIVER.WELD * 2;
 		for (let r = river.reaches.length - 1; r > 0; r--) {
 			const reach = river.reaches[r];
-			if (!reach.closed) continue;
 			const s = reach.samples;
 			if (s.length > RIVER.ABSORB_MAX || RIVER.isLink(river, reach)) continue;
 			let joints = 0;
@@ -3152,7 +3141,16 @@ const RIVER = {
 				if (s[i].joint) joints++;
 				if (i > 0) len += Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
 			}
-			if (joints < s.length - 1 && len > stubLen) continue;
+			// a reach needs a length and a direction: two stations are a stitch across a
+			// junction, never a channel, so they fold into the reach they hang on
+			const stitch = s.length < 3;
+			if (!stitch) {
+				// a closed piece this small that hugs its own junction is a cut shaving
+				if (!reach.closed) continue;
+				if (joints < s.length - 1 && len > stubLen) continue;
+			}
+			// a source needs a course of its own to feed: a fed stitch keeps its head station
+			if (stitch && FLOWGRAPH.fed(reach)) continue;
 			const to = reach.dock && reach.dock.to !== r && reach.dock.to >= 0 ? reach.dock.to : 0;
 			// degenerate all-joint fragments and tiny stubs are cut shavings, not abandoned channels
 			if (RIVER.absorbReach(river, r, to === r ? 0 : to, false)) changed = true;
@@ -3582,8 +3580,7 @@ const RIVER = {
 					const at = host && host.samples.length > 1 ? FLOWGRAPH.landingStation(host.samples, s) : -1;
 					if (at >= 0) link(s, host.samples[at]);
 				}
-				if (k === n - 1 && reach.loopBackAt) link(s, reach.loopBackAt);
-				if (k === 0 && reach.loopForwardAt) link(s, reach.loopForwardAt);
+				if (end && reach.ringAt) link(s, reach.ringAt);
 				if (end && RIVER.isRing(map, reach)) link(s, samples[k === 0 ? n - 1 : 0]);
 			}
 		}
@@ -4053,7 +4050,7 @@ const RIVER = {
 					if (RIVER.pinToVertex(tail, tail.dockAt)) moved = true;
 				} else if (target === reach) {
 					tail.dockAt = null;
-					const res = RIVER.snapSelfStation(tail, list, reach.dockVisit);
+					const res = RIVER.snapSelfStation(tail, list, reach.ringAt);
 					if (res < 0) tl = -1;
 					else if (res > 0) moved = true;
 				} else {
