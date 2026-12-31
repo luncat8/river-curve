@@ -21,12 +21,20 @@ Done, in order:
 
 ## What is still artificial, in the order to fix it
 
-1. **The seam edge has no steady potential.** A lifted cycle cannot be one more pinned edge:
-   `FLOWLEVELS` solves absolute levels, and a cycle with a one-lap drop has no fixed point. Give the
-   ring edge a *forced* conductance: water that arrives passes, drop at least one `lapDrop`, no
-   level unknown. Until then `FLOWGRAPH.addReach` returns before the outlet for `isPeriodicLoop`
-   reaches, so a ring's share is inherited (`routeQ`) rather than solved, and the amount transport
-   does the carrying. `experiments/ring_flow_test.js` + the 20000-step run are the fixtures.
+1. **The seam edge is a continuation, not a level edge.** Measured, and the reason stage 3 must
+   stay out of `FLOWLEVELS`: on a Y-wrapped tile `MAP.flowGround` reads the tile one `lapDrop` lower
+   per lap, so the world is a helix. Around a ring the levels are single-valued, so the per-edge
+   head losses must sum to zero, while the ramp hands the loop one `lapDrop` per lap: no level
+   assignment satisfies both, and a solved loop *rate* is undefined. What circulates is stored
+   amount. Concretely, re-injecting the tail's solved rate at the head doubles the loop flux every
+   step — arithmetic, not solver error. So: register a **seam pair** `(tail node → head node)`,
+   never union the two nodes, never let `openBasins` pick a drain inside a component that owns a
+   seam, and keep the tail a recovery boundary (`outlet` set, `drains` clear). Water leaves the lap
+   there and re-enters at the head through `WATER.endTarget`, which already does it.
+   Design: `plan-flow-ends.md`. Fixtures: `experiments/ring_flow_test.js` +
+   `experiments/flow_graph_test.js` + the 20000-step run.
+   Current graph for the default wrapped scene: `nodes=3 edges=2 cyc=false`, both reaches
+   `kind=ring/ring`, `routeQ=0.0000`, node 2 `outlet=1 drains=1` — the ring drains at its contact.
 
 2. **Docks are pseudo-junctions.** A docked mouth keeps two stations (mouth + host landing) and
    moves water with `divertFrac`/`handsOver`/`landingStation`. The real shape is a split host
@@ -34,7 +42,15 @@ Done, in order:
    (`fuseJoints` already pools bed and transit amount). That retires `dock.to`, `land` and the
    `dockAt` identity (`plan-junction-fusion.md` defect 2; `plan-mesh-topology.md` items 2-3).
 
-3. **The lap-frame meeting scanner** (`wrapScan`/`wrapHit`/`wrapMeet`/`wrapTouch`/
+3. **Head and tail are still roles.** `RIVER.endKind` returns `pool` for every non-last end without
+   reading the map, growth is a tail-only pipeline, and the spring is index zero. The target is
+   stated in `plan-flow-ends.md`: both ends are peers, the flow law decides direction, and an end
+   that has water and no downhill path continues the curve (dig when the pit rule allows it, pool
+   and spill once lakes exist). Two of the three tilt facts are already covered — the ground is read
+   live, and a stored continuation route records the ramp it was walked on (`wrapSign`) — so once
+   growth works from either end a dial turn needs no reversal pass.
+
+4. **The lap-frame meeting scanner** (`wrapScan`/`wrapHit`/`wrapMeet`/`wrapTouch`/
    `wrapSelfGraze`, `river.js:~947-1140`) exists because growth wanted a meeting the topology
    pass does not report to it. Measured on the default scene it fires once per run (`selfDock`)
    and never for cross-reach. Once the ring edge exists, the topology pass can be told to report
@@ -65,8 +81,20 @@ tests may be deleted; AGENTS.md house rules apply (single-tab indent, no hot-pat
 
 ## Order of work
 
-1. Forced seam edge in `FLOWGRAPH` (+ `FLOWLEVELS`): a ring's cycle carries its solved share.
-2. Real split vertices for docks; delete `divertFrac`/`handsOver`/`landingStation`/`land`.
-3. Delete the lap-frame meeting scanner; `resolveTopology` reports the ring contact instead.
-4. Full suite + the 20000-step run above, then a visual check with the user
+1. `RIVER.endFacts(map, reach, end)`: one derived query for both ends, replacing `endKind`'s `last`
+   shortcut, `seamExit`, `openMouth`, `tailQ`, `tailWater`, `freeEndHolds`. Identical on the last
+   end, symmetric on the first (`plan-flow-ends.md`).
+2. `RIVER.growFrom(map, river, reach, end)`: the append pipeline generalised to prepend, spring kept
+   as a station (`reach.inletAt`) instead of `sourceIndex() === 0`.
+3. Seam pair in `FLOWGRAPH`: no union, no invented drain in a component that owns a closure, no level
+   unknown. Nothing added to `FLOWLEVELS`.
+4. Real split vertices for docks; delete `divertFrac`/`handsOver`/`landingStation`/`land`.
+5. Delete the lap-frame meeting scanner; `resolveTopology` reports the ring contact instead.
+6. Full suite + the 20000-step run above, then a visual check with the user
    (`archive/1.webp` scene) -> P3 lakes per `plan-lakes-central-line.md`.
+
+## Done on 2026-12-31 (this branch)
+
+- `Dig to nearest lower point` is one rule for every dug channel: preset meander and drawn stroke
+  pass through `BED.stopAtPit`, and the toggle rebuilds the world (`archive/2026-12-31-dig-rule-worklog.md`).
+- A stored continuation route records the ramp it was walked on; a dial turn re-traces it.

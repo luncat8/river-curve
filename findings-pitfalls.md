@@ -437,3 +437,35 @@ positions plus unwrapped displacement per edge, one fold helper (`nearXY`/`delta
 every cross-seam query, and the lift carried by the edge rather than duplicated in every
 object. Its solver can do that because its elevation is a pure ramp; a periodic relief plus a
 monotone waterline needs the lift on the station. Borrow the identity rules, not the solver.
+
+## A wrapped world is a helix: do not put a ring's closure into a level solver
+
+On a Y-wrapped tile the stored heights are not periodic — `MAP.flowGround` reads the same tile one
+`lapDrop` lower per lap, so the world is a helix and a reach that lands on its own head is the same
+tile one lap down, not a circle. A level solver with one absolute level per node cannot close that
+loop: the levels are single-valued, so the per-edge head losses must sum to zero around the loop,
+while the ramp hands the loop one `lapDrop` of free energy per lap. There is no level assignment
+that satisfies both, and a solved loop *rate* is undefined too — what circulates is stored amount,
+a stock, which the transport (`vol`) carries lap after lap.
+
+The failed variants are worth recognising: unioning head and tail erases the lap and leaves the
+ring with no edge at all (share inherited, nothing solved); the closure as one more resistive edge
+has no fixed point; pinning it with a fixed head difference only moves the problem; re-injecting
+the tail's solved *rate* at the head doubles the loop flux every step, which is arithmetic, not
+solver error. What works: a **transport** edge — the tail leaves the lap (a recovery boundary:
+drain the water, do not export it), the head re-enters through the amount transport's own end
+target, and the graph's job at a ring is only to keep everything *else*'s share right and never to
+invent a drain inside a component that owns a closure. A drain invented at a ring contact is what
+silently turns a ring into a chain that empties at its own contact: `held` stays 0 and `exported`
+stays 0, so every ledger closes while the water leaves the world through a node that nobody asked
+for.
+
+Two more rules from the same day:
+
+- **A generated route is a record of the world it was walked in.** A continuation path stores the
+  pit rule and the ramp it was traced under; either one moving makes the path stale. Reusing it
+  digs and appends across ground that is now uphill, and the result looks like a flow bug.
+- **A terrain rule cannot be toggled by redrawing.** The dug channel is terrain; a checkbox that
+  only sets a flag and redraws looks dead because nothing on screen can change without a rebuild.
+  Rebuild, and make the rule own every path it claims — a preset shape or a drawn stroke that
+  ignores the rule makes the switch look always-on.
