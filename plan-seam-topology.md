@@ -31,18 +31,19 @@ The two models cannot be swapped wholesale. What transfers is the discipline:
 
 - A **vertex** is one cross-section. A **ring** is one cross-section that meets itself; `closed`
   says so explicitly, and growth creates one when its tail lands back on its body.
-- An end of a reach is **exactly one** of five things (`RIVER.endKind`), decided in one place:
+- Both ends of a reach are **exactly one** of five things (`RIVER.endFacts`), decided in one place. The query is symmetric: the last station and the first station run the same code, and only the map beyond the end differs:
 
 | kind | meaning | water |
 |---|---|---|
-| `ring` | tail and head are one section one lift apart | tail feeds head for good |
+| `ring` | both ends are one section one lift apart | each end lands on the paired station |
 | `link` | dock, cut joint or loop partner hands over | to the named station |
-| `exit` | free tail at the sink row of a plain map | the only genuine loss |
+| `exit` | free end on the downhill edge row of a plain map | the only genuine loss |
 | `missing` | cut/closed end whose hand-off is gone | reported (`WATER.amount.held`), never guessed |
-| `pool` | free mouth | holds what it has, grows while a current feeds it |
+| `pool` | any other free end | holds what it has, grows while a current feeds it |
 
-Every other seam decision reads this: `endTarget`, the sediment hold, `openMouth`, `seamExit`
-and the growth re-arm. Five predicates that each re-derived the same rules are gone.
+Every other seam decision reads this: `WATER.endTarget`, the sediment hold, the growth order,
+the growth re-arm and `seam` continuation. `endKind`, `openMouth`, `seamExit`, `tailQ`,
+`tailWater` and `freeEndHolds` are gone; no second predicate re-derives the same rules.
 
 ## Why the previous shape stranded water
 
@@ -66,10 +67,11 @@ two laps. Both are structural tests on the fold, not distance heuristics.
 1. **Ring at any station** (`reach.ringAt`). `wrapSelfDock` splits the reach in two and joins
    the pieces with `loopBack`/`loopForward` identity links; one closed reach whose ring station
    is an interior index removes the two-stations-per-vertex family and the links with it.
-2. **Seam edge as a forced conductance.** A lifted cycle has no steady potential, so
-   `FLOWLEVELS` cannot carry the ring's flow as an ordinary pinned edge. The seam edge is
-   forced: water that arrives passes, with a drop of at least one `lapDrop` — the reference
-   project's per-segment drop, applied to a lifted chain. Then a ring routes like any cycle.
+2. **Seam pair, not a level edge.** A lifted cycle has no steady potential, so `FLOWLEVELS`
+   cannot carry the ring's flow as an ordinary pinned edge. The graph registers the closure as
+   a pair (the end, and the station it re-enters one lap down): no union, no invented drain, no
+   level unknown. The amount transport recovers the water at the paired station and keeps
+   `held` and `exported` at zero. Design: `plan-flow-ends.md`.
 3. **Real split vertices instead of dock pseudo-junctions.** A mouth that lands on a host is a
    junction: split the host at the landing and share one station set. This retires `dock.to`,
    `landingStation`, `land`, `dockAt`, `handsOver` and `divertFrac` (one section per vertex).

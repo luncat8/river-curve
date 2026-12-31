@@ -7,7 +7,7 @@ Goal: water entering at the springs leaves at the outlets, whatever the curves b
 1. **Water balance.** At every junction inflow = outflow. Sum of outlets = sum of springs, in every scene, after every cut.
 2. **A spring and an outlet survive a cut.** The piece that holds the spring keeps its discharge, the piece that holds the outlet stays the outlet. Neither is a leftover, so neither shrinks nor merges away.
 3. **Resistance comes from the heightmap.** Ground raised by deposits along a curve lowers its share; ground above the water closes it; lower ground opens it.
-4. **Water runs downhill.** A curve may be fed from either end; its stations are kept in flow order.
+4. **Water runs downhill.** A curve may be fed from either end. Station order is storage order only; direction of travel and the outward flux at an end come from the solved edge flow (`station.back`, `RIVER.endFacts`).
 5. **Width does not decide its own share.** With erosion and deposition off, the split between two curves settles and stays.
 6. **Sediment follows water.** A branch with 5% of the water takes 5% of the sediment.
 7. **A curve with one open end holds still water.** It keeps its width and carries nothing.
@@ -17,7 +17,7 @@ Goal: water entering at the springs leaves at the outlets, whatever the curves b
 
 - Node: an end of a reach, or the station of another reach where an end is docked. Ends docked to the same station share a node. The landing station is the nearest one, at any distance: being docked is decided by the topology, not here.
 - Edge: the stations of one reach between two neighbouring nodes.
-- Spring: first station of an open reach whose first end was never cut. Outlet: last station of an open reach whose last end was never cut. `cutFirst`, `cutLast` on the reach record this; `closed` = both ends cut.
+- Spring: a station with a positive discharge. A reach keeps its spring on `reach.inletAt`, so inserting stations at either end moves the index, not the source. Outlet: a free end whose water stands above the ground beyond it (`RIVER.endFacts`). `cutFirst`, `cutLast` close a hand-off; `closed` = both ends cut. Neither end is a role: either may hold the spring, either may be the outlet.
 - A connected part with a spring but no outlet drains at its lowest end.
 - A reach that touches no other is not solved: its discharge is its spring.
 
@@ -43,17 +43,17 @@ Then one downhill sweep hands each node's inflow to its outgoing edges in the so
 
 ## On the reaches
 
-- An edge that runs against the station order for most of the reach's flow reverses the whole reach. Stations of an edge that still runs backwards (a curve fed in its middle) move their sediment toward the lower index.
-- The inlet gets the flow of the first edge; every other edge is a dip or a gain against it. The existing discharge wave carries inlet changes.
+- No pass reverses a reach. An edge that runs against the station order sets `station.back` on its stations; transport, sediment and the sediment hand-off at either end read that flag. A curve fed in its middle therefore has one section flowing each way without rewriting its storage.
+- The spring station takes its discharge; every other station derives `q` from its stored amount, and the existing discharge wave carries inlet changes. An end's outward flux is the solved flux on the edge touching it, read through `RIVER.endFacts`.
 - Junction sediment: what leaves the landing station in this step splits by water share. What a docked end exports lands on its landing station.
 
 ## Free ends grow alike (the seam is ordinary)
 
-Every free tail — in-frame, on the bottom band, or one lap down — grows by the same rules; the Y seam is a place, not a mechanism. Full design: `plan-free-ends-sources.md`. The parts that touch this graph:
+Every free end — in-frame, on the bottom band, or one lap down, at either side of the station list — grows by the same rules; the Y seam is a place, not a mechanism. Full design: `plan-flow-ends.md`. The parts that touch this graph:
 
-- Growth is ordered by water at the tail (tail discharge, routed share, or live spring) and paced by the wet front; a route is one downhill walk on live ground (heightmap plus tilt on the endless ramp), stopping at the first channel it reaches. Stations are born dry and read the tile lowered by `lapDrop` per lap, so the pooled waterline falls across the seam.
+- Growth is ordered by outward flux at the end (`RIVER.endFacts`) and paced by the wet front; a route is one downhill walk on live ground (heightmap plus tilt on the endless ramp), stopping at the first channel it reaches. Stations are born dry and read the tile lowered by `lapDrop` per lap, so the pooled waterline falls across the seam. `RIVER.growFrom(map, river, reach, end)` appends or prepends the same walk; the dig switch decides whether it may cut a channel or connect a pit to the nearest gradient (`plan-initial-bed.md`).
 - A grown tail meets a channel at a true crossing (or a touch) and ends exactly on the host line: another reach takes the water through a dock, the own body through a split at the contact whose loop piece docks back and returns its export to the junction station. Either way the meeting enters this graph as an ordinary junction node, so the arriving water splits between all connected streams by the same solve — there is no hand-off station outside the graph.
-- A tail that settles (docked, stalled in a pit with digging off, folded, or out of laps) holds its sediment at the tip and exports nothing on a wrapping map; it re-arms only when it has moved or its arriving discharge has grown. The one genuine sediment exit is a free tail at the sink row of a non-wrapping map.
+- A free end that settles (docked, stalled in a pit with digging off, folded, or out of laps) holds its sediment at the end station and exports nothing on a wrapping map; it re-arms only when it has moved or its outward flux has grown. The one genuine sediment exit is a free end on the downhill edge row of a non-wrapping map.
 - Springs are additive and unconditional on reach head: a spring's discharge enters at its head station whenever positive, zero releases only that station, and the recession travels at wave speed.
 
 ## Source changes travel as waves, including to zero
