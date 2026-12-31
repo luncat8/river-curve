@@ -573,7 +573,7 @@ function buildWorld() {
 	} else if (preset) {
 		const amp = preset.amplitude * (sz.nx / MAP.NX);
 		const wave = preset.wavelength * (sz.ny / MAP.NY);
-		APP.path = BED.curvePath(APP.map, amp, wave, fromTop);
+		APP.path = BED.curvePath(APP.map, amp, wave, fromTop, BED.digToLower);
 		BED.dig(APP.map, APP.path, RIVER.BAND);
 	} else {
 		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), RIVER.BAND, BED.digToLower);
@@ -673,7 +673,7 @@ function digDrawnIntoSim(button) {
 	nextMap.tilt = APP.tilt;
 	nextMap.gravX = APP.map.gravX;
 	MAP.generate(nextMap, APP.seed, APP.noise, APP.noiseScale);
-	const cells = NETWORK.polylineToCells(nextMap, stroke.pts);
+	const cells = BED.stopAtPit(nextMap, NETWORK.polylineToCells(nextMap, stroke.pts), BED.digToLower);
 	if (cells.length < 2) { flashButton(button, 'Too short'); return false; }
 	clearPasted();
 	APP.map = nextMap;
@@ -1191,7 +1191,7 @@ function wire() {
 	});
 	UI.checkbox({
 		id: 'dig-lower', label: 'Dig to nearest lower point', value: BED.digToLower,
-		onInput: v => { BED.digToLower = v; draw(); },
+		onInput: v => { BED.digToLower = v; buildWorld(); draw(); renderDataTab(false); },
 	});
 	UI.dial({
 		id: 'gravity',

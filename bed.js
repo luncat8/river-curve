@@ -139,8 +139,34 @@ const BED = {
 		return true;
 	},
 
+	// a path that was not walked (a preset shape or a drawn stroke) obeys the same rule a
+	// traced one does: with pit jumps off it ends at its first local minimum
+	stopAtPit(map, cells, digPits) {
+		if (digPits !== false || !map) return cells;
+		for (let k = 0; k < cells.length; k++) if (BED.isPit(map, cells[k])) return cells.slice(0, k + 1);
+		return cells;
+	},
+
+	isPit(map, cell) {
+		const nx = map.nx;
+		const x = cell % nx;
+		const y = (cell / nx) | 0;
+		const here = MAP.ground(map, cell);
+		for (let k = 0; k < BED.NEIGHBORS.length; k += 2) {
+			let xx = x + BED.NEIGHBORS[k];
+			const yy = y + BED.NEIGHBORS[k + 1];
+			if (yy < 0 || yy >= map.ny) continue;
+			if (xx < 0 || xx >= nx) {
+				if (!map.wrapX) continue;
+				xx = MAP.mod(xx, nx);
+			}
+			if (MAP.ground(map, xx + yy * nx) < here) return false;
+		}
+		return true;
+	},
+
 	// preset test scene: a sine meander from the source row to the bottom sink, one 4-connected cell run per row
-	curvePath(map, amplitude, wavelength, drop) {
+	curvePath(map, amplitude, wavelength, drop, digPits) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const sx = nx >> 1;
@@ -160,7 +186,7 @@ const BED = {
 				cells.push(lastX + y * nx);
 			}
 		}
-		return Int32Array.from(cells);
+		return BED.stopAtPit(map, Int32Array.from(cells), digPits);
 	},
 
 	// two straight channels crossing at the map center: the plus-shape join scene

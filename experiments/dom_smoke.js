@@ -458,6 +458,26 @@ wrapYInput.checked = false;
 wrapYInput.dispatch('change');
 vm.runInContext("setTool('inspect')", scope);
 
+// the pit rule is a live terrain rule: flipping it rebuilds the world, so the channel it
+// carves is the one the rule asks for instead of the boot terrain
+const digLowerInput = rowInput('dig-lower');
+assert.equal(digLowerInput.checked, true, 'dig to the nearest lower point starts on');
+const digPathOn = app.path.length;
+const digMassOn = app.map.heights.reduce((a, h) => a + h, 0);
+digLowerInput.checked = false;
+digLowerInput.dispatch('change');
+assert.equal(vm.runInContext('BED.digToLower', scope), false, 'the checkbox reaches the dig rule');
+assert.ok(app.path.length < digPathOn, `digging off stops the channel at its first pit: ${app.path.length} of ${digPathOn} cells`);
+assert.ok(app.map.heights.reduce((a, h) => a + h, 0) > digMassOn, 'the rebuilt terrain keeps the ground the pit stopped on');
+assert.ok(app.scene.river.reaches[0].samples.length < 40, 'the seeded reach follows the short channel');
+digLowerInput.checked = true;
+digLowerInput.dispatch('change');
+assert.ok(app.path.length === digPathOn, 'digging on rebuilds the full channel to the sink');
+findButton('Curved').dispatch('click');
+assert.ok(app.scene.river.reaches[0].samples.length > 40, 'the curved scene still boots when the rule flipped back');
+findButton('Default').dispatch('click');
+assert.equal(app.sceneId, 'default', 'the dig rule check leaves the default scene');
+
 // report buttons copy compact plain-text snapshots (clipboard is optional in the stub)
 findButton('Copy settings').dispatch('click');
 findButton('Copy river').dispatch('click');

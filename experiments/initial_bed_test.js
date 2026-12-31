@@ -117,6 +117,28 @@ assert.equal(pitPath[0], 64 + row0, 'starts at the requested source cell');
 // the last cell falls back to the bottom sink of its column when no lower cell lies in the line
 assert.equal(((pitPath[pitPath.length - 1] / nx) | 0), ny - 1, 'synthetic path still reaches the bottom sink');
 
+// the pit rule also owns paths nobody walked: a preset shape and a drawn stroke end at
+// their first local minimum when pit jumps are off
+const pitShape = MAP.create(0.05, 16, 32);
+pitShape.tilt = 0;
+pitShape.heights.fill(0.02);
+for (let y = 0; y < 8; y++) pitShape.heights[8 + y * 16] = 0.02 - 0.001 * y;
+for (let x = 0; x < 16; x++) pitShape.heights[x + 12 * 16] = 0.05;
+assert.equal(BED.isPit(pitShape, 8 + 7 * 16), true, 'a cell with only higher neighbours is a pit');
+assert.equal(BED.isPit(pitShape, 8 + 6 * 16), false, 'a cell above its neighbour is on the slope');
+const shapePath = MAP.create(0.05, 16, 32);
+shapePath.tilt = 0.2;
+MAP.generate(shapePath, 7, 0.2, 16);
+const shapeOn = BED.curvePath(shapePath, 4, 60, 0.2, true);
+const shapeOff = BED.curvePath(shapePath, 4, 60, 0.2, false);
+assert.ok(shapeOff.length <= shapeOn.length, 'the preset walk never outruns the pit-jumping one');
+if (shapeOff.length < shapeOn.length) {
+	assert.equal(BED.isPit(shapePath, shapeOff[shapeOff.length - 1]), true, 'the preset shape stops on its pit');
+	assert.equal(shapeOff.length, BED.stopAtPit(shapePath, shapeOn, false).length, 'the truncation is the shared rule');
+}
+const stroke = Int32Array.from([64, 64 + shapePath.nx, 64 + 2 * shapePath.nx]);
+assert.equal(BED.stopAtPit(shapePath, stroke, true), stroke, 'pit jumps leave a given path alone');
+
 // waterlines strictly descend along the sampled centreline and widths seed from w_ref
 const map = seeded();
 const path2 = BED.generate(map, 64, 0, 6);
