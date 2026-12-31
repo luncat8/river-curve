@@ -1418,6 +1418,12 @@ const RIVER = {
 			RIVER.startGrow(map, river, reach);
 			return reach.wrapFed ? RIVER.growWrap(map, river, reach, force) : reach;
 		}
+		// with artificial digging off there is no bed to continue: the mouth settles where it is
+		// and pools, instead of extending a channel the switch forbids
+		if (typeof BED !== 'undefined' && !BED.digToLower) {
+			RIVER.wrapSettle(reach);
+			return reach;
+		}
 		if (map) {
 			RIVER.MAP_NX = map.nx;
 			RIVER.MAP_NY = map.ny;

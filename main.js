@@ -651,6 +651,7 @@ function buildWorld() {
 }
 
 function digDrawnIntoSim(button) {
+	if (!BED.digToLower) { flashButton(button, 'Dig rule off'); return false; }
 	if (!APP.strokes.length) { flashButton(button, 'Draw first'); return false; }
 	const stroke = APP.strokes[APP.strokes.length - 1];
 	if (!stroke.pts || stroke.pts.length < 2) return false;
@@ -1191,8 +1192,10 @@ function wire() {
 	});
 	UI.checkbox({
 		id: 'dig-lower', label: 'Dig to nearest lower point', value: BED.digToLower,
-		onInput: v => { BED.digToLower = v; buildWorld(); draw(); renderDataTab(false); },
+		onInput: v => { BED.digToLower = v; draw(); },
 	});
+	const digNote = UI.box('dig-note', 'note');
+	digNote.textContent = 'On: the channel may be cut, and a local minimum connects to the nearest downhill gradient. Off: no artificial digging; only erosion and deposition change the terrain.';
 	UI.dial({
 		id: 'gravity',
 		label: 'Downhill direction',

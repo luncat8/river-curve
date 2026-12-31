@@ -26,8 +26,9 @@ const BED = {
 	// lower point" checkbox, so a world built while it is off starts as a short run that stops
 	// at its first pit, exactly like a continuation traced under the same rule
 	generate(map, sx, sy, halfBand, digPits) {
-		const path = BED.trace(map, sx, sy, digPits === undefined ? true : !!digPits);
-		BED.dig(map, path, halfBand);
+		const dig = digPits === undefined ? BED.digToLower : !!digPits;
+		const path = BED.trace(map, sx, sy, dig);
+		if (dig) BED.dig(map, path, halfBand);
 		return path;
 	},
 
@@ -267,6 +268,8 @@ const BED = {
 
 	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
 	dig(map, path, halfBand) {
+		// the switch owns every artificial cut: off, the river may only move relief by erosion
+		if (!BED.digToLower) return 0;
 		const nx = map.nx;
 		const ny = map.ny;
 		const size = nx * ny;

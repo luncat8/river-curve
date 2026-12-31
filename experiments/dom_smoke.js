@@ -458,21 +458,33 @@ wrapYInput.checked = false;
 wrapYInput.dispatch('change');
 vm.runInContext("setTool('inspect')", scope);
 
-// the pit rule is a live terrain rule: flipping it rebuilds the world, so the channel it
-// carves is the one the rule asks for instead of the boot terrain
+// the dig switch is live and never rebuilds: flipping it changes no height, no path and no reach
 const digLowerInput = rowInput('dig-lower');
 assert.equal(digLowerInput.checked, true, 'dig to the nearest lower point starts on');
-const digPathOn = app.path.length;
-const digMassOn = app.map.heights.reduce((a, h) => a + h, 0);
+const pathObj = app.path;
+const heightCopy = Float32Array.from(app.map.heights);
+const mapObj = app.map;
+const riverObj = app.scene.river;
+const reachObj = app.scene.river.reaches[0];
+const sampleCount = reachObj.samples.length;
 digLowerInput.checked = false;
 digLowerInput.dispatch('change');
 assert.equal(vm.runInContext('BED.digToLower', scope), false, 'the checkbox reaches the dig rule');
-assert.ok(app.path.length < digPathOn, `digging off stops the channel at its first pit: ${app.path.length} of ${digPathOn} cells`);
-assert.ok(app.map.heights.reduce((a, h) => a + h, 0) > digMassOn, 'the rebuilt terrain keeps the ground the pit stopped on');
-assert.ok(app.scene.river.reaches[0].samples.length < 40, 'the seeded reach follows the short channel');
+assert.equal(app.map, mapObj, 'the map object is not rebuilt');
+assert.equal(app.scene.river, riverObj, 'the river object is not rebuilt');
+assert.equal(app.scene.river.reaches[0], reachObj, 'the reach object is not rebuilt');
+assert.equal(app.path, pathObj, 'the dug path is not rebuilt');
+assert.equal(reachObj.samples.length, sampleCount, 'the station list is not rebuilt');
+assert.deepEqual(Array.from(app.map.heights), Array.from(heightCopy), 'off changes no stored height');
+const fakeDig = { textContent: 'Dig into sim' };
+assert.equal(vm.runInContext('digDrawnIntoSim', scope)(fakeDig), false, 'Dig into sim refuses while the rule is off');
+assert.equal(fakeDig.textContent, 'Dig rule off', 'and says why');
+assert.deepEqual(Array.from(app.map.heights), Array.from(heightCopy), 'a refused dig writes nothing');
 digLowerInput.checked = true;
 digLowerInput.dispatch('change');
-assert.ok(app.path.length === digPathOn, 'digging on rebuilds the full channel to the sink');
+assert.equal(vm.runInContext('BED.digToLower', scope), true, 'the switch toggles back');
+assert.deepEqual(Array.from(app.map.heights), Array.from(heightCopy), 'on leaves the already-carved terrain alone too');
+assert.equal(app.scene.river, riverObj, 'the river is still the same object after the round trip');
 findButton('Curved').dispatch('click');
 assert.ok(app.scene.river.reaches[0].samples.length > 40, 'the curved scene still boots when the rule flipped back');
 findButton('Default').dispatch('click');

@@ -117,6 +117,24 @@ assert.equal(pitPath[0], 64 + row0, 'starts at the requested source cell');
 // the last cell falls back to the bottom sink of its column when no lower cell lies in the line
 assert.equal(((pitPath[pitPath.length - 1] / nx) | 0), ny - 1, 'synthetic path still reaches the bottom sink');
 
+// the live switch owns artificial digging: off, the walk stops at its first pit and the
+// terrain stays exactly as it was (no initial cut, no pit jump, no growth carve)
+const switchMap = MAP.create(0.05);
+MAP.generate(switchMap, 7, 0);
+switchMap.tilt = 0;
+switchMap.heights.fill(0.03);
+switchMap.heights[row0 + 64] = 0.01;
+switchMap.heights[row0 + 60] = 0.0005;
+const switchBefore = Float32Array.from(switchMap.heights);
+BED.digToLower = false;
+BED.dug = 0;
+const offPath = BED.generate(switchMap, 64, 5, 6);
+assert.equal(BED.stalled, true, 'switch off stops the walk at its pit');
+assert.equal(offPath.length, 1, 'switch off walks nothing past the pit');
+assert.equal(BED.dug, 0, 'switch off books no dug material');
+assert.deepEqual(Array.from(switchMap.heights), Array.from(switchBefore), 'switch off leaves terrain bit-identical');
+BED.digToLower = true;
+
 // the pit rule also owns paths nobody walked: a preset shape and a drawn stroke end at
 // their first local minimum when pit jumps are off
 const pitShape = MAP.create(0.05, 16, 32);
