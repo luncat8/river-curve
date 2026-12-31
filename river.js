@@ -902,9 +902,10 @@ const RIVER = {
 		if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
 		else if (mouth.q > 0) reach.wrapQ = mouth.q;
 		else if (!(reach.wrapQ >= 0)) reach.wrapQ = 0;
-		// the rule this route was walked under: the checkbox is read once per trace, and a
-		// toggle makes the stored route stale (growWrap re-traces from the mouth)
+		// the rule and the ramp this route was walked under: both are read once per trace,
+		// and either one moving makes the stored route stale (growWrap re-traces it)
 		reach.wrapDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
+		reach.wrapSign = MAP.lapSign(map);
 		reach.wrapFed = true;
 		return reach;
 	},
@@ -1174,6 +1175,7 @@ const RIVER = {
 		reach.wrapSettleY = tail ? tail.y : undefined;
 		reach.wrapSettleQ = RIVER.tailQ(reach);
 		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
+		reach.wrapSettleSign = reach.wrapSign || 1;
 		// the lap the route belonged to when it settled: a tail settled in-frame (never
 		// seam-grown) may still re-enter when Y-wrap comes on; a seam-settled tail may not
 		reach.wrapSettleLap = reach.wrapLap || 0;
@@ -1410,7 +1412,7 @@ const RIVER = {
 		// the stored route was walked under the rule in force when it was traced: once the
 		// checkbox moves, the rest of it is not the walk the user asked for, so the mouth
 		// re-traces from where it stands
-		if (!!reach.wrapDig !== (typeof BED !== 'undefined' ? !!BED.digToLower : false)) {
+		if (!!reach.wrapDig !== (typeof BED !== 'undefined' ? !!BED.digToLower : false) || (reach.wrapSign || 1) !== MAP.lapSign(map)) {
 			reach.wrapFed = false;
 			reach.wrapPath = null;
 			RIVER.startGrow(map, river, reach);
@@ -1626,7 +1628,9 @@ const RIVER = {
 				const grew = RIVER.tailQ(reach) > (reach.wrapSettleQ || 0) + RIVER.WRAP_FRONT;
 				const seam = map.wrapY && (reach.wrapSettleLap || 0) <= MAP.lapOf(map, samples[0].y) && RIVER.seamExit(map, reach);
 				const digChanged = (typeof BED !== 'undefined' ? !!BED.digToLower : false) !== !!reach.wrapSettleDig;
-				if (moved || grew || seam || digChanged) reach.wrapDone = false;
+				// a tail settled on one ramp grows the other way round once the ramp turns
+				const signChanged = (reach.wrapSettleSign || 1) !== MAP.lapSign(map);
+				if (moved || grew || seam || digChanged || signChanged) reach.wrapDone = false;
 			}
 			if (!reach.wrapFed && !reach.wrapDone && RIVER.openMouth(map, reach) && RIVER.tailWater(reach)) RIVER.startGrow(map, river, reach);
 			// the step start grows the route; the post-topology pass only refreshes metrics,
@@ -2808,7 +2812,9 @@ const RIVER = {
 			piece.wrapSettleY = from.wrapSettleY;
 			piece.wrapSettleQ = from.wrapSettleQ;
 			piece.wrapSettleDig = from.wrapSettleDig;
+			piece.wrapSettleSign = from.wrapSettleSign;
 			piece.wrapDig = from.wrapDig;
+			piece.wrapSign = from.wrapSign;
 			piece.ringAt = from.ringAt;
 		}
 		return piece;

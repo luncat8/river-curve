@@ -706,6 +706,33 @@ for (const seed of [3, 8]) {
 	assert.ok(reach.samples[reach.samples.length - 1].y > pitTail.y + 1, 'digging on again carries the walk through the pit');
 }
 
+// the ramp a route was walked on is part of the route: turning the tile round re-traces it
+// from the mouth, so the continuation runs down the edge gravity now points at
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.2;
+	map.wrapX = true;
+	map.wrapY = true;
+	MAP.generate(map, 7, 0, 16);
+	const river = RIVER.create(map, BED.generate(map, 8, 2, RIVER.BAND));
+	const reach = river.reaches[0];
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	reach.wrapFed = false;
+	reach.wrapDone = false;
+	RIVER.startGrow(map, river, reach);
+	assert.equal(reach.wrapSign, 1, 'the route records the ramp it was traced on');
+	assert.equal(reach.wrapSeam, false, 'a mouth away from the downhill edge grows in-frame');
+	map.tilt = -0.2;
+	RIVER.refresh(map, reach, false);
+	RIVER.growWrap(map, river, reach, false);
+	assert.equal(MAP.lapSign(map), -1, 'the flipped tile runs the other way');
+	assert.equal(reach.wrapSign, -1, 'the stored route is re-traced under the live ramp');
+	assert.equal(reach.wrapSeam, true, 're-traced growth leaves through the edge the ramp now points at');
+	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'the re-trace closes the ledger');
+	RIVER.WRAP_Y = false;
+}
+
 // dig to nearest lower point: with the checkbox off a walk that reaches a pit stops there,
 // with it on the walk digs out of the pit and reaches the sink row
 {
