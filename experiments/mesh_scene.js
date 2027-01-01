@@ -80,7 +80,7 @@ const table = (map, river) => {
 		const first = head(r);
 		const last = tail(r);
 		const span = MAP.lapOf(map, last.y) - MAP.lapOf(map, first.y);
-		return `${i} ${(r.name || '-').padEnd(14)} n=${String(r.samples.length).padStart(3)} lap=${span} y=[${first.y.toFixed(0)}..${last.y.toFixed(0)}] q=[${q(first).toFixed(3)}..${q(last).toFixed(3)}] Q=${r.discharge.toFixed(3)} spring=${+FLOWGRAPH.isSpring(r)} cut=[${+!!r.cutFirst}${+!!r.cutLast}] dock=${r.dock && r.dock.to >= 0 ? r.dock.to : '-'}${r.wrapFed ? ' fed' : ''}${r.wrapDone ? ' done' : ''}`;
+		return `${i} ${(r.name || '-').padEnd(14)} n=${String(r.samples.length).padStart(3)} lap=${span} y=[${first.y.toFixed(0)}..${last.y.toFixed(0)}] q=[${q(first).toFixed(3)}..${q(last).toFixed(3)}] Q=${r.discharge.toFixed(3)} spring=${+FLOWGRAPH.isSpring(r)} cut=[${+!!r.cutFirst}${+!!r.cutLast}] dock=${r.dock && r.dock.to >= 0 ? r.dock.to : '-'}${r.growLast && r.growLast.fed ? ' fed' : ''}${r.growLast && r.growLast.done ? ' done' : ''}`;
 	});
 	return rows;
 };

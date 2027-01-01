@@ -56,23 +56,32 @@ const FLOWGRAPH = {
 
 	// a head that a live source feeds: what a mouth may not be welded shut for
 	fed(reach) {
-		return !reach.cutFirst && reach.discharge > 0;
-	},
-
-	// a head mouth a source feeds from the map. Such a mouth is an inlet, so topology never
-	// welds it shut; a closed ring's spring is internal to its own course and welds freely.
-	inlet(reach) {
-		return FLOWGRAPH.fed(reach) && !reach.closed;
+		if (!(reach.discharge > 0)) return false;
+		const i = RIVER.sourceIndex(reach);
+		const n = reach.samples.length;
+		if (i === 0) return !reach.cutFirst;
+		if (i === n - 1) return !reach.cutLast;
+		return true;
 	},
 
 	// a reach that takes water in at its head. Topology (`closed`) and inflow (`discharge`)
 	// are separate facts: a ring that closes on itself can still carry a spring
 	isSpring(reach) {
-		return FLOWGRAPH.fed(reach) || (!reach.closed && !reach.cutFirst);
+		if (FLOWGRAPH.fed(reach)) return true;
+		if (reach.closed) return false;
+		const i = RIVER.sourceIndex(reach);
+		const n = reach.samples.length;
+		if (i === 0) return !reach.cutFirst;
+		if (i === n - 1) return !reach.cutLast;
+		return true;
 	},
 
+	// the outlet is the end opposite the spring: a reach fed from its last end drains at its first
 	isOutlet(reach) {
-		return !reach.closed && !reach.cutLast;
+		if (reach.closed) return false;
+		const i = RIVER.sourceIndex(reach);
+		const n = reach.samples.length;
+		return i === n - 1 && n > 1 ? !reach.cutFirst : !reach.cutLast;
 	},
 
 	// The solve is steady and owns proportions only: routeQ, settled shares and the divert
@@ -369,11 +378,13 @@ const FLOWGRAPH = {
 		// a docked mouth ends inside the reach it opens into: a joinable dock shares its
 		// node as a junction to flow through, not an outlet. A non-joinable cross-lap dock
 		// leaves this lap downhill and drains at this lap's boundary outlet.
-		const dockL = this.host(reaches, r, RIVER.dockLast(reach.dock));
-		if (dockL >= 0 && this.dockJoinable(map, reaches, r, n - 1, dockL)) return;
-		const v = nodeAt[g + n - 1];
+		const src = RIVER.sourceIndex(reach);
+		const outAt = src === n - 1 && n > 1 ? 0 : n - 1;
+		const dockO = this.host(reaches, r, outAt === 0 ? RIVER.dockFirst(reach.dock) : RIVER.dockLast(reach.dock));
+		if (dockO >= 0 && this.dockJoinable(map, reaches, r, outAt, dockO)) return;
+		const v = nodeAt[g + outAt];
 		outlet[v] = 1;
-		if (!list[n - 1].shut) drains[v] = 1;
+		if (!list[outAt].shut) drains[v] = 1;
 	},
 
 	bedSquared(p, s) {

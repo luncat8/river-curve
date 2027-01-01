@@ -30,7 +30,8 @@ const RIVER = {
 		RIVER.WRAP_Y = !!map.wrapY;
 		if (!path) path = RIVER.straightPath(map);
 		const samples = RIVER.samplePath(map, path);
-		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
+		const reach = { samples, path, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE, inletAt: 0 };
+		if (samples.length) samples[0].inlet = true;
 		RIVER.seedSections(map, reach);
 		CURVE.updateCurvature(samples);
 		LAW.updateReach(reach);
@@ -170,6 +171,7 @@ const RIVER = {
 			fpOutR: null,
 			fpInL: null,
 			fpInR: null,
+			inlet: false,
 			joint: false,
 			bond: undefined,
 			jKeep: 0,
@@ -300,7 +302,7 @@ const RIVER = {
 	// |turn| at station j, or -1 when j may not be folded: an endpoint or an anchored joint
 	foldable(samples, j) {
 		const n = samples.length;
-		if (j <= 0 || j >= n - 1 || samples[j].joint) return -1;
+		if (j <= 0 || j >= n - 1 || samples[j].joint || samples[j].inlet) return -1;
 		const a = samples[j - 1];
 		const b = samples[j];
 		const c = samples[j + 1];
@@ -696,129 +698,221 @@ const RIVER = {
 		return !!reach && (!!reach.ringAt || reach.closed || RIVER.isPeriodicLoop(map, reach));
 	},
 
-	// What one end of a reach is. Every seam rule reads from here instead of re-deciding the
-	// same cases; a caller that needs the receiving station resolves it (WATER.endTarget).
-	// ring    the reach closes on itself one lift apart: its tail feeds its head for good
-	// link    the end hands its water to a station of another reach (dock, cut joint, loop)
-	// exit    the free tail of a plain map at its sink row: the only water that leaves
-	// missing a cut/closed end whose hand-off died: no target, the amount ledger counts it
-	// pool    a free mouth: it holds its water and grows while a current feeds it
-	endKind(map, reach, last) {
+	// scratch record of endFacts: read it before the next call
+	endScratch: { at: -1, station: null, kind: 'missing', flux: 0, wet: false, drop: 0, seam: false, level: 0, beyond: 0 },
+
+	// outward discharge at one end: the water moving along the edge that touches it,
+	// counted only when the solved direction (station.back) carries it out of the reach;
+	// before any solve the seeded order carries it out at the last end only
+	endFlux(reach, last) {
 		const samples = reach && reach.samples;
-		if (!samples || !samples.length) return 'missing';
-		if (RIVER.isRing(map, reach)) return 'ring';
-		const dock = reach.dock;
-		const host = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
-		if (host >= 0) return 'link';
-		if (reach.closed || (last ? reach.cutLast : reach.cutFirst)) return 'missing';
-		if (!last) return 'pool';
-		if (!map || map.wrapY || reach.wrapFed || reach.wrapStalled) return 'pool';
-		const row = MAP.mod(samples[samples.length - 1].y, map.ny);
-		return row >= map.ny - 1 - RIVER.WRAP_BAND ? 'exit' : 'pool';
-	},
-
-	// an open mouth sitting on the downhill band of its lap: on a wrapping map its water
-	// leaves down the ramp and re-enters one lap lower at the opposite edge. Which edge is
-	// downhill follows the tile's own gradient (map+bilt), so the river runs and wraps the
-	// way gravity points, not the way the screen is drawn.
-	seamExit(map, reach) {
-		if (!map || !map.wrapY) return false;
-		if (RIVER.endKind(map, reach, true) !== 'pool') return false;
-		const samples = reach.samples;
-		if (samples.length < 2) return false;
-		const row = MAP.mod(samples[samples.length - 1].y, map.ny);
-		const edge = MAP.seamRow(map);
-		return MAP.lapSign(map) > 0 ? row >= edge - RIVER.WRAP_BAND : row <= edge + RIVER.WRAP_BAND;
-	},
-
-	// any open tail can grow: ring, tail-cut, tail-docked and handed-over ends already
-	// carry their water onward, so only a free mouth is a water end that may still run
-	openMouth(map, reach) {
-		if (RIVER.endKind(map, reach, true) !== 'pool') return false;
-		return reach.samples.length >= 2;
-	},
-
-	// discharge arriving at the free tail: the station above it (the tail's own reading
-	// only reports impounded volume once it pools), the routed share, or a live spring
-	// feeding the reach — whichever is largest right now
-	tailQ(reach) {
-		const samples = reach.samples;
 		if (!samples || !samples.length) return 0;
-		const tail = samples.length > 1 ? samples[samples.length - 2] : samples[0];
-		const own = tail.qBase >= 0 ? tail.qBase : tail.q;
+		const n = samples.length;
+		const at = last ? n - 1 : 0;
+		const inner = samples[last ? Math.max(0, n - 2) : Math.min(1, n - 1)];
+		const own = inner.qBase >= 0 ? inner.qBase : inner.q;
+		let mag = own > 0 ? own : 0;
 		const routed = reach.routeQ > 0 ? reach.routeQ : 0;
-		const spring = reach.discharge > 0 && typeof FLOWGRAPH !== 'undefined' && FLOWGRAPH.isSpring(reach) ? reach.discharge : 0;
-		return Math.max(own > 0 ? own : 0, routed, spring);
+		if (routed > mag) mag = routed;
+		if (reach.discharge > 0 && typeof FLOWGRAPH !== 'undefined' && FLOWGRAPH.isSpring(reach) && RIVER.sourceIndex(reach) !== at) {
+			if (reach.discharge > mag) mag = reach.discharge;
+		}
+		if (last ? samples[at].back : !samples[at].back) return 0;
+		return mag;
 	},
 
-	tailWater(reach) {
-		const samples = reach.samples;
-		if (samples && samples.length && samples[samples.length - 1].vol > 0) return true;
-		return RIVER.tailQ(reach) > RIVER.WRAP_FRONT;
+	// What one end of a reach is, from the same facts at either end: the kind, the outward
+	// flux through it, and the live ground just beyond it. Direction of travel is never read
+	// from station order; station.back carries the solved sign. A caller that needs the
+	// receiving station resolves it (WATER.endTarget).
+	// ring    the reach closes on itself one lift apart: either end feeds the other
+	// link    the end hands its water to a station of another reach (dock, cut joint, loop)
+	// exit    a plain map end on the downhill edge row: the only water that leaves
+	// missing a cut/closed end whose hand-off died: no target, the amount ledger counts it
+	// pool    any other free end: dry, holding, growing, or pooling
+	endFacts(map, reach, last) {
+		const f = RIVER.endScratch;
+		const samples = reach && reach.samples;
+		f.at = -1;
+		f.station = null;
+		f.kind = 'missing';
+		f.flux = 0;
+		f.wet = false;
+		f.drop = 0;
+		f.seam = false;
+		f.level = 0;
+		f.beyond = 0;
+		if (!samples || !samples.length) return f;
+		const n = samples.length;
+		const at = last ? n - 1 : 0;
+		const s = samples[at];
+		f.at = at;
+		f.station = s;
+		if (RIVER.isRing(map, reach)) f.kind = 'ring';
+		else {
+			const dock = reach.dock;
+			const host = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
+			if (host >= 0) f.kind = 'link';
+			else if (reach.closed || (last ? reach.cutLast : reach.cutFirst)) f.kind = 'missing';
+			else if (!map || map.wrapY) f.kind = 'pool';
+			else {
+				const row = MAP.mod(s.y, map.ny);
+				const edge = MAP.seamRow(map);
+				const band = MAP.lapSign(map) > 0 ? row >= edge - RIVER.WRAP_BAND : row <= edge + RIVER.WRAP_BAND;
+				const gst = reach[last ? 'growLast' : 'growFirst'];
+				const growing = !!(gst && (gst.fed || gst.stalled));
+				f.kind = band && !growing ? 'exit' : 'pool';
+			}
+		}
+		f.flux = RIVER.endFlux(reach, last);
+		f.wet = s.vol > 0 || f.flux > RIVER.WRAP_FRONT;
+		f.level = s.level > -Infinity ? s.level : s.wl;
+		if (!map) {
+			f.beyond = s.ground;
+			f.drop = f.level - f.beyond;
+			return f;
+		}
+		const inner = samples[last ? Math.max(0, n - 2) : Math.min(1, n - 1)];
+		let ox = s.tx;
+		let oy = s.ty;
+		if (ox * ox + oy * oy > 0) {
+			if (!last) { ox = -ox; oy = -oy; }
+		} else {
+			ox = s.x - inner.x;
+			oy = s.y - inner.y;
+		}
+		const len = Math.hypot(ox, oy);
+		if (len > 0) { ox /= len; oy /= len; }
+		else { ox = 0; oy = MAP.lapSign(map); }
+		const px = s.x + ox;
+		const py = s.y + oy;
+		const drop = map.wrapY ? MAP.lapDrop(map) : 0;
+		f.beyond = MAP.flowGround(map, px, py, drop ? MAP.lapOf(map, py) * drop : 0, drop);
+		f.drop = f.level - f.beyond;
+		if (map.wrapY && f.kind === 'pool' && n >= 2) {
+			const row = MAP.mod(s.y, map.ny);
+			const edge = MAP.seamRow(map);
+			f.seam = MAP.lapSign(map) > 0 ? row >= edge - RIVER.WRAP_BAND : row <= edge + RIVER.WRAP_BAND;
+		}
+		return f;
 	},
 
-	// a free tail holds its load unless it sits at the sink row of a non-wrapping map:
-	// docked, ring and cut ends return their export to their host instead (WATER.returnExports)
-	freeEndHolds(map, reach) {
-		if (!reach || !reach.samples || reach.samples.length < 2) return false;
-		return RIVER.endKind(map, reach, true) === 'pool';
-	},
-
-	// the user inlet is always station zero: Y-wrap continuation stations are appended
-	// after the mouth, never prepended before the source
+	// the spring is a station (reach.inletAt, stamped inlet on the station itself):
+	// inserting stations ahead of it moves the index, never the source; the stamp is
+	// the identity and the cached index self-heals from it after remote edits
 	sourceIndex(reach) {
-		return 0;
+		const samples = reach && reach.samples;
+		if (!samples || !samples.length) return 0;
+		let i = reach.inletAt || 0;
+		if (i >= 0 && i < samples.length && samples[i].inlet) return i;
+		for (let k = 0; k < samples.length; k++) {
+			if (samples[k].inlet) { reach.inletAt = k; return k; }
+		}
+		return i >= 0 && i < samples.length ? i : 0;
 	},
 
-	// any open tail with water grows downhill along the heightmap: the route traces the
-	// stored tile from the mouth's own cell and stops where it reaches a channel already
-	// on the tile. A mouth on the bottom band of a wrapping map instead re-enters at the
-	// top of the lap below, extrapolated along its own direction across the seam.
-	// Drawing the continuation through a local minimum handled by the monotone dig
-	// continues gradually; growth stays a chunk ahead of the wet front.
-	startGrow(map, river, reach) {
+	// continuation state of one end, created on first use: the route, its consumption
+	// and its settle snapshot, all per end — both ends grow by the same pipeline
+	growState(reach, last) {
+		const key = last ? 'growLast' : 'growFirst';
+		let st = reach[key];
+		if (!st) {
+			st = reach[key] = {
+				fed: false, done: false, path: null, at: 0, join: 0, host: -1, hostReach: null,
+				stalled: false, lap: 0, seam: true, entry: 0, ux: 0, cx: 0, wRef: 0, bed: 0, q: 0,
+				dig: false, sign: 1, mouth: null,
+				settleX: undefined, settleY: undefined, settleQ: 0, settleDig: false, settleSign: 1, settleLap: 0,
+			};
+		}
+		return st;
+	},
+
+	// route consumption forgotten: the end starts unstaged, as if never traced
+	resetGrow(st) {
+		st.fed = false;
+		st.done = false;
+		st.path = null;
+		st.seam = false;
+		st.host = -1;
+		st.hostReach = null;
+		st.stalled = false;
+		st.lap = 0;
+		st.at = 0;
+		st.join = 0;
+		st.entry = 0;
+		st.ux = 0;
+		st.cx = 0;
+		return st;
+	},
+
+	// any open end with outward water grows downhill along the heightmap: the route traces
+	// the stored tile from the end's own cell and stops where it reaches a channel already
+	// on the tile. An end on the downhill band of a wrapping map instead re-enters at the
+	// top of the lap below, extrapolated along its own direction across the seam. Drawing
+	// the continuation through a local minimum handled by the monotone dig continues
+	// gradually; growth stays a chunk ahead of the wet front.
+	growFrom(map, river, reach, last) {
 		const samples = reach.samples;
-		const mouth = samples[samples.length - 1];
+		const mouth = samples[last ? samples.length - 1 : 0];
+		const other = samples[last ? 0 : samples.length - 1];
+		const st = RIVER.growState(reach, last);
+		// the spring station is an inflow boundary: water enters there and flows inward,
+		// so this end never continues outward — growth there would move the source. An
+		// unstamped reach has no station to read, so its fed source index is the spring
+		let springEnd = !!(mouth && mouth.inlet);
+		if (!springEnd && reach.discharge > 0) {
+			let stamped = false;
+			for (let i = 0; i < samples.length; i++) {
+				if (samples[i].inlet) { stamped = true; break; }
+			}
+			if (!stamped && RIVER.sourceIndex(reach) === (last ? samples.length - 1 : 0)) springEnd = true;
+		}
+		if (springEnd) {
+			RIVER.wrapSettle(reach, last);
+			return reach;
+		}
 		const nx = map.nx;
 		const ny = map.ny;
-		reach.wrapMouth = mouth;
+		st.mouth = mouth;
 		const lap = MAP.lapOf(map, mouth.y);
 		const sign = MAP.lapSign(map);
 		let entryX = mouth.x;
 		let entryCy = MAP.mod(Math.round(mouth.y), ny);
 		let seam = false;
-		if (map.wrapY && RIVER.seamExit(map, reach)) {
-			if (lap + 1 - MAP.lapOf(map, samples[0].y) > RIVER.WRAP_SPAN) {
-				RIVER.wrapSettle(reach);
+		if (RIVER.endFacts(map, reach, last).seam) {
+			if (lap + 1 - MAP.lapOf(map, other.y) > RIVER.WRAP_SPAN) {
+				RIVER.wrapSettle(reach, last);
 				return reach;
 			}
 			// the mouth is heading down the ramp across the edge: carry its heading over
 			const seamY = MAP.lapRow(map, lap + 1, MAP.entryRow(map));
 			const ahead = (seamY - mouth.y) * sign;
-			if (mouth.ty * sign > 0.2 && ahead > 0) entryX += mouth.tx / mouth.ty * (seamY - mouth.y);
+			const ox = last ? mouth.tx : -mouth.tx;
+			const oy = last ? mouth.ty : -mouth.ty;
+			if (oy * sign > 0.2 && ahead > 0) entryX += ox / oy * (seamY - mouth.y);
 			entryCy = MAP.entryRow(map);
 			seam = true;
 		}
 		const entryCx = Math.round(entryX);
 		const entryCellX = map.wrapX ? MAP.mod(entryCx, nx) : (entryCx < 0 ? 0 : entryCx > nx - 1 ? nx - 1 : entryCx);
-		this.wrapRoute(map, river, reach, entryX, seam ? lap + 1 : lap, entryCellX, entryCy);
-		// growWrap bridges a seam point only while wrapSeam is false; an in-frame route
+		this.wrapRoute(map, river, reach, last, entryX, seam ? lap + 1 : lap, entryCellX, entryCy);
+		// growWrap bridges a seam point only while seam is false; an in-frame route
 		// starts at the mouth itself, so there is no seam to bridge
-		reach.wrapSeam = !seam;
-		// a one-cell trace has nowhere downhill to go (the tail sits at the sink row
+		st.seam = !seam;
+		// a one-cell trace has nowhere downhill to go (the end sits at the sink row
 		// of a non-wrapping map): settling here digs nothing and appends nothing
-		if (!reach.wrapPath || reach.wrapPath.length <= 1) {
-			RIVER.wrapSettle(reach);
+		if (!st.path || st.path.length <= 1) {
+			RIVER.wrapSettle(reach, last);
 			return reach;
 		}
 		// a very short piece beside a channel is a leftover, not a young river: the
 		// fold/absorb measures own it, and growing a stub to the host only feeds the
-		// cut-and-regrow cycle. Its water waits at the tip (freeEndHolds) meanwhile.
-		if (reach.wrapHostReach && reach.wrapJoin <= RIVER.COLLAPSE_MERGE) {
+		// cut-and-regrow cycle. Its water waits at the pooled tip meanwhile.
+		if (st.hostReach && st.join <= RIVER.COLLAPSE_MERGE) {
 			let arc = 0;
 			for (let i = 1; i < samples.length; i++) arc += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y);
 			if (arc <= RIVER.COLLAPSE_MERGE) {
-				RIVER.wrapSettle(reach);
+				RIVER.wrapSettle(reach, last);
 				return reach;
 			}
 		}
@@ -831,11 +925,12 @@ const RIVER = {
 	// is the channel the water re-enters; an unclaimed lap keeps the whole trace, so the
 	// continuation wraps again. The host is kept as the reach object: topology cuts
 	// renumber the array while the route is still growing.
-	wrapRoute(map, river, reach, entryX, lap, entryCellX, entryCellY) {
+	wrapRoute(map, river, reach, last, entryX, lap, entryCellX, entryCellY) {
+		const st = RIVER.growState(reach, last);
 		const nx = map.nx;
 		const ny = map.ny;
 		const cells = BED.trace(map, entryCellX, entryCellY, BED.digToLower);
-		reach.wrapStalled = BED.stalled;
+		st.stalled = BED.stalled;
 		const occupied = new Int32Array(nx * ny).fill(-1);
 		// occupancy is in the 2D rendered tile frame: any channel on the tile blocks the
 		// continuation so a lap-1+ walk never plows across an existing curve
@@ -848,7 +943,7 @@ const RIVER = {
 			if (occupied[c] < 0) occupied[c] = r;
 		};
 		const reaches = river.reaches;
-		const mouth = reach.samples[reach.samples.length - 1];
+		const mouth = reach.samples[last ? reach.samples.length - 1 : 0];
 		const ownIdx = river.reaches.indexOf(reach);
 		// an in-frame trace may step onto the marks of the mouth's own incoming segment
 		// (a sparse span marks every half cell): those cells are where growth begins, not a meeting
@@ -867,7 +962,7 @@ const RIVER = {
 					const px = a.x + (bx - a.x) * k / steps;
 					const py = a.y + (by - a.y) * k / steps;
 					markCell(px, py, r);
-					if (tailCells && r === ownIdx && i === rs.length - 2) tailCells.add(MAP.mod(Math.round(px), nx) + MAP.mod(Math.round(py), ny) * nx);
+					if (tailCells && r === ownIdx && i === (last ? rs.length - 2 : 0)) tailCells.add(MAP.mod(Math.round(px), nx) + MAP.mod(Math.round(py), ny) * nx);
 				}
 			}
 		}
@@ -886,37 +981,44 @@ const RIVER = {
 				break;
 			}
 		}
-		reach.wrapPath = cells;
-		reach.wrapAt = 0;
-		reach.wrapJoin = join;
-		reach.wrapHost = host;
-		reach.wrapHostReach = host >= 0 ? reaches[host] : null;
-		reach.wrapLap = lap;
-		reach.wrapEntry = entryX;
-		reach.wrapUx = entryX;
-		reach.wrapCx = entryCellX;
-		if (mouth.wRef > 0) reach.wrapWRef = mouth.wRef;
-		else if (mouth.w > 0) reach.wrapWRef = mouth.w;
-		else if (!(reach.wrapWRef > 0)) reach.wrapWRef = 1;
-		if (mouth.bed > 0) reach.wrapBed = mouth.bed;
-		if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
-		else if (mouth.q > 0) reach.wrapQ = mouth.q;
-		else if (!(reach.wrapQ >= 0)) reach.wrapQ = 0;
+		st.path = cells;
+		st.at = 0;
+		st.join = join;
+		st.host = host;
+		st.hostReach = host >= 0 ? reaches[host] : null;
+		st.lap = lap;
+		st.entry = entryX;
+		st.ux = entryX;
+		st.cx = entryCellX;
+		if (mouth.wRef > 0) st.wRef = mouth.wRef;
+		else if (mouth.w > 0) st.wRef = mouth.w;
+		else if (!(st.wRef > 0)) st.wRef = 1;
+		if (mouth.bed > 0) st.bed = mouth.bed;
+		if (mouth.qBase >= 0) st.q = mouth.qBase;
+		else if (mouth.q > 0) st.q = mouth.q;
+		else if (!(st.q >= 0)) st.q = 0;
 		// the rule and the ramp this route was walked under: both are read once per trace,
 		// and either one moving makes the stored route stale (growWrap re-traces it)
-		reach.wrapDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
-		reach.wrapSign = MAP.lapSign(map);
-		reach.wrapFed = true;
+		st.dig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
+		st.sign = MAP.lapSign(map);
+		st.fed = true;
 		return reach;
 	},
 
-	// last station carrying water; without any, the dig waits — nothing orders a channel
-	// where no current flows
-	wrapFront(reach) {
+	// first station carrying water when read from this end; without any, the dig waits —
+	// nothing orders a channel where no current flows
+	wrapFront(reach, last) {
 		const samples = reach.samples;
-		for (let i = samples.length - 1; i >= 0; i--) {
-			const s = samples[i];
-			if (s.vol > 0 || s.qBase > RIVER.WRAP_FRONT || s.q > RIVER.WRAP_FRONT) return i;
+		if (last) {
+			for (let i = samples.length - 1; i >= 0; i--) {
+				const s = samples[i];
+				if (s.vol > 0 || s.qBase > RIVER.WRAP_FRONT || s.q > RIVER.WRAP_FRONT) return i;
+			}
+		} else {
+			for (let i = 0; i < samples.length; i++) {
+				const s = samples[i];
+				if (s.vol > 0 || s.qBase > RIVER.WRAP_FRONT || s.q > RIVER.WRAP_FRONT) return i;
+			}
 		}
 		return -1;
 	},
@@ -970,13 +1072,14 @@ const RIVER = {
 	// reach's line, the other line read in the continuation segment's lap frame. A host
 	// that migrated or was born while the route grew is met here, at the moment the
 	// segments actually cross — the stored route's host is only a prediction.
-	wrapScan(map, river, reach, fromSeg) {
+	wrapScan(map, river, reach, fromSeg, toSeg) {
 		const hit = RIVER.firstHit;
 		hit.host = null;
 		const samples = reach.samples;
 		const nx = map.nx;
 		const ny = map.ny;
-		for (let j = fromSeg; j + 1 < samples.length; j++) {
+		const lastSeg = toSeg === undefined ? samples.length - 2 : toSeg;
+		for (let j = fromSeg; j <= lastSeg && j + 1 < samples.length; j++) {
 			const a = samples[j];
 			const b = samples[j + 1];
 			const mx = (a.x + b.x) * 0.5;
@@ -1039,8 +1142,22 @@ const RIVER = {
 
 	// end the continuation at its crossing point: stations past it fold their load into
 	// the crossing station, which takes the point itself
-	wrapTruncate(reach, j, u, x, y) {
+	wrapTruncate(reach, last, j, u, x, y) {
 		const samples = reach.samples;
+		if (!last) {
+			if (u >= 1 - 1e-9) {
+				const keep = samples[j + 1];
+				for (let k = j; k >= 0; k--) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+				samples.splice(0, j + 1);
+				return keep;
+			}
+			const keep = samples[j];
+			keep.x = x;
+			keep.y = y;
+			for (let k = j - 1; k >= 0; k--) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+			samples.splice(0, j);
+			return keep;
+		}
 		if (u <= 1e-9) {
 			const keep = samples[j];
 			for (let k = j + 1; k < samples.length; k++) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
@@ -1057,7 +1174,7 @@ const RIVER = {
 
 	// a grown segment met a curve (wrapScan hit): the tail is cut at the crossing and
 	// docked onto the host there — the own body included, same path, no split
-	wrapHit(map, river, reach, hit) {
+	wrapHit(map, river, reach, hit, last) {
 		if (hit.host === reach) {
 			const jn = RIVER.selfJoin;
 			if (hit.j > hit.i) {
@@ -1079,9 +1196,9 @@ const RIVER = {
 				jn.tailX = hit.x - hit.ox;
 				jn.tailY = hit.y - hit.oy;
 			}
-			return RIVER.wrapSelfDock(map, river, reach);
+			return RIVER.wrapSelfDock(map, river, reach, last);
 		}
-		RIVER.wrapTruncate(reach, hit.j, hit.u, hit.x, hit.y);
+		RIVER.wrapTruncate(reach, last, hit.j, hit.u, hit.x, hit.y);
 		// anchor the contact on the host with a bonded joint visit and keep its identity
 		// so the docked tail tracks that exact vertex with zero gap
 		const s0 = hit.host.samples[hit.i];
@@ -1093,10 +1210,10 @@ const RIVER = {
 		const visit = dStart <= 1e-5 ? (s0.joint = true, s0)
 			: dEnd <= 1e-5 ? (d0.joint = true, d0)
 				: RIVER.insertVisit(hit.host.samples, hit.i + 1, hit.t, vx, vy, true);
-		const tail = reach.samples[reach.samples.length - 1];
+		const tail = reach.samples[last ? reach.samples.length - 1 : 0];
 		tail.dockAt = visit;
 		RIVER.pinToVertex(tail, visit);
-		return RIVER.wrapMeet(map, river, reach, hit.host);
+		return RIVER.wrapMeet(map, river, reach, hit.host, last);
 	},
 
 	// a grown arc no longer than COLLAPSE_MERGE ending on another reach is a leftover nub
@@ -1104,9 +1221,30 @@ const RIVER = {
 	// already on the crossing) instead of docking a stub onto the host, the same fold a
 	// short self-meeting loop gets. Anchored joints inside the span keep the docked stub
 	// instead — folding would pull their anchors out from under the reaches docked there.
-	foldNub(river, reach) {
+	foldNub(river, reach, last) {
 		const samples = reach.samples;
-		const mouthIdx = reach.wrapMouth ? samples.indexOf(reach.wrapMouth) : -1;
+		const st = RIVER.growState(reach, last);
+		const mouthIdx = st.mouth ? samples.indexOf(st.mouth) : -1;
+		if (!last) {
+			if (mouthIdx < 1 || mouthIdx > samples.length - 1) return false;
+			let arc = 0;
+			for (let k = mouthIdx; k > 0; k--) {
+				if (samples[k].joint) return false;
+				arc += Math.hypot(samples[k].x - samples[k - 1].x, samples[k].y - samples[k - 1].y);
+			}
+			if (arc > RIVER.COLLAPSE_MERGE) return false;
+			RIVER.preserveChannel(river, samples, 0, mouthIdx);
+			const head = samples[mouthIdx];
+			let load = 0;
+			let vol = 0;
+			for (let k = 0; k < mouthIdx; k++) { load += samples[k].load || 0; vol += samples[k].vol || 0; }
+			samples.splice(0, mouthIdx);
+			head.load += load;
+			head.vol += vol;
+			head.joint = true;
+			RIVER.remesh(samples);
+			return true;
+		}
 		if (mouthIdx < 1 || mouthIdx >= samples.length - 1) return false;
 		let arc = 0;
 		for (let k = mouthIdx; k + 1 < samples.length; k++) {
@@ -1129,26 +1267,27 @@ const RIVER = {
 
 	// the continuation met a curve at the crossing: another reach takes the water through a
 	// dock on the host as it stands now
-	wrapMeet(map, river, reach, host) {
-		const tail = reach.samples[reach.samples.length - 1];
+	wrapMeet(map, river, reach, host, last) {
+		const tail = reach.samples[last ? reach.samples.length - 1 : 0];
 		const idx = river.reaches.indexOf(host);
 		const selfIdx = river.reaches.indexOf(reach);
 		if (idx >= 0 && selfIdx >= 0) {
-			RIVER.foldNub(river, reach);
-			RIVER.setDock(reach, -1, idx, river.reaches, selfIdx);
-			if (reach.dock && RIVER.dockLast(reach.dock) === idx) tail.joint = true;
+			RIVER.foldNub(river, reach, last);
+			if (last) RIVER.setDock(reach, -1, idx, river.reaches, selfIdx);
+			else RIVER.setDock(reach, idx, -1, river.reaches, selfIdx);
+			if (reach.dock && (last ? RIVER.dockLast(reach.dock) === idx : RIVER.dockFirst(reach.dock) === idx)) tail.joint = true;
 		}
-		return RIVER.wrapSettle(reach);
+		return RIVER.wrapSettle(reach, last);
 	},
 
 	// the route ended beside the predicted host without crossing it: meet at the nearest
 	// approach of the tail segment — tail cut onto the host line there, a bonded visit
 	// anchored on the host at the same point, then the same dock as a crossing. False
 	// when the host line is out of touch of the tail segment: the route missed its aim.
-	wrapTouch(map, river, reach, host) {
+	wrapTouch(map, river, reach, host, last) {
 		const samples = reach.samples;
-		const j = samples.length - 2;
-		if (j < 0) return false;
+		const j = last ? samples.length - 2 : 0;
+		if (j < 0 || j + 1 >= samples.length) return false;
 		const near = RIVER.dockNear(map, samples[j], samples[j + 1], host.samples, -1);
 		if (near.i < 0 || near.d > RIVER.DOCK_R) return false;
 		const c0 = host.samples[near.i];
@@ -1156,29 +1295,30 @@ const RIVER = {
 		const hx = c0.x + (d0.x - c0.x) * near.t;
 		const hy = c0.y + (d0.y - c0.y) * near.t;
 		RIVER.insertVisit(host.samples, near.i + 1, near.t, hx, hy, true);
-		RIVER.wrapTruncate(reach, j, near.s, hx + near.ox, hy + near.oy);
-		RIVER.wrapMeet(map, river, reach, host);
+		RIVER.wrapTruncate(reach, last, j, near.s, hx + near.ox, hy + near.oy);
+		RIVER.wrapMeet(map, river, reach, host, last);
 		return true;
 	},
 
-	// the continuation stops growing and keeps the water it carries as a free tail; a settled
-	// tail is never restarted from the bottom band
-	wrapSettle(reach) {
-		reach.wrapFed = false;
-		reach.wrapDone = true;
-		reach.wrapHostReach = null;
-		// where and with how much water the tail settled: re-arming compares against
-		// this point, so a tail that gains water or moves grows again wherever it is
+	// the continuation stops growing and keeps the water it carries as a free end; a settled
+	// end is never restarted from the bottom band
+	wrapSettle(reach, last) {
+		const st = RIVER.growState(reach, last);
+		st.fed = false;
+		st.done = true;
+		st.hostReach = null;
+		// where and with how much water the end settled: re-arming compares against
+		// this point, so an end that gains water or moves grows again wherever it is
 		const samples = reach.samples;
-		const tail = samples && samples.length ? samples[samples.length - 1] : null;
-		reach.wrapSettleX = tail ? tail.x : undefined;
-		reach.wrapSettleY = tail ? tail.y : undefined;
-		reach.wrapSettleQ = RIVER.tailQ(reach);
-		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
-		reach.wrapSettleSign = reach.wrapSign || 1;
-		// the lap the route belonged to when it settled: a tail settled in-frame (never
-		// seam-grown) may still re-enter when Y-wrap comes on; a seam-settled tail may not
-		reach.wrapSettleLap = reach.wrapLap || 0;
+		const tail = samples && samples.length ? samples[last ? samples.length - 1 : 0] : null;
+		st.settleX = tail ? tail.x : undefined;
+		st.settleY = tail ? tail.y : undefined;
+		st.settleQ = RIVER.endFlux(reach, last);
+		st.settleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
+		st.settleSign = st.sign || 1;
+		// the lap the route belonged to when it settled: an end settled in-frame (never
+		// seam-grown) may still re-enter when Y-wrap comes on; a seam-settled end may not
+		st.settleLap = st.lap || 0;
 		return reach;
 	},
 
@@ -1221,12 +1361,12 @@ const RIVER = {
 	// the continuation ended within touch of the own body without crossing it (the route
 	// grazed along the channel one lap down): the same meeting as a crossing, at the
 	// closest pair of the tail segment and a non-adjacent body segment, in the lap frame
-	wrapSelfGraze(map, reach) {
+	wrapSelfGraze(map, reach, last) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (n < 4) return false;
 		const jn = RIVER.selfJoin;
-		const j = n - 2;
+		const j = last ? n - 2 : 0;
 		const near = RIVER.dockNear(map, samples[j], samples[j + 1], samples, j);
 		if (near.i < 0 || near.d > RIVER.DOCK_R) return false;
 		const c0 = samples[near.i];
@@ -1248,18 +1388,72 @@ const RIVER = {
 	// tail feeds the loop's head, so water and sediment cross the ring without a hand-off
 	// to another reach object. A loop no longer than COLLAPSE_MERGE is a leftover hugging
 	// the channel: fold its stations into the contact station and end the reach there.
-	wrapSelfDock(map, river, reach) {
+	wrapSelfDock(map, river, reach, last) {
 		const jn = RIVER.selfJoin;
-		RIVER.wrapTruncate(reach, jn.tailSeg, jn.tailU, jn.tailX, jn.tailY);
+		RIVER.wrapTruncate(reach, last, jn.tailSeg, jn.tailU, jn.tailX, jn.tailY);
 		const samples = reach.samples;
 		const visit = RIVER.insertVisit(samples, jn.bodySeg + 1, jn.bodyT, jn.bodyX, jn.bodyY);
 		const at = samples.indexOf(visit);
+		if (!last) {
+			let arc = 0;
+			for (let k = 0; k < at; k++) arc += Math.hypot(samples[k + 1].x - samples[k].x, samples[k + 1].y - samples[k].y);
+			if (arc <= RIVER.COLLAPSE_MERGE) {
+				RIVER.preserveChannel(river, samples, 0, at);
+				let load = 0;
+				let vol = 0;
+				for (let k = 0; k < at; k++) { load += samples[k].load || 0; vol += samples[k].vol || 0; }
+				samples.splice(0, at);
+				samples[0].load += load;
+				samples[0].vol += vol;
+				RIVER.remesh(samples);
+				return RIVER.wrapSettle(reach, false);
+			}
+			const idxF = river.reaches.indexOf(reach);
+			if (river.reaches.length >= RIVER.REACH_CAP) {
+				RIVER.setDock(reach, idxF, RIVER.dockLast(reach.dock), river.reaches, idxF);
+				const head = samples[0];
+				if (reach.dock && RIVER.dockFirst(reach.dock) === idxF) {
+					head.dockAt = visit;
+					head.joint = true;
+				}
+				return RIVER.wrapSettle(reach, false);
+			}
+			const partExtra = samples.slice(0, at + 1);
+			const partKeep = samples.slice(at);
+			partExtra[at] = RIVER.cloneStation(visit);
+			const keep = RIVER.cutPiece(reach, partKeep, true, reach.closed || reach.cutLast);
+			const extra = RIVER.cutPiece(reach, partExtra, reach.closed || reach.cutFirst, true);
+			if (reach.recaptured) {
+				keep.recaptured = true;
+				extra.recaptured = true;
+			}
+			river.reaches[idxF] = keep;
+			river.reaches.push(extra);
+			RIVER.setDock(extra, -1, idxF, river.reaches, river.reaches.length - 1);
+			keep.samples[0].joint = true;
+			extra.samples[extra.samples.length - 1].joint = true;
+			extra.ringAt = keep.samples[0];
+			keep.ringAt = extra.samples[extra.samples.length - 1];
+			RIVER.wrapSettle(keep, true);
+			RIVER.wrapSettle(keep, false);
+			RIVER.wrapSettle(extra, true);
+			RIVER.wrapSettle(extra, false);
+			RIVER.wrapSettle(reach, true);
+			RIVER.wrapSettle(reach, false);
+			const bothF = [keep, extra];
+			for (let i = 0; i < 2; i++) {
+				RIVER.refresh(map, bothF[i]);
+				LAW.updateReach(bothF[i]);
+				RIVER.remesh(bothF[i].samples);
+			}
+			return keep;
+		}
 		let arc = 0;
 		for (let k = at; k + 1 < samples.length; k++) arc += Math.hypot(samples[k + 1].x - samples[k].x, samples[k + 1].y - samples[k].y);
 		if (arc <= RIVER.COLLAPSE_MERGE) {
 			RIVER.cleanCut(river, reach, at, samples.length - 1);
 			RIVER.remesh(samples);
-			return RIVER.wrapSettle(reach);
+			return RIVER.wrapSettle(reach, true);
 		}
 		const idx = river.reaches.indexOf(reach);
 		if (river.reaches.length >= RIVER.REACH_CAP) {
@@ -1270,7 +1464,7 @@ const RIVER = {
 				tail.dockAt = visit;
 				tail.joint = true;
 			}
-			return RIVER.wrapSettle(reach);
+			return RIVER.wrapSettle(reach, true);
 		}
 		const partA = samples.slice(0, at + 1);
 		const partB = samples.slice(at);
@@ -1289,11 +1483,13 @@ const RIVER = {
 		// one station per end: each piece's tail feeds the contact station on the other side
 		extra.ringAt = keep.samples[keep.samples.length - 1];
 		keep.ringAt = extra.samples[0];
-		RIVER.wrapSettle(keep);
-		RIVER.wrapSettle(extra);
+		RIVER.wrapSettle(keep, true);
+		RIVER.wrapSettle(keep, false);
+		RIVER.wrapSettle(extra, true);
+		RIVER.wrapSettle(extra, false);
 		// the original object is retired by the split; captured references read finished
-		reach.wrapFed = false;
-		reach.wrapDone = true;
+		RIVER.wrapSettle(reach, true);
+		RIVER.wrapSettle(reach, false);
 		const both = [keep, extra];
 		for (let i = 0; i < 2; i++) {
 			RIVER.refresh(map, both[i]);
@@ -1307,34 +1503,48 @@ const RIVER = {
 	// route aimed at where the tail ended (a cell touch the segments only grazed), or
 	// re-enter the next lap — unless two laps already ran with no meeting, which settles
 	// the tail instead of growing ghost laps forever
-	wrapFinish(map, river, reach, headLap) {
+	wrapFinish(map, river, reach, last, otherLap) {
 		const samples = reach.samples;
+		const st = RIVER.growState(reach, last);
 		// only grown segments can have met something new: from the mouth the route
 		// started at, or (seam routes, whose mouth may have folded away) from the first
-		// station past the head's lap. Scanning the whole body would re-meet junctions
+		// station past the other end's lap. Scanning the whole body would re-meet junctions
 		// the body already carries and cut the reach at one of them.
-		let fromSeg = -1;
-		const mouthIdx = reach.wrapMouth ? samples.indexOf(reach.wrapMouth) : -1;
-		if (mouthIdx >= 0) fromSeg = mouthIdx;
-		else {
-			for (let i = 0; i < samples.length; i++) {
-				if (MAP.lapOf(map, samples[i].y) > headLap) { fromSeg = Math.max(0, i - 1); break; }
+		let fromSeg = 0;
+		let toSeg = samples.length - 2;
+		const mouthIdx = st.mouth ? samples.indexOf(st.mouth) : -1;
+		if (last) {
+			if (mouthIdx >= 0) fromSeg = mouthIdx;
+			else {
+				fromSeg = -1;
+				for (let i = 0; i < samples.length; i++) {
+					if (MAP.lapOf(map, samples[i].y) > otherLap) { fromSeg = Math.max(0, i - 1); break; }
+				}
+				if (fromSeg < 0) fromSeg = Math.max(0, samples.length - 2);
 			}
-			if (fromSeg < 0) fromSeg = Math.max(0, samples.length - 2);
+		} else {
+			if (mouthIdx >= 0) toSeg = Math.min(mouthIdx, samples.length - 2);
+			else {
+				toSeg = -1;
+				for (let i = samples.length - 1; i >= 0; i--) {
+					if (MAP.lapOf(map, samples[i].y) > otherLap) { toSeg = Math.min(i, samples.length - 2); break; }
+				}
+				if (toSeg < 0) toSeg = samples.length - 2;
+			}
 		}
-		const hit = RIVER.wrapScan(map, river, reach, fromSeg);
-		if (hit.host) return RIVER.wrapHit(map, river, reach, hit);
-		const host = reach.wrapHostReach;
+		const hit = RIVER.wrapScan(map, river, reach, fromSeg, toSeg);
+		if (hit.host) return RIVER.wrapHit(map, river, reach, hit, last);
+		const host = st.hostReach;
 		if (host && river.reaches.indexOf(host) >= 0) {
-			if (host !== reach && RIVER.wrapTouch(map, river, reach, host)) return reach;
+			if (host !== reach && RIVER.wrapTouch(map, river, reach, host, last)) return reach;
 			// the route grazed the own body without crossing it: the same meeting as a
 			// crossing, docked at the touch instead of wrapping another lap
-			if (host === reach && RIVER.wrapSelfGraze(map, reach)) return RIVER.wrapSelfDock(map, river, reach);
+			if (host === reach && RIVER.wrapSelfGraze(map, reach, last)) return RIVER.wrapSelfDock(map, river, reach, last);
 		}
 		// no crossing and no predicted host: the tail may still have ended within
 		// touch of some channel (its own body included) — meet at the nearest approach
 		if (samples.length >= 2) {
-			const j = samples.length - 2;
+			const j = last ? samples.length - 2 : 0;
 			let bestHost = null;
 			let bestD = Infinity;
 			let bI = -1;
@@ -1372,32 +1582,33 @@ const RIVER = {
 					jn.tailU = bS;
 					jn.tailX = samples[j].x + (samples[j + 1].x - samples[j].x) * bS;
 					jn.tailY = samples[j].y + (samples[j + 1].y - samples[j].y) * bS;
-					return RIVER.wrapSelfDock(map, river, reach);
+					return RIVER.wrapSelfDock(map, river, reach, last);
 				}
 				RIVER.insertVisit(hs, bI + 1, bT, hx, hy, true);
-				RIVER.wrapTruncate(reach, j, bS, hx + bOx, hy + bOy);
-				return RIVER.wrapMeet(map, river, reach, bestHost);
+				RIVER.wrapTruncate(reach, last, j, bS, hx + bOx, hy + bOy);
+				return RIVER.wrapMeet(map, river, reach, bestHost, last);
 			}
 		}
-		if (reach.wrapLap - headLap >= RIVER.WRAP_SPAN) return RIVER.wrapSettle(reach);
-		RIVER.wrapAgain(map, river, reach);
+		if (st.lap - otherLap >= RIVER.WRAP_SPAN) return RIVER.wrapSettle(reach, last);
+		RIVER.wrapAgain(map, river, reach, last);
 		return reach;
 	},
 
 	// keep wrapping: the route ended without meeting another curve, so the continuation
 	// re-enters the next lap at the bottom of the lap it just laid and keeps going. The
 	// stored tile is periodic, so this is the same trace shifted by one lap.
-	wrapAgain(map, river, reach) {
-		// without Y-wrap there is no next lap to re-enter: the tail settles where it ended
-		if (!map || !map.wrapY) return RIVER.wrapSettle(reach);
+	wrapAgain(map, river, reach, last) {
+		// without Y-wrap there is no next lap to re-enter: the end settles where it ended
+		if (!map || !map.wrapY) return RIVER.wrapSettle(reach, last);
 		const samples = reach.samples;
-		const last = samples[samples.length - 1];
-		const lap = reach.wrapLap + 1;
-		const entryX = last.x;
+		const endS = samples[last ? samples.length - 1 : 0];
+		const st = RIVER.growState(reach, last);
+		const lap = st.lap + 1;
+		const entryX = endS.x;
 		const entryCx = Math.round(entryX);
 		const entryCellX = map.wrapX ? MAP.mod(entryCx, map.nx) : (entryCx < 0 ? 0 : entryCx > map.nx - 1 ? map.nx - 1 : entryCx);
-		this.wrapRoute(map, river, reach, entryX, lap, entryCellX, MAP.entryRow(map));
-		reach.wrapSeam = false;
+		this.wrapRoute(map, river, reach, last, entryX, lap, entryCellX, MAP.entryRow(map));
+		st.seam = false;
 		return reach;
 	},
 
@@ -1406,22 +1617,23 @@ const RIVER = {
 	// follow. Stations are born at the mouth's reference width with no water in them;
 	// the arriving wave syncs width to its own flow as it passes.
 	// force consumes the route regardless of the water (fixtures).
-	growWrap(map, river, reach, force) {
-		if (!reach.wrapFed || (reach.dock && RIVER.dockLast(reach.dock) >= 0)) return reach;
-		if (!reach.wrapPath) return reach;
+	growWrap(map, river, reach, last, force) {
+		const st = RIVER.growState(reach, last);
+		if (!st.fed || (reach.dock && (last ? RIVER.dockLast(reach.dock) >= 0 : RIVER.dockFirst(reach.dock) >= 0))) return reach;
+		if (!st.path) return reach;
 		// the stored route was walked under the rule in force when it was traced: once the
 		// checkbox moves, the rest of it is not the walk the user asked for, so the mouth
 		// re-traces from where it stands
-		if (!!reach.wrapDig !== (typeof BED !== 'undefined' ? !!BED.digToLower : false) || (reach.wrapSign || 1) !== MAP.lapSign(map)) {
-			reach.wrapFed = false;
-			reach.wrapPath = null;
-			RIVER.startGrow(map, river, reach);
-			return reach.wrapFed ? RIVER.growWrap(map, river, reach, force) : reach;
+		if (!!st.dig !== (typeof BED !== 'undefined' ? !!BED.digToLower : false) || (st.sign || 1) !== MAP.lapSign(map)) {
+			st.fed = false;
+			st.path = null;
+			RIVER.growFrom(map, river, reach, last);
+			return st.fed ? RIVER.growWrap(map, river, reach, last, force) : reach;
 		}
 		// with artificial digging off there is no bed to continue: the mouth settles where it is
 		// and pools, instead of extending a channel the switch forbids
 		if (typeof BED !== 'undefined' && !BED.digToLower) {
-			RIVER.wrapSettle(reach);
+			RIVER.wrapSettle(reach, last);
 			return reach;
 		}
 		if (map) {
@@ -1431,39 +1643,40 @@ const RIVER = {
 			RIVER.WRAP_Y = !!map.wrapY;
 		}
 		const samples = reach.samples;
-		const front = force ? samples.length - 1 : RIVER.wrapFront(reach);
+		const front = force ? (last ? samples.length - 1 : 0) : RIVER.wrapFront(reach, last);
 		if (front < 0) return reach;
-		if (!force && samples.length - 1 - front >= RIVER.WRAP_LEAD) return reach;
-		const path = reach.wrapPath;
+		const lead = last ? samples.length - 1 - front : front;
+		if (!force && lead >= RIVER.WRAP_LEAD) return reach;
+		const path = st.path;
 		const nx = map.nx;
 		const ny = map.ny;
-		const end = Math.min(reach.wrapJoin, reach.wrapAt + RIVER.WRAP_CHUNK);
-		const seam = !reach.wrapSeam;
+		const end = Math.min(st.join, st.at + RIVER.WRAP_CHUNK);
+		const seam = !st.seam;
 		// the last consumed cells head the dig path: the monotone bed envelope continues
 		// across chunk boundaries, and the band's nearest-path-cell bed for every already
 		// dug cell stays its own instead of the deeper tip pulling the channel flat behind it
-		const digFrom = seam ? reach.wrapAt : Math.max(0, reach.wrapAt - RIVER.BAND);
+		const digFrom = seam ? st.at : Math.max(0, st.at - RIVER.BAND);
 		const digCells = path.subarray(digFrom, end);
 		if (digCells.length) BED.dig(map, digCells, RIVER.BAND);
 		const dug = BED.dug || 0;
 		const px = [];
 		const py = [];
-		const last = samples[samples.length - 1];
+		const mouthS = samples[last ? samples.length - 1 : 0];
 		if (seam) {
-			px.push(last.x, reach.wrapEntry);
-			py.push(last.y, MAP.lapRow(map, reach.wrapLap, MAP.entryRow(map)));
+			px.push(mouthS.x, st.entry);
+			py.push(mouthS.y, MAP.lapRow(map, st.lap, MAP.entryRow(map)));
 		} else {
-			px.push(last.x);
-			py.push(last.y);
+			px.push(mouthS.x);
+			py.push(mouthS.y);
 		}
-		let ux = reach.wrapUx;
-		let prevCx = reach.wrapCx;
-		for (let k = reach.wrapAt; k < end; k++) {
+		let ux = st.ux;
+		let prevCx = st.cx;
+		for (let k = st.at; k < end; k++) {
 			const cx = path[k] % nx;
 			ux += MAP.deltaX(map, cx - prevCx);
 			prevCx = cx;
 			px.push(ux);
-			py.push(MAP.lapRow(map, reach.wrapLap, (path[k] / nx) | 0));
+			py.push(MAP.lapRow(map, st.lap, (path[k] / nx) | 0));
 		}
 		// the appended chunk gets the smoothing a seeded path gets: the monotone trace walks
 		// cell centres, and resampled without these passes every turn of the trace stays in
@@ -1479,23 +1692,23 @@ const RIVER = {
 		// the snapshot from when the route was stored: the arriving wave syncs from there.
 		// The bed comes from the mouth too: the dig continues the trench the mouth already
 		// has, so a pulse running while the tail grows never writes wide children
-		const headLap = MAP.lapOf(map, samples[0].y);
+		const otherLap = MAP.lapOf(map, samples[last ? 0 : samples.length - 1].y);
 		let mouthSlopeRef = 0;
-		for (let i = samples.length - 1; i >= 0; i--) {
-			if (MAP.lapOf(map, samples[i].y) > headLap) continue;
+		for (let i = last ? samples.length - 1 : 0; i >= 0 && i < samples.length; i += last ? -1 : 1) {
+			if (MAP.lapOf(map, samples[i].y) > otherLap) continue;
 			const mouth = samples[i];
-			if (mouth.wRef > 0) reach.wrapWRef = mouth.wRef;
-			else if (mouth.w > 0) reach.wrapWRef = mouth.w;
-			if (mouth.bed > 0) reach.wrapBed = mouth.bed;
-			if (mouth.qBase >= 0) reach.wrapQ = mouth.qBase;
-			else if (mouth.q > 0) reach.wrapQ = mouth.q;
+			if (mouth.wRef > 0) st.wRef = mouth.wRef;
+			else if (mouth.w > 0) st.wRef = mouth.w;
+			if (mouth.bed > 0) st.bed = mouth.bed;
+			if (mouth.qBase >= 0) st.q = mouth.qBase;
+			else if (mouth.q > 0) st.q = mouth.q;
 			mouthSlopeRef = mouth.slopeRef || 0;
 			break;
 		}
-		const wNew = reach.wrapWRef > 0 ? reach.wrapWRef : 1;
-		const bedNew = reach.wrapBed > 0 ? reach.wrapBed : wNew;
-		const qNew = reach.wrapQ >= 0 ? reach.wrapQ : 0;
-		const rawStart = samples.length;
+		const wNew = st.wRef > 0 ? st.wRef : 1;
+		const bedNew = st.bed > 0 ? st.bed : wNew;
+		const qNew = st.q >= 0 ? st.q : 0;
+		const made = [];
 		for (let i = 1; i < raw.n; i++) {
 			const s = RIVER.section(raw.x[i], raw.y[i]);
 			s.w = bedNew;
@@ -1506,30 +1719,44 @@ const RIVER = {
 			s.q = 0;
 			s.qBase = 0;
 			s.qRef = qNew;
-			samples.push(s);
+			made.push(s);
 		}
-		reach.wrapSeam = true;
-		reach.wrapAt = end;
-		reach.wrapUx = ux;
-		reach.wrapCx = prevCx;
+		const rawStart = samples.length;
+		if (last) {
+			for (let i = 0; i < made.length; i++) samples.push(made[i]);
+		} else {
+			made.reverse();
+			for (let i = made.length - 1; i >= 0; i--) samples.unshift(made[i]);
+			if (samples.length > rawStart) reach.inletAt = RIVER.sourceIndex(reach);
+		}
+		st.seam = true;
+		st.at = end;
+		st.ux = ux;
+		st.cx = prevCx;
 		// dug terrain becomes suspended load in the new stations — credited whether or
 		// not the water ledger is visible from here, or the dig would vanish from closure
 		if (dug > 0) {
 			const share = dug / Math.max(1, samples.length - rawStart);
-			for (let i = rawStart; i < samples.length; i++) samples[i].load += share;
+			if (last) {
+				for (let i = rawStart; i < samples.length; i++) samples[i].load += share;
+			} else {
+				for (let i = 0; i < samples.length - rawStart; i++) samples[i].load += share;
+			}
 			if (typeof WATER !== 'undefined' && WATER.ledger) WATER.ledger.eroded += dug;
 		}
 		// a curve the route did not predict — migrated, cut, or born since the route was
 		// stored — is met the moment the grown segments actually cross it, in the lap
 		// frame the topology grid cannot see; the end segment is cut at the crossing
-		const hit = RIVER.wrapScan(map, river, reach, Math.max(0, rawStart - 1));
+		const hit = last
+			? RIVER.wrapScan(map, river, reach, Math.max(0, rawStart - 1))
+			: RIVER.wrapScan(map, river, reach, 0, Math.max(0, samples.length - rawStart - 1));
 		if (hit.host) {
-			RIVER.wrapHit(map, river, reach, hit);
+			RIVER.wrapHit(map, river, reach, hit, last);
 			return reach;
 		}
-		if (reach.wrapAt >= reach.wrapJoin) {
-			if (reach.wrapStalled) RIVER.wrapSettle(reach);
-			else RIVER.wrapFinish(map, river, reach, headLap);
+		if (st.at >= st.join) {
+			if (st.stalled) RIVER.wrapSettle(reach, last);
+			else RIVER.wrapFinish(map, river, reach, last, otherLap);
 		}
 		return reach;
 	},
@@ -1537,81 +1764,102 @@ const RIVER = {
 	// consume the stored route at once: geometry fixtures build the continuation
 	// without waiting for the water. Geometry is eager and stops at the lap boundary;
 	// keep-wrapping and subsequent laps are driven by the wet front, not this pass.
-	buildWrap(map, river, reach) {
-		const lap0 = reach.wrapLap;
+	buildWrap(map, river, reach, last) {
+		const end = last === undefined ? true : last;
+		const st = RIVER.growState(reach, end);
+		const lap0 = st.lap;
 		let guard = 0;
-		while (reach.wrapFed && reach.wrapLap === lap0 && guard++ < 1000) {
-			RIVER.growWrap(map, river, reach, true);
+		while (st.fed && st.lap === lap0 && guard++ < 1000) {
+			RIVER.growWrap(map, river, reach, end, true);
 		}
 		return reach;
 	},
 
-	// turning Y-wrap off cuts the continuation at the seam: its suspended load returns
-	// to the mouth station that fed it, so the ledger keeps every grain
+	// turning Y-wrap off cuts the continuations at the seam: their suspended load returns
+	// to the mouth station that fed them, so the ledger keeps every grain
 	stripWrap(map, river) {
 		for (let r = 0; r < river.reaches.length; r++) {
 			const reach = river.reaches[r];
 			const samples = reach.samples;
-			let cut = -1;
-			if (samples && samples.length && map && map.ny > 0) {
-				// continuation stations live in laps above the stored tile: any station
-				// past lap zero is seam growth, even a piece whose head was cut in lap one
-				for (let i = 0; i < samples.length; i++) {
-					if (MAP.lapOf(map, samples[i].y) > 0) {
-						cut = i;
-						break;
-					}
-				}
-				// a stored route aimed at a lap below the stored tile is seam growth even
-				// before its first station is dug: turning wrap off abandons it with the
-				// stations. In-frame routes keep their state untouched.
-				if (cut < 0 && reach.wrapFed && reach.wrapLap > 0) cut = samples.length;
-				if (cut >= 0) {
-					const removed = samples.length - cut;
-					let load = 0;
-					let vol = 0;
-					for (let i = cut; i < samples.length; i++) { load += samples[i].load || 0; vol += samples[i].vol || 0; }
-					samples.length = cut;
-					if (samples.length) {
-						samples[samples.length - 1].load += load;
-						samples[samples.length - 1].vol += vol;
-					} else if (load > 0 && reach.ringAt) {
-						// a whole continuation piece strips away: its load returns to the
-						// junction station it closed on
-						let home = false;
-						for (let h = 0; h < river.reaches.length && !home; h++) {
-							const at = river.reaches[h].samples.indexOf(reach.ringAt);
-							if (at >= 0) {
-								river.reaches[h].samples[at].load += load;
-								river.reaches[h].samples[at].vol += vol;
-								home = true;
-							}
-						}
-						if (!home && typeof WATER !== 'undefined' && WATER.ledger) WATER.ledger.pending += load;
-						if (!home && vol > 0 && typeof WATER !== 'undefined' && WATER.amount) WATER.amount.pooled += vol;
-					} else if (vol > 0 && typeof WATER !== 'undefined' && WATER.amount) WATER.amount.pooled += vol;
-					if (removed > 0 && reach.dock && RIVER.dockLast(reach.dock) >= 0) {
-						reach.dock.last = false;
-						reach.dock.toLast = -1;
-						if (RIVER.dockFirst(reach.dock) < 0) reach.dock = null;
-					}
-					if (removed > 0) reach.ringAt = null;
+			if (!samples || !samples.length || !map || !(map.ny > 0)) continue;
+			// continuation stations live in laps above the stored tile: the lap-zero span
+			// is the body, and the lap>0 runs at either end are seam growth from that end
+			let firstBody = -1;
+			let lastBody = -1;
+			for (let i = 0; i < samples.length; i++) {
+				if (MAP.lapOf(map, samples[i].y) === 0) {
+					if (firstBody < 0) firstBody = i;
+					lastBody = i;
 				}
 			}
-			if (cut < 0) continue;
-			reach.wrapFed = false;
-			reach.wrapDone = false;
-			reach.wrapPath = null;
-			reach.wrapSeam = false;
-			reach.wrapHost = -1;
-			reach.wrapHostReach = null;
-			reach.wrapStalled = false;
-			reach.wrapLap = 0;
-			reach.wrapAt = 0;
-			reach.wrapJoin = 0;
-			reach.wrapEntry = 0;
-			reach.wrapUx = 0;
-			reach.wrapCx = 0;
+			const stF = reach.growFirst;
+			const stL = reach.growLast;
+			// a stored route aimed at a lap below the stored tile is seam growth even
+			// before its first station is dug: turning wrap off abandons it with the
+			// stations. In-frame routes keep their state untouched.
+			const dropFirst = firstBody > 0 || !!(stF && stF.fed && stF.lap > 0);
+			const dropLast = (lastBody >= 0 && lastBody < samples.length - 1) || !!(stL && stL.fed && stL.lap > 0);
+			if (!dropFirst && !dropLast && firstBody >= 0) continue;
+			let removedFirst = 0;
+			let removedLast = 0;
+			let loadFirst = 0;
+			let volFirst = 0;
+			let loadLast = 0;
+			let volLast = 0;
+			if (firstBody < 0) {
+				removedFirst = samples.length;
+				for (let i = 0; i < samples.length; i++) { loadFirst += samples[i].load || 0; volFirst += samples[i].vol || 0; }
+				samples.length = 0;
+			} else {
+				if (firstBody > 0) {
+					removedFirst = firstBody;
+					for (let i = 0; i < firstBody; i++) { loadFirst += samples[i].load || 0; volFirst += samples[i].vol || 0; }
+				}
+				if (lastBody < samples.length - 1) {
+					removedLast = samples.length - 1 - lastBody;
+					for (let i = lastBody + 1; i < samples.length; i++) { loadLast += samples[i].load || 0; volLast += samples[i].vol || 0; }
+				}
+				if (removedLast > 0) samples.length = lastBody + 1;
+				if (removedFirst > 0) samples.splice(0, removedFirst);
+				if (samples.length) {
+					samples[0].load += loadFirst;
+					samples[0].vol += volFirst;
+					samples[samples.length - 1].load += loadLast;
+					samples[samples.length - 1].vol += volLast;
+				}
+			}
+			if (!samples.length) {
+				// a whole continuation piece strips away: its load returns to the
+				// junction station it closed on
+				const load = loadFirst + loadLast;
+				const vol = volFirst + volLast;
+				if (load > 0 && reach.ringAt) {
+					let home = false;
+					for (let h = 0; h < river.reaches.length && !home; h++) {
+						const at = river.reaches[h].samples.indexOf(reach.ringAt);
+						if (at >= 0) {
+							river.reaches[h].samples[at].load += load;
+							river.reaches[h].samples[at].vol += vol;
+							home = true;
+						}
+					}
+					if (!home && typeof WATER !== 'undefined' && WATER.ledger) WATER.ledger.pending += load;
+					if (!home && vol > 0 && typeof WATER !== 'undefined' && WATER.amount) WATER.amount.pooled += vol;
+				} else if (vol > 0 && typeof WATER !== 'undefined' && WATER.amount) WATER.amount.pooled += vol;
+			}
+			if (removedLast > 0 && reach.dock && RIVER.dockLast(reach.dock) >= 0) {
+				reach.dock.last = false;
+				reach.dock.toLast = -1;
+				if (RIVER.dockFirst(reach.dock) < 0) reach.dock = null;
+			}
+			if (removedFirst > 0 && reach.dock && RIVER.dockFirst(reach.dock) >= 0) {
+				reach.dock.first = false;
+				reach.dock.toFirst = -1;
+				if (RIVER.dockLast(reach.dock) < 0) reach.dock = null;
+			}
+			if (removedFirst > 0 || removedLast > 0) reach.ringAt = null;
+			if (dropFirst && stF) RIVER.resetGrow(stF);
+			if (dropLast && stL) RIVER.resetGrow(stL);
 		}
 		return river;
 	},
@@ -1625,23 +1873,32 @@ const RIVER = {
 		for (let r = 0; r < reaches.length; r++) {
 			const reach = reaches[r];
 			const samples = reach.samples;
-			// a settled tail re-arms when it has moved or gained water since it settled,
-			// or when Y-wrap newly applies at the bottom band; until then it is an
-			// ordinary free end and does not re-trace the same route every step
-			if (!reach.wrapFed && reach.wrapDone && samples && samples.length >= 2 && RIVER.openMouth(map, reach) && RIVER.tailWater(reach)) {
-				const tail = samples[samples.length - 1];
-				const moved = reach.wrapSettleX === undefined || Math.hypot(MAP.deltaX(map, tail.x - reach.wrapSettleX), tail.y - reach.wrapSettleY) > RIVER.WRAP_BAND;
-				const grew = RIVER.tailQ(reach) > (reach.wrapSettleQ || 0) + RIVER.WRAP_FRONT;
-				const seam = map.wrapY && (reach.wrapSettleLap || 0) <= MAP.lapOf(map, samples[0].y) && RIVER.seamExit(map, reach);
-				const digChanged = (typeof BED !== 'undefined' ? !!BED.digToLower : false) !== !!reach.wrapSettleDig;
-				// a tail settled on one ramp grows the other way round once the ramp turns
-				const signChanged = (reach.wrapSettleSign || 1) !== MAP.lapSign(map);
-				if (moved || grew || seam || digChanged || signChanged) reach.wrapDone = false;
+			if (!samples || samples.length < 2) continue;
+			// each end is its own continuation: a settled end re-arms when it has moved
+			// or gained water since it settled, or when Y-wrap newly applies at the
+			// downhill band; until then it is an ordinary free end and does not
+			// re-trace the same route every step
+			for (let e = 0; e < 2; e++) {
+				const last = e === 1;
+				const st = RIVER.growState(reach, last);
+				const end = RIVER.endFacts(map, reach, last);
+				const open = end.kind === 'pool';
+				if (!st.fed && st.done && open && end.wet) {
+					const endS = samples[last ? samples.length - 1 : 0];
+					const moved = st.settleX === undefined || Math.hypot(MAP.deltaX(map, endS.x - st.settleX), endS.y - st.settleY) > RIVER.WRAP_BAND;
+					const grew = end.flux > (st.settleQ || 0) + RIVER.WRAP_FRONT;
+					const otherS = samples[last ? 0 : samples.length - 1];
+					const seam = map.wrapY && (st.settleLap || 0) <= MAP.lapOf(map, otherS.y) && end.seam;
+					const digChanged = (typeof BED !== 'undefined' ? !!BED.digToLower : false) !== !!st.settleDig;
+					// an end settled on one ramp continues the other way round once the ramp turns
+					const signChanged = (st.settleSign || 1) !== MAP.lapSign(map);
+					if (moved || grew || seam || digChanged || signChanged) st.done = false;
+				}
+				if (!st.fed && !st.done && open && end.wet) RIVER.growFrom(map, river, reach, last);
+				// the step start grows the route; the post-topology pass only refreshes metrics,
+				// so one step never digs two chunks
+				if (st.fed && !metrics) RIVER.growWrap(map, river, reach, last);
 			}
-			if (!reach.wrapFed && !reach.wrapDone && RIVER.openMouth(map, reach) && RIVER.tailWater(reach)) RIVER.startGrow(map, river, reach);
-			// the step start grows the route; the post-topology pass only refreshes metrics,
-			// so one step never digs two chunks
-			if (reach.wrapFed && !metrics) RIVER.growWrap(map, river, reach);
 			if (metrics && samples && samples.length) RIVER.refreshWrapMetrics(map, reach);
 		}
 		return river;
@@ -2669,8 +2926,14 @@ const RIVER = {
 			const touch2 = RIVER.TOUCH * RIVER.TOUCH;
 			const dF2 = hit.iB === 0 ? (list[0].x - hit.bx) ** 2 + (list[0].y - hit.by) ** 2 : Infinity;
 			const dL2 = hit.iB + 1 === lastIdx ? (list[lastIdx].x - hit.bx) ** 2 + (list[lastIdx].y - hit.by) ** 2 : Infinity;
-			const nearF = dF2 <= touch2 && !FLOWGRAPH.inlet(split);
-			const nearL = dL2 <= touch2 && !FLOWGRAPH.isOutlet(split);
+			const srcI = RIVER.sourceIndex(split);
+			const sN = split.samples.length;
+			const sprungFirst = FLOWGRAPH.fed(split) && !split.closed && srcI === 0;
+			const sprungLast = FLOWGRAPH.fed(split) && !split.closed && srcI === sN - 1;
+			const outletFirst = !split.closed && !split.cutFirst && srcI === sN - 1 && sN > 1;
+			const outletLast = !split.closed && !split.cutLast && srcI !== sN - 1;
+			const nearF = dF2 <= touch2 && !sprungFirst && !outletFirst;
+			const nearL = dL2 <= touch2 && !outletLast && !sprungLast;
 			if (nearF || nearL) {
 				let changed = false;
 				const vA = anchorHost();
@@ -2782,46 +3045,30 @@ const RIVER = {
 	},
 
 	cutPiece(from, samples, cutFirst, cutLast) {
+		let inletAt = -1;
+		for (let i = 0; i < samples.length; i++) if (samples[i].inlet) { inletAt = i; break; }
+		const hasSpring = inletAt >= 0 || (!cutFirst && !!samples.length && !!from.samples.length && samples[0] === from.samples[0]);
 		const piece = {
 			samples,
 			path: null,
 			roughness: from.roughness,
-			discharge: cutFirst ? 0 : from.discharge,
+			discharge: hasSpring ? from.discharge : 0,
+			inletAt: inletAt >= 0 ? inletAt : 0,
 			closed: !!(cutFirst && cutLast),
 			cutFirst: !!cutFirst,
 			cutLast: !!cutLast,
 			routeQ: from.routeQ,
 			qSeeded: !!from.qSeeded,
 		};
-		// the piece that kept the tail keeps the continuation state with it, route
-		// consumption included: the cut itself does not move the seam
-		if (samples.length && from.samples.length && samples[samples.length - 1] === from.samples[from.samples.length - 1]) {
-			piece.wrapFed = from.wrapFed;
-			piece.wrapDone = from.wrapDone;
-			piece.wrapPath = from.wrapPath;
-			piece.wrapAt = from.wrapAt;
-			piece.wrapJoin = from.wrapJoin;
-			piece.wrapHost = from.wrapHost;
-			piece.wrapHostReach = from.wrapHostReach;
-			piece.wrapLap = from.wrapLap;
-			piece.wrapEntry = from.wrapEntry;
-			piece.wrapUx = from.wrapUx;
-			piece.wrapCx = from.wrapCx;
-			piece.wrapSeam = from.wrapSeam;
-			piece.wrapWRef = from.wrapWRef;
-			piece.wrapBed = from.wrapBed;
-			piece.wrapQ = from.wrapQ;
-			piece.wrapStalled = from.wrapStalled;
-			piece.wrapMouth = from.wrapMouth;
-			piece.wrapSettleLap = from.wrapSettleLap;
-			piece.wrapSettleX = from.wrapSettleX;
-			piece.wrapSettleY = from.wrapSettleY;
-			piece.wrapSettleQ = from.wrapSettleQ;
-			piece.wrapSettleDig = from.wrapSettleDig;
-			piece.wrapSettleSign = from.wrapSettleSign;
-			piece.wrapDig = from.wrapDig;
-			piece.wrapSign = from.wrapSign;
+		// each end of the piece keeps the continuation grown behind that end of the
+		// original, route consumption included: the cut itself does not move the seam
+		const fromSamples = from.samples;
+		if (samples.length && fromSamples.length && samples[samples.length - 1] === fromSamples[fromSamples.length - 1]) {
+			if (from.growLast) piece.growLast = Object.assign({}, from.growLast);
 			piece.ringAt = from.ringAt;
+		}
+		if (samples.length && fromSamples.length && samples[0] === fromSamples[0]) {
+			if (from.growFirst) piece.growFirst = Object.assign({}, from.growFirst);
 		}
 		return piece;
 	},
@@ -2830,17 +3077,17 @@ const RIVER = {
 	reverseReach(reach) {
 		const { samples, dock, cutFirst } = reach;
 		samples.reverse();
+		reach.inletAt = RIVER.sourceIndex(reach);
 		for (let i = 0; i < samples.length; i++) samples[i].flow = -samples[i].flow;
 		reach.cutFirst = reach.cutLast;
 		reach.cutLast = cutFirst;
-		// the continuation was grown behind the old tail; growth must not resume
-		// behind what is now the head
-		reach.wrapFed = false;
-		reach.wrapDone = true;
-		reach.wrapSettleX = samples.length ? samples[samples.length - 1].x : undefined;
-		reach.wrapSettleY = samples.length ? samples[samples.length - 1].y : undefined;
-		reach.wrapSettleQ = RIVER.tailQ(reach);
-		reach.wrapSettleDig = typeof BED !== 'undefined' ? !!BED.digToLower : false;
+		// continuations travel with their physical ends, then both settle: growth must
+		// not resume mid-route behind either end after the order flips
+		const growFirst = reach.growFirst;
+		reach.growFirst = reach.growLast;
+		reach.growLast = growFirst;
+		RIVER.wrapSettle(reach, false);
+		RIVER.wrapSettle(reach, true);
 		reach.ringAt = null;
 		if (!dock) return reach;
 		const first = RIVER.dockFirst(dock);
@@ -4072,8 +4319,10 @@ const RIVER = {
 					else if (res > 0) moved = true;
 				}
 			}
-			const freeF = tf < 0 && !FLOWGRAPH.isSpring(reach);
-			const freeL = tl < 0 && !FLOWGRAPH.isOutlet(reach);
+			const srcI = RIVER.sourceIndex(reach);
+			const sN = list.length;
+			const freeF = tf < 0 && !(srcI === 0 && FLOWGRAPH.isSpring(reach)) && !(srcI === sN - 1 && sN > 1 && FLOWGRAPH.isOutlet(reach));
+			const freeL = tl < 0 && !(srcI === sN - 1 && FLOWGRAPH.isSpring(reach)) && !(srcI !== sN - 1 && FLOWGRAPH.isOutlet(reach));
 			if (list.length >= 2 && (freeF || freeL)) {
 				if (freeF) {
 					const ti = RIVER.findDockTarget(reaches, r, list[0]);

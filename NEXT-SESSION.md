@@ -42,16 +42,18 @@ Done, in order:
    (`fuseJoints` already pools bed and transit amount). That retires `dock.to`, `land` and the
    `dockAt` identity (`plan-junction-fusion.md` defect 2; `plan-mesh-topology.md` items 2-3).
 
-3. **Head and tail are still roles.** `RIVER.endKind` returns `pool` for every non-last end without
-   reading the map, growth is a tail-only pipeline, and the spring is index zero. The target is
-   stated in `plan-flow-ends.md`: both ends are peers, the flow law decides direction, and an end
-   that has water and no downhill path continues the curve (dig when the pit rule allows it, pool
-   and spill once lakes exist). Two of the three tilt facts are already covered — the ground is read
-   live, and a stored continuation route records the ramp it was walked on (`wrapSign`) — so once
-   growth works from either end a dial turn needs no reversal pass.
+3. **Ends are peers in facts and in growth; the spring is a station.** `RIVER.endFacts` answers
+   both ends from the same code, and `RIVER.growFrom(map, river, reach, end)` continues either
+   end by prepend or append behind its own per-end route state (`reach.growFirst`/`growLast`).
+   The spring is the stamped station (`section.inlet`, cached as `reach.inletAt`), so it can sit
+   at either end; the spring end itself never grows — it is the inflow boundary. The target in
+   `plan-flow-ends.md` stands: an end that has water and no downhill path continues the curve
+   (dig when the pit rule allows it, pool and spill once lakes exist). The tilt facts are covered:
+   ground is read live and each end's stored route records the ramp it was walked on, so a dial
+   turn re-traces in place with no reversal pass.
 
 4. **The lap-frame meeting scanner** (`wrapScan`/`wrapHit`/`wrapMeet`/`wrapTouch`/
-   `wrapSelfGraze`, `river.js:~947-1140`) exists because growth wanted a meeting the topology
+   `wrapSelfGraze`, `river.js:~1075-1400`) exists because growth wanted a meeting the topology
    pass does not report to it. Measured on the default scene it fires once per run (`selfDock`)
    and never for cross-reach. Once the ring edge exists, the topology pass can be told to report
    the remaining case; then the scanner goes.
@@ -81,20 +83,26 @@ tests may be deleted; AGENTS.md house rules apply (single-tab indent, no hot-pat
 
 ## Order of work
 
-1. `RIVER.endFacts(map, reach, end)`: one derived query for both ends, replacing `endKind`'s `last`
-   shortcut, `seamExit`, `openMouth`, `tailQ`, `tailWater`, `freeEndHolds`. Identical on the last
-   end, symmetric on the first (`plan-flow-ends.md`).
-2. `RIVER.growFrom(map, river, reach, end)`: the append pipeline generalised to prepend, spring kept
-   as a station (`reach.inletAt`) instead of `sourceIndex() === 0`.
-3. Seam pair in `FLOWGRAPH`: no union, no invented drain in a component that owns a closure, no level
+1. Seam pair in `FLOWGRAPH`: no union, no invented drain in a component that owns a closure, no level
    unknown. Nothing added to `FLOWLEVELS`.
-4. Real split vertices for docks; delete `divertFrac`/`handsOver`/`landingStation`/`land`.
-5. Delete the lap-frame meeting scanner; `resolveTopology` reports the ring contact instead.
-6. Full suite + the 20000-step run above, then a visual check with the user
+2. Real split vertices for docks; delete `divertFrac`/`handsOver`/`landingStation`/`land`.
+3. Delete the lap-frame meeting scanner; `resolveTopology` reports the ring contact instead.
+4. Full suite + the 20000-step run above, then a visual check with the user
    (`archive/1.webp` scene) -> P3 lakes per `plan-lakes-central-line.md`.
 
 ## Done on 2026-12-31 (this branch)
 
 - `Dig to nearest lower point` is one rule for every dug channel: preset meander and drawn stroke
-  pass through `BED.stopAtPit`, and the toggle rebuilds the world (`archive/2026-12-31-dig-rule-worklog.md`).
+  pass through `BED.stopAtPit`; the toggle itself rebuilds nothing and changes no relief
+  (`archive/2026-12-31-dig-rule-worklog.md`).
 - A stored continuation route records the ramp it was walked on; a dial turn re-traces it.
+- **Step 1 of `plan-flow-ends.md`:** `RIVER.endFacts`/`endFlux` — one peer-end query (kind, outward
+  flux, wet, drop, seam) from the same code at either end; `endKind`/`seamExit`/`openMouth`/`tailQ`/
+  `tailWater`/`freeEndHolds` deleted and every caller migrated. Plain-map exits follow `MAP.seamRow`
+  at either end, so a reversed ramp exits at its downhill row. Suite 33/33 (`experiments/end_facts_test.js`).
+- **Step 2 of `plan-flow-ends.md`:** the spring is a station (`section.inlet` stamp, `reach.inletAt`
+  cache healed by the `sourceIndex` scan; `FLOWGRAPH.fed`/`isSpring`/`isOutlet` end-relative), and
+  growth is per-end (`RIVER.growFrom`; `growFirst`/`growLast` route state replaces the `wrap*` reach
+  fields). Either end digs, appends or prepends behind the wet front; the spring end never grows.
+  `stripWrap` removes lap>0 runs at either end. Suite 33/33; the 20000-step baseline is unchanged
+  (stored frozen 6.8403, exported/held 0).

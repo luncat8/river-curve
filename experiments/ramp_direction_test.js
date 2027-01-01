@@ -88,7 +88,7 @@ const tile = tilt => {
 	const ys = reach.samples.map(s => s.y);
 	assert.ok(Math.min(...ys) < Math.max(...ys) + 1e-9, 'a sampled reach exists');
 	assert.ok(reach.samples[reach.samples.length - 1].y < reach.samples[0].y, 'the seeded channel runs up the ramp');
-	assert.ok(RIVER.seamExit(map, reach), 'the mouth sits on the downhill edge (top row)');
+	assert.ok(RIVER.endFacts(map, reach, true).seam, 'the mouth sits on the downhill edge (top row)');
 	const before = reach.samples.length;
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
@@ -112,7 +112,7 @@ const tile = tilt => {
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
-	assert.ok(RIVER.seamExit(map, reach), 'the mouth sits on the bottom edge');
+	assert.ok(RIVER.endFacts(map, reach, true).seam, 'the mouth sits on the bottom edge');
 	const before = reach.samples.length;
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);

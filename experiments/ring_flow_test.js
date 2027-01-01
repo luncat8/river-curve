@@ -47,8 +47,8 @@ function gapTo(map, a, b) {
 
 let rings = 0;
 for (const reach of river.reaches) {
-	const head = RIVER.endKind(map, reach, false);
-	const tail = RIVER.endKind(map, reach, true);
+	const head = RIVER.endFacts(map, reach, false).kind;
+	const tail = RIVER.endFacts(map, reach, true).kind;
 	if (tail === 'ring') rings++;
 	if (tail !== 'ring') continue;
 	assert.equal(head, 'ring', 'a ring is closed at both ends');
@@ -68,7 +68,7 @@ assert.ok(rings > 0, 'the wrapped scene grew a ring');
 
 for (const reach of river.reaches) {
 	for (const last of [false, true]) {
-		const kind = RIVER.endKind(map, reach, last);
+		const kind = RIVER.endFacts(map, reach, last).kind;
 		const target = WATER.endTarget(map, river, reach, last);
 		if (kind === 'ring' || kind === 'link') assert.ok(target && target !== 'exit', `${kind} end resolves a station`);
 		if (kind === 'pool') assert.equal(target, null, 'a free mouth holds its own water');

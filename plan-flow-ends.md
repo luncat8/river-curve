@@ -137,7 +137,7 @@ head/tail pair of fields, no loop-back links and no second closure machinery.
    settle bookkeeping); every caller reads them, and the six role predicates are deleted. Behaviour
    is identical for the last end; the first end gets the symmetric answer.
 2. `RIVER.growFrom(map, river, reach, end)`; `RIVER.sourceIndex` becomes `reach.inletAt`, kept valid
-   across insertions, removals, cuts and folds.
+   across insertions, removals, cuts and folds. Done — see `archive/2026-12-31-growfrom-worklog.md`.
 3. The seam pair in `FLOWGRAPH`: no union, no invented drain, no level unknown, nothing added to
    `FLOWLEVELS`.
 4. Real split vertices for docks; delete `divertFrac`, `handsOver`, `landingStation`, `land`.

@@ -77,7 +77,7 @@ function needsOverlay() {
 function isLiveSpring(river, reach) {
 	if (!reach || !river || !reach.samples || !reach.samples.length) return false;
 	if (river.reaches.indexOf(reach) < 0) return false;
-	return typeof FLOWGRAPH !== 'undefined' ? FLOWGRAPH.isSpring(reach) : !reach.closed && !reach.cutFirst;
+	return typeof FLOWGRAPH !== 'undefined' ? FLOWGRAPH.isSpring(reach) : !reach.closed && !reach.cutFirst && RIVER.sourceIndex(reach) === 0;
 }
 
 // a source record is keyed by its head station: topology cuts move stations
@@ -126,7 +126,7 @@ function toggleSourceAt(w, px, py, fit) {
 	if (!map || !river || !river.reaches) return;
 	const grab = typeof NETWORK !== 'undefined' ? NETWORK.NODE_GRAB_PX : 18;
 	const headPt = reach => {
-		const h = reach.samples[0];
+		const h = reach.samples[RIVER.sourceIndex(reach)];
 		return { x: map.wrapX ? MAP.mod(h.x, map.nx) : h.x, y: map.wrapY ? MAP.mod(h.y, map.ny) : h.y };
 	};
 	const syncSlider = () => { if (typeof UI !== 'undefined') UI.setSliderValue('discharge', (sliderTarget() || {}).discharge || 0); };
@@ -159,12 +159,12 @@ function toggleSourceAt(w, px, py, fit) {
 	let hd = Infinity;
 	for (const reach of river.reaches) {
 		if (reach.closed || !reach.samples.length) continue;
-		const h = reach.samples[0];
+		const h = reach.samples[RIVER.sourceIndex(reach)];
 		const d = Math.hypot(MAP.deltaX(map, h.x - w.x), MAP.deltaY(map, h.y - w.y));
 		if (d < hd) { hd = d; head = reach; }
 	}
 	const register = reach => {
-		const station = reach.samples[0];
+		const station = reach.samples[RIVER.sourceIndex(reach)];
 		APP.sources = APP.sources.filter(rec => rec.reach !== reach && rec.station !== station);
 		const rec = { reach, station };
 		APP.sources.push(rec);
@@ -685,7 +685,8 @@ function digDrawnIntoSim(button) {
 
 	const samples = new Array(fixed.n);
 	for (let i = 0; i < fixed.n; i++) samples[i] = RIVER.section(fixed.x[i], fixed.y[i]);
-	const reach = { samples, path: cells, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE };
+	const reach = { samples, path: cells, roughness: RIVER.ROUGHNESS, discharge: RIVER.DISCHARGE, inletAt: 0 };
+	if (samples.length) samples[0].inlet = true;
 	RIVER.seedSections(APP.map, reach);
 	CURVE.updateCurvature(samples);
 	LAW.updateReach(reach);

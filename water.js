@@ -184,12 +184,12 @@ const WATER = {
 
 	// Where water leaving this end lands: a station object to receive it, null to pool at
 	// the end station, or 'exit' for the one genuine way out (a free tail at the sink row of
-	// a plain map). RIVER.endKind names the case; resolving a station is WATER's business.
+	// a plain map). RIVER.endFacts names the case; resolving a station is WATER's business.
 	endTarget(map, river, reach, last) {
 		const samples = reach.samples;
 		const n = samples.length;
 		if (!n) return null;
-		const kind = RIVER.endKind(map, reach, last);
+		const kind = RIVER.endFacts(map, reach, last).kind;
 		// a ring station is one object shared by both pieces at a contact; only a closed
 		// reach without a contact folds its own tail back onto its own head
 		if (kind === 'ring') return reach.ringAt || samples[last ? 0 : n - 1];
@@ -242,8 +242,8 @@ const WATER = {
 		const A = WATER.amount;
 		// only a cut end expects a hand-off: an open tip with no target pools or grows by
 		// design, so its standing water is stored, not stranded in a handover
-		const heldF = RIVER.endKind(map, reach, false) === 'missing';
-		const heldL = RIVER.endKind(map, reach, true) === 'missing';
+		const heldF = RIVER.endFacts(map, reach, false).kind === 'missing';
+		const heldL = RIVER.endFacts(map, reach, true).kind === 'missing';
 		for (let k = 0; k < steps; k++) {
 			for (let i = n - 1; i >= 0; i--) {
 				const a = samples[i];
@@ -696,7 +696,8 @@ const WATER = {
 		}
 		// the growing tip stays anchored to its route while it is being dug; every other
 		// station, the settled tail included, migrates with its neighbours
-		const growingTip = reach.wrapFed === true;
+		const growLast = reach.growLast;
+		const growingTip = !!(growLast && growLast.fed);
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
 			// the growing tip stays anchored to its route; once the route is complete
@@ -906,7 +907,7 @@ const WATER = {
 		if (pooling && exported > 0) reach.samples[reach.samples.length - 1].load += exported;
 		// a free tail short of a world edge is never a map exit: its load waits at the
 		// tip until the channel below it exists (growing, stalled in a pit, or settled)
-		if (lost > 0 && RIVER.freeEndHolds(map, reach)) {
+		if (lost > 0 && RIVER.endFacts(map, reach, true).kind === 'pool') {
 			reach.samples[reach.samples.length - 1].load += lost;
 			lost = 0;
 			out.exported = 0;

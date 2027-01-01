@@ -216,7 +216,7 @@ for (const [wx, wy] of [[true, true], [true, false], [false, true], [false, fals
 	RIVER.applyReachFlow(tiny);
 	WATER.amountStart(river);
 	RIVER.ensureWrap(map, river);
-	assert.ok(tiny.wrapDone && !tiny.wrapFed, 'short leftover settles instead of growing a stub');
+	assert.ok(RIVER.growState(tiny, true).done && !RIVER.growState(tiny, true).fed, 'short leftover settles instead of growing a stub');
 	const count0 = river.reaches.length;
 	run(map, river, 400);
 	assert.equal(tiny.samples.length, 2, 'short leftover never grew');
@@ -240,7 +240,7 @@ for (const [wx, wy] of [[true, true], [true, false], [false, true], [false, fals
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	run(map, river, 400);
-	assert.ok(reach.wrapDone && !reach.wrapFed, 'pit tail settled with digging off');
+	assert.ok(RIVER.growState(reach, true).done && !RIVER.growState(reach, true).fed, 'pit tail settled with digging off');
 	assert.equal(WATER.amount.exported, 0, 'pit tail holds its water on a wrapped map');
 	closeAmt(river, 'pit hold');
 	BED.digToLower = true;

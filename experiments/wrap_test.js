@@ -173,9 +173,9 @@ const lapPolyDist = (map, samples, px, py) => {
 	mouth.load += 1;
 	WATER.ledger.load0 += 1;
 	RIVER.ensureWrap(map, river);
-	assert.ok(reach.wrapFed, 'a bottom exit stores a continuation route');
-	assert.ok(reach.wrapPath && reach.wrapPath.length > 0, 'the route traces the heightmap one lap down');
-	assert.ok(!reach.wrapDone, 'the route grows piecewise behind the water, not all at once');
+	assert.ok(RIVER.growState(reach, true).fed, 'a bottom exit stores a continuation route');
+	assert.ok(RIVER.growState(reach, true).path && RIVER.growState(reach, true).path.length > 0, 'the route traces the heightmap one lap down');
+	assert.ok(!RIVER.growState(reach, true).done, 'the route grows piecewise behind the water, not all at once');
 	assert.equal(RIVER.sourceIndex(reach), 0, 'the user source stays station zero');
 	assert.equal(reach.samples[0], head, 'the original head is still the source station');
 	assert.equal(head.shift, 0, 'the source lap reads the stored tile');
@@ -214,14 +214,52 @@ const lapPolyDist = (map, samples, px, py) => {
 	const totalCont = reach.samples.length - atWet;
 	assert.ok(wetCont >= Math.ceil(totalCont * 0.5), `the wave traverses the continuation: ${wetCont}/${totalCont} wet`);
 	// the continuation completed a lap and wrapped again: the growth passed lap 1
-	assert.ok(reach.wrapFed || reach.wrapDone, 'the continuation is still growing or settled');
+	assert.ok(RIVER.growState(reach, true).fed || RIVER.growState(reach, true).done, 'the continuation is still growing or settled');
 	led = WATER.ledgerReconcile(map, river);
-	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing wrap exports nothing off the map');
+	if (RIVER.growState(reach, true).fed) assert.equal(led.exported, 0, 'a growing wrap exports nothing off the map');
 	assert.ok(Math.abs(led.residual) < 1e-8, `traversing ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.refresh(map, reach, false);
 	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'turning wrap off removes the continuation');
+	assert.ok(reach.samples.every(s => s.shift === 0), 'turning wrap off restores the plain tile');
+	RIVER.WRAP_Y = false;
+}
+
+// the same bottom exit at the first end: reversed, the spring rides to the last station
+// and the continuation must be prepended behind the leading mouth — seam growth belongs
+// to whichever open end faces the seam, not to the tail
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.1;
+	map.wrapY = true;
+	map.heights.fill(0);
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const reach = river.reaches[0];
+	const head = reach.samples[0];
+	const mouth = reach.samples[reach.samples.length - 1];
+	const n0 = reach.samples.length;
+	WATER.seedSediment(river);
+	WATER.ledgerStart(map, river);
+	RIVER.reverseReach(reach);
+	RIVER.refresh(map, reach, false);
+	assert.equal(reach.samples[reach.samples.length - 1], head, 'the spring rides to the last station');
+	assert.equal(reach.samples[0], mouth, 'the old mouth leads the reach now');
+	assert.equal(RIVER.sourceIndex(reach), reach.samples.length - 1, 'the spring is read at the far end');
+	run(map, river, 900);
+	assert.ok(reach.samples.length > n0, 'first-end growth adds stations');
+	assert.ok(reach.samples[0].y >= map.ny, 'the continuation is prepended one lap down');
+	assert.equal(reach.samples[reach.samples.length - 1], head, 'the spring station is still the last station');
+	assert.equal(RIVER.sourceIndex(reach), reach.samples.length - 1, 'growth behind the mouth never moves the source');
+	assert.ok(RIVER.growState(reach, false).fed || RIVER.growState(reach, false).done, 'the first-end continuation is growing or settled');
+	let led = WATER.ledgerReconcile(map, river);
+	if (RIVER.growState(reach, false).fed) assert.equal(led.exported, 0, 'a growing first-end wrap exports nothing off the map');
+	assert.ok(Math.abs(led.residual) < 1e-8, `first-end ledger closes: ${led.residual}`);
+	map.wrapY = false;
+	RIVER.ensureWrap(map, river);
+	RIVER.refresh(map, reach, false);
+	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'turning wrap off removes the prepended continuation');
+	assert.equal(reach.samples.find(s => s.inlet), head, 'the body survives the strip with its spring');
 	assert.ok(reach.samples.every(s => s.shift === 0), 'turning wrap off restores the plain tile');
 	RIVER.WRAP_Y = false;
 }
@@ -238,7 +276,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
-	assert.ok(reach.wrapFed && reach.wrapPath, 'the long route is stored');
+	assert.ok(RIVER.growState(reach, true).fed && RIVER.growState(reach, true).path, 'the long route is stored');
 	let grew = 0;
 	let lead = 0;
 	for (let t = 0; t < 900; t++) {
@@ -247,12 +285,12 @@ const lapPolyDist = (map, samples, px, py) => {
 		if (at < 0) continue;
 		grew++;
 		const tail = reach.samples.length - 1;
-		const front = RIVER.wrapFront(reach);
-		if (front >= at && reach.wrapFed) lead = Math.max(lead, tail - front);
+		const front = RIVER.wrapFront(reach, true);
+		if (front >= at && RIVER.growState(reach, true).fed) lead = Math.max(lead, tail - front);
 	}
 	assert.ok(grew > 0, 'the continuation grows during the run');
 	assert.ok(lead <= RIVER.WRAP_LEAD + 4, `the dig stays a lead ahead of the water: ${lead}`);
-	if (reach.wrapFed) assert.ok(WATER.ledgerReconcile(map, river).exported === 0, 'a growing long route exports nothing');
+	if (RIVER.growState(reach, true).fed) assert.ok(WATER.ledgerReconcile(map, river).exported === 0, 'a growing long route exports nothing');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -272,11 +310,11 @@ const lapPolyDist = (map, samples, px, py) => {
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
-	const path = reach.wrapPath;
+	const path = RIVER.growState(reach, true).path;
 	const rimCell = path.find(c => ((c / map.nx) | 0) === 2);
 	assert.ok(rimCell !== undefined, 'the route crosses the rim row');
 	assert.ok(MAP.ground(map, rimCell) < 0.3, `the rim is dug through: ${MAP.ground(map, rimCell).toFixed(4)}`);
-	for (let k = 1; k < reach.wrapJoin; k++) {
+	for (let k = 1; k < RIVER.growState(reach, true).join; k++) {
 		assert.ok(MAP.ground(map, path[k]) <= MAP.ground(map, path[k - 1]) + 1e-6, `the dug bed never rises along the route at ${k}`);
 	}
 	const rimStations = [];
@@ -287,7 +325,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(rimStations.every(s => s.qBase === 0 && s.speed === 0), 'no water at the rim before the wave arrives');
 	run(map, river, 900);
 	assert.ok(rimStations.every(s => s.qBase > 0), 'the wave carries the water through the dug rim');
-	if (reach.wrapFed) assert.equal(WATER.ledgerReconcile(map, river).exported, 0, 'a growing rim crossing exports nothing');
+	if (RIVER.growState(reach, true).fed) assert.equal(WATER.ledgerReconcile(map, river).exported, 0, 'a growing rim crossing exports nothing');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
 	RIVER.WRAP_Y = false;
@@ -327,7 +365,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	// a reach born after the route was stored renumbers the array: the host must be
 	// resolved as the object it is when the continuation actually meets it, not by
 	// the index the route recorded
-	assert.equal(reach.wrapHostReach, host, 'the route aimed at the host reach object');
+	assert.equal(RIVER.growState(reach, true).hostReach, host, 'the route aimed at the host reach object');
 	const dummy = { samples: [RIVER.section(0.5, 0.5), RIVER.section(2.5, 0.5)], roughness: RIVER.ROUGHNESS, discharge: 0 };
 	river.reaches.unshift(dummy);
 	// no buildWrap: the continuation grows ahead of the arriving wave, and the host
@@ -339,7 +377,7 @@ const lapPolyDist = (map, samples, px, py) => {
 		if (!formed) assert.ok(host.samples.every(s => s.qBase === 0), 'the host stays dry while the wave is in transit');
 	}
 	assert.ok(formed, 'the continuation docks into the reached curve');
-	assert.equal(reach.wrapDone, true, 'a docked route is settled');
+	assert.equal(RIVER.growState(reach, true).done, true, 'a docked route is settled');
 	FLOWGRAPH.route(map, river);
 	const landing = FLOWGRAPH.landingStation(host.samples, reach.samples[reach.samples.length - 1]);
 	const dockTail = reach.samples[reach.samples.length - 1];
@@ -383,10 +421,10 @@ const lapPolyDist = (map, samples, px, py) => {
 		piece = river.reaches.find(r => r.cutFirst && !r.cutLast && !r.closed) || piece;
 		if (!piece || river.reaches.indexOf(piece) < 0) continue;
 		const tailY = piece.samples[piece.samples.length - 1].y;
-		if (piece.wrapFed || tailY >= map.ny - 1 - 1e-9) grew = true;
+		if (RIVER.growState(piece, true).fed || tailY >= map.ny - 1 - 1e-9) grew = true;
 	}
 	assert.ok(piece, 'the cross cut leaves a downstream piece with a cut head and a free tail');
-	assert.ok(RIVER.openMouth(map, piece), 'a cut head does not stop the free tail from growing');
+	assert.ok(RIVER.endFacts(map, piece, true).kind === 'pool' && piece.samples.length >= 2, 'a cut head does not stop the free tail from growing');
 	assert.ok(grew, 'the downstream piece grows downhill like any water end');
 	run(map, river, 300);
 	// topology resolution may replace the reach object; follow the live cut piece, and
@@ -445,7 +483,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	const mouth = reach.samples[reach.samples.length - 1];
 	assert.ok(head.y > 1, 'fixture source sits below the top row');
 	assert.ok(Math.abs(mouth.x - head.x) > 1, 'fixture catches a horizontal seam jump');
-	assert.ok(RIVER.seamExit(map, reach), 'fixture mouth leaves the bottom of the canvas');
+	assert.ok(RIVER.endFacts(map, reach, true).seam, 'fixture mouth leaves the bottom of the canvas');
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
@@ -463,7 +501,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	const wet = reach.samples.slice(at).filter(s => s.qBase > 0.3 * reach.discharge);
 	assert.ok(wet.length > 1, 'the wave fills the meandering continuation');
 	const led = WATER.ledgerReconcile(map, river);
-	if (reach.wrapFed) assert.equal(led.exported, 0, 'a growing meandering mouth exports nothing');
+	if (RIVER.growState(reach, true).fed) assert.equal(led.exported, 0, 'a growing meandering mouth exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-6, `meandering ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -524,7 +562,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
 	RIVER.refresh(map, reach, false);
-	assert.ok(reach.wrapFed || reach.wrapDone, 'fixture starts wrapped');
+	assert.ok(RIVER.growState(reach, true).fed || RIVER.growState(reach, true).done, 'fixture starts wrapped');
 	const at = seamIndex(map, reach);
 	assert.ok(at > 0, 'fixture has continuation stations');
 	for (let i = 0; i < reach.samples.length; i++) reach.samples[i].load = 0.1 + i * 0.01;
@@ -557,12 +595,12 @@ for (const seed of [3, 8]) {
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
 	RIVER.refresh(map, reach, false);
-	assert.ok(reach.wrapFed || reach.wrapDone, 'random crossing starts wrapped');
+	assert.ok(RIVER.growState(reach, true).fed || RIVER.growState(reach, true).done, 'random crossing starts wrapped');
 	const at = seamIndex(map, reach);
 	assert.ok(at > 0, 'random crossing has a continuation');
 	for (let i = 1; i < reach.samples.length; i++) assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-9, 'random seam never rises');
 	assert.ok(reach.samples[at].wl <= reach.samples[at - 1].wl - MAP.rowStep(map) + 1e-6, 'random next lap enters a row below the mouth');
-	assert.ok(reach.wrapFed || reach.wrapDone, 'the random crossing remains wrapped');
+	assert.ok(RIVER.growState(reach, true).fed || RIVER.growState(reach, true).done, 'the random crossing remains wrapped');
 	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'random crossing closes the ledger');
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
@@ -638,9 +676,9 @@ for (const seed of [3, 8]) {
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
 	let t = 0;
-	while (t < 1500 && !reach.wrapDone) { run(map, river, 1); t++; }
-	assert.ok(reach.wrapDone, 'the continuation settles');
-	assert.equal(reach.wrapHandX, undefined, 'no hand-off field exists on a settled continuation');
+	while (t < 1500 && !RIVER.growState(reach, true).done) { run(map, river, 1); t++; }
+	assert.ok(RIVER.growState(reach, true).done, 'the continuation settles');
+	assert.equal(RIVER.growState(reach, true).handX, undefined, 'no hand-off field exists on a settled continuation');
 	const tail = reach.samples[reach.samples.length - 1];
 	const before = { x: tail.x, y: tail.y };
 	RIVER.refreshWrapMetrics(map, reach);
@@ -687,17 +725,17 @@ for (const seed of [3, 8]) {
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
-	assert.ok(reach.wrapFed, 'the pit mouth stores a route with pit jumps on');
-	assert.equal(reach.wrapDig, true, 'the route records the rule it was walked under');
-	const jumpRoute = reach.wrapJoin;
+	assert.ok(RIVER.growState(reach, true).fed, 'the pit mouth stores a route with pit jumps on');
+	assert.equal(RIVER.growState(reach, true).dig, true, 'the route records the rule it was walked under');
+	const jumpRoute = RIVER.growState(reach, true).join;
 	assert.ok(jumpRoute > 10, `the pit-jumping walk runs to the edge: ${jumpRoute}`);
 	BED.digToLower = false;
-	RIVER.growWrap(map, river, reach, true);
-	assert.equal(reach.wrapDig, false, 'the toggle re-traces the route under the rule in force');
-	assert.ok(reach.wrapJoin < jumpRoute, `the re-traced walk is not the old one: ${reach.wrapJoin} of ${jumpRoute} cells`);
-	assert.equal(reach.wrapStalled, true, 'the re-traced walk stopped at the pit');
+	RIVER.growWrap(map, river, reach, true, true);
+	assert.equal(RIVER.growState(reach, true).dig, false, 'the toggle re-traces the route under the rule in force');
+	assert.ok(RIVER.growState(reach, true).join < jumpRoute, `the re-traced walk is not the old one: ${RIVER.growState(reach, true).join} of ${jumpRoute} cells`);
+	assert.equal(RIVER.growState(reach, true).stalled, true, 'the re-traced walk stopped at the pit');
 	run(map, river, 200);
-	assert.ok(reach.wrapDone, 'a walk that cannot pass the pit settles');
+	assert.ok(RIVER.growState(reach, true).done, 'a walk that cannot pass the pit settles');
 	const pitTail = reach.samples[reach.samples.length - 1];
 	assert.ok(Math.round(pitTail.y) < map.ny >> 1, `the settled tail stays at the pit, not the edge: y=${pitTail.y.toFixed(1)}`);
 	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'the toggle keeps the ledger closed');
@@ -718,17 +756,17 @@ for (const seed of [3, 8]) {
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
-	reach.wrapFed = false;
-	reach.wrapDone = false;
-	RIVER.startGrow(map, river, reach);
-	assert.equal(reach.wrapSign, 1, 'the route records the ramp it was traced on');
-	assert.equal(reach.wrapSeam, false, 'a mouth away from the downhill edge grows in-frame');
+	RIVER.growState(reach, true).fed = false;
+	RIVER.growState(reach, true).done = false;
+	RIVER.growFrom(map, river, reach, true);
+	assert.equal(RIVER.growState(reach, true).sign, 1, 'the route records the ramp it was traced on');
+	assert.equal(RIVER.growState(reach, true).seam, false, 'a mouth away from the downhill edge grows in-frame');
 	map.tilt = -0.2;
 	RIVER.refresh(map, reach, false);
-	RIVER.growWrap(map, river, reach, false);
+	RIVER.growWrap(map, river, reach, true);
 	assert.equal(MAP.lapSign(map), -1, 'the flipped tile runs the other way');
-	assert.equal(reach.wrapSign, -1, 'the stored route is re-traced under the live ramp');
-	assert.equal(reach.wrapSeam, true, 're-traced growth leaves through the edge the ramp now points at');
+	assert.equal(RIVER.growState(reach, true).sign, -1, 'the stored route is re-traced under the live ramp');
+	assert.equal(RIVER.growState(reach, true).seam, true, 're-traced growth leaves through the edge the ramp now points at');
 	assert.ok(Math.abs(WATER.ledgerReconcile(map, river).residual) < 1e-8, 'the re-trace closes the ledger');
 	RIVER.WRAP_Y = false;
 }
@@ -858,13 +896,13 @@ for (const seed of [3, 8]) {
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	run(map, river, 120);
-	assert.ok(reach.wrapDone && !reach.wrapFed, 'pit tail settled with digging off');
+	assert.ok(RIVER.growState(reach, true).done && !RIVER.growState(reach, true).fed, 'pit tail settled with digging off');
 	const n = reach.samples.length;
 	run(map, river, 100);
 	assert.equal(reach.samples.length, n, 'settled tail does not re-trace without a reason');
 	RIVER.setReachQ(map, reach, reach.discharge * 3);
 	run(map, river, 2);
-	close(reach.wrapSettleQ, reach.discharge, 'raised discharge re-arms the settled tail');
+	close(RIVER.growState(reach, true).settleQ, reach.discharge, 'raised discharge re-arms the settled tail');
 	BED.digToLower = true;
 	run(map, river, 300);
 	assert.ok(reach.samples[reach.samples.length - 1].y > 10, 'the re-armed tail grows out once digging is on');
@@ -893,7 +931,7 @@ for (const seed of [3, 8]) {
 		wet(tiny.samples);
 		river.reaches.push(tiny);
 		RIVER.ensureWrap(map, river);
-		assert.ok(tiny.wrapDone && !tiny.wrapFed, 'short leftover settles instead of growing a stub');
+		assert.ok(RIVER.growState(tiny, true).done && !RIVER.growState(tiny, true).fed, 'short leftover settles instead of growing a stub');
 		run(map, river, 800);
 		assert.equal(tiny.samples.length, 2, 'short leftover never grew');
 		const led = WATER.ledgerReconcile(map, river);
