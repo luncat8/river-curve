@@ -56,7 +56,7 @@ getObj().data().action()
 	bed.js     — owns the connection-map minimum path, the monotone initial channel dig and the geometric scene path builders (cross, rings). edit for path search rules, grade floor, channel band width, scene shapes.
 	curve.js   — owns one curve's section series, signed curvature, tangents/normals, curvature lag and bend gain. edit for arc-length grid, curvature/lag formulas, resampling.
 	flow_levels.js — owns node levels of the central-line flow graph: Manning resistance over the heightmap, Newton solve. edit for channel resistance, solver limits.
-	flow_graph.js — owns the water split between connected central-line reaches: junction graph, downhill sweep, steady shares and mouth divert fractions on reaches (never station discharge — amount rides `vol`). edit for junction rules, which curves can carry water.
+	flow_graph.js — owns the water split between connected central-line reaches: junction graph, seam pairs (ring continuations, never level edges), downhill sweep, steady shares and mouth divert fractions on reaches (never station discharge — amount rides `vol`). edit for junction rules, seam boundaries, which curves can carry water.
 	water.js   — owns the step pipeline, stored-amount transport (`advectVolume`) and the water ledger, erosion/deposition and centerline migration. edit for step order, hydraulics, amount delivery at ends, shore rates.
 	mode.js    — owns active solver mode selection and adapter dispatch. edit for the mode catalog and mode-step routing.
 	shores.js  — owns shores as closed directed loops (water on the left): node pool, contour seed, contact/reconnect, crossing repair, spacing, loop cleanup. edit for contact rules, spacing band, seeding.

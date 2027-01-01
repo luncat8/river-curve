@@ -338,6 +338,42 @@ const solved = (map, reaches, label) => {
 	console.log(`ok   sediment splits with the water (${load.toFixed(3)} of the load, ${water.toFixed(3)} of the water)`);
 }
 
+// a lifted ring is a seam pair: no union, no level edge, no invented drain
+{
+	const map = MAP.create(0.05, 16, 32);
+	map.tilt = 0.2;
+	map.wrapY = true;
+	map.heights.fill(0);
+	const column = (y0, y1, extra) => {
+		const samples = [];
+		for (let y = y0; y <= y1; y++) samples.push(Object.assign(RIVER.section(8, y), { d: RIVER.DEPTH, w: 4, wRef: 4 }));
+		return { samples, roughness: RIVER.ROUGHNESS, discharge: 0, closed: false, dock: null, ...extra };
+	};
+	const stem = column(4, 20, { discharge: Q, dock: docked(-1, 1) });
+	const loop = column(20, 36, { closed: true, dock: docked(0, 0) });
+	const river = ready(map, [stem, loop]);
+	// a closed loop across the seam still carries the spring to its own tail
+	assert.equal(RIVER.endFacts(map, loop, true).kind, 'ring', 'a lifted closed reach is a ring');
+	assert.ok(WATER.endTarget(map, river, loop, true), 'the ring tail resolves its paired station');
+	FLOWGRAPH.route(map, river);
+	FLOWGRAPH.route(map, river);
+	const G = FLOWGRAPH;
+	assert.equal(G.seamCount, 1, 'one seam pair');
+	const tail = G.seamTail[0];
+	const head = G.seamHead[0];
+	assert.equal(tail, G.nodeAt[G.base[1] + loop.samples.length - 1], 'the tail is the ring end one lap down');
+	assert.equal(head, G.nodeAt[G.base[1]], 'the head is the paired station one lap home');
+	assert.notEqual(tail, head, 'tail and head are never unioned');
+	assert.equal(G.edges, 2, 'one edge per reach, no level edge across the seam');
+	assert.equal(G.hasCycle, false, 'no level cycle');
+	assert.equal(G.outlet[tail], 1, 'the tail is the recovery boundary');
+	for (let v = 0; v < G.nodes; v++) assert.equal(G.drains[v], 0, `node ${v} has no pinned drain`);
+	near(G.carried[1], Q, 1e-12, 'the whole spring reaches the tail');
+	consistent(river, 'seam pair');
+	balance(river, 'seam pair');
+	console.log('ok   a lifted ring is a seam pair, not a level edge or an invented drain');
+}
+
 // random curves on random ground: the balance is exact even where the solve is not
 {
 	let seed = 11;

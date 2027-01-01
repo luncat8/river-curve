@@ -76,6 +76,15 @@ for (const reach of river.reaches) {
 	}
 }
 
+const G = FLOWGRAPH;
+assert.ok(G.seamCount > 0, 'the wrapped scene registers its ring as a seam pair');
+for (let k = 0; k < G.seamCount; k++) {
+	const tail = G.seamTail[k];
+	assert.notEqual(tail, G.seamHead[k], 'seam endpoints are not unioned');
+	assert.equal(G.outlet[tail], 1, 'the seam tail is a recovery boundary');
+	assert.equal(G.drains[tail], 0, 'no pinned drain at the seam tail');
+}
+
 const led = WATER.ledgerReconcile(map, river);
 assert.ok(Math.abs(led.residual) < 1e-6, `sediment ledger closes: ${led.residual}`);
 

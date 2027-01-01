@@ -47,6 +47,10 @@ const FLOWGRAPH = {
 	nodeShift: null,
 	shiftA: null,
 	shiftB: null,
+	// ring continuations across the seam: tail node -> paired head node, never an edge
+	seamTail: null,
+	seamHead: null,
+	seamCount: 0,
 	hasCycle: false,
 	flow: null,
 	carried: null,
@@ -101,6 +105,7 @@ const FLOWGRAPH = {
 		if (!this.build(map, reaches)) return river;
 		this.connect();
 		if (this.total > 0) FLOWLEVELS.solve(this);
+		for (let k = 0; k < this.seamCount; k++) this.drains[this.seamTail[k]] = 0;
 		this.orient(reaches);
 		this.sweep(reaches);
 		for (let e = 0; e < this.edges; e++) this.steady[e] = Math.abs(this.carried[e]);
@@ -125,7 +130,7 @@ const FLOWGRAPH = {
 		if (!this.level || this.level.length < nodes) {
 			const n = nodes * 2;
 			for (const key of ['level', 'spring', 'inflow', 'held', 'nodeShift', 'outTotal']) this[key] = new Float64Array(n);
-			for (const key of ['degree', 'order']) this[key] = new Int32Array(n);
+			for (const key of ['degree', 'order', 'seamTail', 'seamHead']) this[key] = new Int32Array(n);
 			for (const key of ['outlet', 'drains', 'live']) this[key] = new Uint8Array(n);
 		}
 		if (this.flow && this.flow.length >= edges) return;
@@ -257,6 +262,7 @@ const FLOWGRAPH = {
 			this.edges = 0;
 			this.total = 0;
 			this.lost = 0;
+			this.seamCount = 0;
 			return false;
 		}
 		this.grow(total, reaches.length);
@@ -283,7 +289,7 @@ const FLOWGRAPH = {
 					firstHost >= 0 && this.dockJoinable(map, reaches, r, 0, firstHost) ? firstHost : -1,
 					lastHost >= 0 && this.dockJoinable(map, reaches, r, mine.length - 1, lastHost) ? lastHost : -1);
 			}
-			// a periodic wrap loop on the same Y lap connects its tail back to its head
+			// a periodic loop on the same Y lap is a level edge; one lap down is a seam pair
 			if (RIVER.isPeriodicLoop(map, reaches[r])) {
 				const s = reaches[r].samples;
 				if (!map.wrapY || MAP.lapOf(map, s[0].y) === MAP.lapOf(map, s[s.length - 1].y)) {
@@ -291,8 +297,8 @@ const FLOWGRAPH = {
 					const tail = base[r] + s.length - 1;
 					nodeAt[mine] = nodeAt[tail] = 0;
 					root[this.find(tail)] = this.find(mine);
-					touched[r] = 1;
 				}
+				touched[r] = 1;
 			}
 		}
 		this.stations = total;
@@ -330,7 +336,38 @@ const FLOWGRAPH = {
 		this.total = 0;
 		this.hasCycle = false;
 		for (let r = 0; r < reaches.length; r++) if (touched[r]) this.addReach(map, reaches, reaches[r], r);
+		this.seams(map, reaches);
 		return true;
+	},
+
+	// A ring end leaves this lap at its tail and re-enters at a paired station one lap down.
+	// The pair is a continuation, not a level edge: the ramp hands the loop one lapDrop per
+	// lap, so no level assignment satisfies both head loss and the closure. Water crosses by
+	// amount transport (WATER.endTarget); the graph only marks where it leaves and re-enters.
+	seams(map, reaches) {
+		const { base, nodeAt, touched, seamTail, seamHead } = this;
+		let count = 0;
+		for (let r = 0; r < reaches.length; r++) {
+			const reach = reaches[r];
+			if (!map.wrapY || !touched[r] || !RIVER.isRing(map, reach)) continue;
+			const s = reach.samples;
+			const n = s.length;
+			if (n < 2) continue;
+			const last = reach.ringAt ? RIVER.sourceIndex(reach) !== n - 1 : MAP.lapOf(map, s[n - 1].y) >= MAP.lapOf(map, s[0].y);
+			const tail = nodeAt[base[r] + (last ? n - 1 : 0)];
+			const target = reach.ringAt || s[last ? 0 : n - 1];
+			if (Math.abs(MAP.lapOf(map, s[last ? n - 1 : 0].y) - MAP.lapOf(map, target.y)) !== 1) continue;
+			let head = -1;
+			for (let h = 0; h < reaches.length && head < 0; h++) {
+				const i = reaches[h].samples.indexOf(target);
+				if (i >= 0) head = nodeAt[base[h] + i];
+			}
+			if (tail < 0 || head < 0 || tail === head) continue;
+			seamTail[count] = tail;
+			seamHead[count] = head;
+			count++;
+		}
+		this.seamCount = count;
 	},
 
 	addReach(map, reaches, reach, r) {
@@ -425,7 +462,7 @@ const FLOWGRAPH = {
 	// ---- which edges can carry water
 
 	connect() {
-		const { nodes, edges, a, b, spring, outlet, live, active, level, z, base, reachOf, i0, i1, degree } = this;
+		const { nodes, edges, a, b, spring, outlet, drains, live, active, level, z, base, reachOf, i0, i1, degree } = this;
 		for (let v = 0; v < nodes; v++) live[v] = spring[v] > 0 ? 1 : 0;
 		this.spread();
 		for (let v = 0; v < nodes; v++) degree[v] = 0;
@@ -439,6 +476,13 @@ const FLOWGRAPH = {
 			if (Number.isNaN(level[b[e]])) level[b[e]] = z[g + i1[e]] + this.shiftB[e] + RIVER.DEPTH;
 		}
 		for (let v = 0; v < nodes; v++) if (Number.isNaN(level[v])) level[v] = 0;
+		// the seam tail is where water leaves this lap; an outlet without a pinned drain.
+		// openBasins then sees the component already has a way out and invents none.
+		for (let k = 0; k < this.seamCount; k++) {
+			const tail = this.seamTail[k];
+			outlet[tail] = 1;
+			drains[tail] = 0;
+		}
 		this.openBasins();
 		// a dead end carries nothing
 		for (let changed = true; changed;) {
