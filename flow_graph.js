@@ -8,8 +8,6 @@ const FLOWGRAPH = {
 	SLOW: 1e-3,
 	MIN_BED: 1e-3,
 	MIN_SPAN: 0.25,
-	// a mouth keeps its landing station until another is nearer by this many cells
-	HOLD: 0.5,
 
 	stations: 0,
 	nodes: 0,
@@ -99,6 +97,9 @@ const FLOWGRAPH = {
 			reaches[r].routed = reaches[r].routeQ !== undefined;
 			reaches[r].routeQ = undefined;
 			reaches[r].tailIn = 0;
+			reaches[r].backFirst = false;
+			reaches[r].backLast = false;
+			if (reaches[r].take) reaches[r].take.fill(-1);
 			const list = reaches[r].samples;
 			for (let i = 0; i < list.length; i++) list[i].pin = list[i].back = false;
 		}
@@ -147,105 +148,36 @@ const FLOWGRAPH = {
 		return i;
 	},
 
-	// Station of the host an end sits on. Being docked is the topology's word, so distance does not matter.
-	landing(host, s) {
-		let best = Infinity;
-		let at = 0;
-		const wm = this.wrapMap;
-		for (let i = 0; i + 1 < host.length; i++) {
-			const p = host[i];
-			let dx = host[i + 1].x - p.x;
-			let dy = host[i + 1].y - p.y;
-			let sx = s.x - p.x;
-			let sy = s.y - p.y;
-			if (wm) { dx = MAP.deltaX(wm, dx); sx = MAP.deltaX(wm, sx); }
-			const len2 = dx * dx + dy * dy;
-			const t = len2 > 0 ? Math.max(0, Math.min(1, (sx * dx + sy * dy) / len2)) : 0;
-			const ex = dx * t - sx;
-			const ey = dy * t - sy;
-			const d = ex * ex + ey * ey;
-			if (d < best) {
-				best = d;
-				at = i + t;
-			}
-		}
-		return at;
+	// A dock is a real split of its host: the mouth's end station IS the host's junction
+	// station, so the two are one node by identity and no landing is projected per step.
+	// The host index is the mouth end's own place in the host's station set.
+	hostAt(host, s) {
+		return host.samples.indexOf(s);
 	},
 
-	// That place as a station, kept from the step before while it still fits.
-	landingStation(host, s) {
-		return this.settleAt(host, s, this.landing(host, s));
-	},
-
-	settleAt(host, s, at) {
-		let to = Math.round(at);
-		const wm = this.wrapMap;
-		const dxOf = v => wm ? MAP.deltaX(wm, v) : v;
-		const reach = Math.hypot(dxOf(host[to].x - s.x), host[to].y - s.y) + this.HOLD;
-		for (let i = Math.max(0, to - 2); i <= to + 2 && i < host.length; i++) {
-			if (host[i] === s.land && Math.hypot(dxOf(host[i].x - s.x), host[i].y - s.y) <= reach) to = i;
-		}
-		s.land = host[to];
-		return to;
+	// A mouth end welded to a host station is a junction to flow through; a cross-lap
+	// dock is this lap's boundary exit and never joins (it would close a circulation that
+	// gains one lapDrop per lap). Sharing the station object is the whole test.
+	joined(reaches, r, endIdx, hostIdx) {
+		if (hostIdx < 0) return false;
+		return this.hostAt(reaches[hostIdx], reaches[r].samples[endIdx]) >= 0;
 	},
 
 	dock(reaches, r, first, last) {
 		const { base, root, nodeAt, touched } = this;
 		const list = reaches[r].samples;
-		// a pinned dock joins at its pinned station: the identity the weld recorded, not
-		// whichever passage a geometric landing happens to prefer this step
-		let f = first >= 0 && list[0].dockAt ? reaches[first].samples.indexOf(list[0].dockAt) : -1;
-		let l = last >= 0 && list[list.length - 1].dockAt ? reaches[last].samples.indexOf(list[list.length - 1].dockAt) : -1;
-		const atF = f >= 0 ? f : first >= 0 ? this.landing(reaches[first].samples, list[0]) : -1;
-		const atL = l >= 0 ? l : last >= 0 ? this.landing(reaches[last].samples, list[list.length - 1]) : -1;
-		if (f < 0 && first >= 0) f = this.settleAt(reaches[first].samples, list[0], atF);
-		if (l < 0 && last >= 0) l = this.settleAt(reaches[last].samples, list[list.length - 1], atL);
-		if (f >= 0 && list[0].dockAt) list[0].land = reaches[first].samples[f];
-		if (l >= 0 && list[list.length - 1].dockAt) list[list.length - 1].land = reaches[last].samples[l];
-		// both mouths at one station still leave a way past each other along the host
-		if (first >= 0 && first === last && f === l && reaches[first].samples.length > 1) {
-			const top = reaches[first].samples.length - 1;
-			const lower = atF <= atL;
-			const side = (lower ? l : f) < top ? 1 : -1;
-			if (lower) l += side;
-			else f += side;
-		}
+		const lastIdx = list.length - 1;
 		for (let end = 0; end < 2; end++) {
 			const host = end ? last : first;
 			if (host < 0) continue;
-			const mine = base[r] + (end ? list.length - 1 : 0);
-			const theirs = base[host] + (end ? l : f);
-			nodeAt[mine] = nodeAt[theirs] = 0;
-			root[this.find(mine)] = this.find(theirs);
+			const theirs = this.hostAt(reaches[host], list[end ? lastIdx : 0]);
+			if (theirs < 0) continue;
+			const mine = base[r] + (end ? lastIdx : 0);
+			const at = base[host] + theirs;
+			nodeAt[mine] = nodeAt[at] = 0;
+			root[this.find(mine)] = this.find(at);
 			touched[r] = touched[host] = 1;
 		}
-	},
-
-	sameLap(map, reaches, r, endIdx, hostIdx) {
-		if (hostIdx < 0 || !map.wrapY) return true;
-		const end = reaches[r].samples[endIdx];
-		if (end.dockAt) return MAP.lapOf(map, end.y) === MAP.lapOf(map, end.dockAt.y);
-		const hs = reaches[hostIdx].samples;
-		const at = this.landing(hs, end);
-		const li = this.settleAt(hs, end, at);
-		if (li < 0 || li >= hs.length) return true;
-		return MAP.lapOf(map, end.y) === MAP.lapOf(map, hs[li].y);
-	},
-
-	// A dock joins the graph as a junction when it is a same-lap junction, or when a
-	// spring's pinned station is the very spot its mouth sits on, one lap apart: on the
-	// torus the two coincide and the per-edge lap shifts carry the junction. A cut piece
-	// docking across the lap is this lap's boundary exit, never a junction — joining it
-	// would close a circulation that gains a lapDrop every time around.
-	dockJoinable(map, reaches, r, endIdx, hostIdx) {
-		if (hostIdx < 0) return false;
-		if (this.sameLap(map, reaches, r, endIdx, hostIdx)) return true;
-		if (!this.isSpring(reaches[r])) return false;
-		const end = reaches[r].samples[endIdx];
-		if (!end.dockAt) return false;
-		const dx = MAP.deltaX(map, end.dockAt.x - end.x);
-		const dy = MAP.deltaY(map, end.dockAt.y - end.y);
-		return dx * dx + dy * dy <= RIVER.DOCK_R * RIVER.DOCK_R;
 	},
 
 	build(map, reaches) {
@@ -285,9 +217,7 @@ const FLOWGRAPH = {
 				// a docked reach enters the graph even when its dock is a boundary exit of
 				// its own lap rather than a junction, or its spring vanishes with the lap
 				if (firstHost >= 0 || lastHost >= 0) touched[r] = 1;
-				this.dock(reaches, r,
-					firstHost >= 0 && this.dockJoinable(map, reaches, r, 0, firstHost) ? firstHost : -1,
-					lastHost >= 0 && this.dockJoinable(map, reaches, r, mine.length - 1, lastHost) ? lastHost : -1);
+				this.dock(reaches, r, firstHost, lastHost);
 			}
 			// a periodic loop on the same Y lap is a level edge; one lap down is a seam pair
 			if (RIVER.isPeriodicLoop(map, reaches[r])) {
@@ -418,7 +348,7 @@ const FLOWGRAPH = {
 		const src = RIVER.sourceIndex(reach);
 		const outAt = src === n - 1 && n > 1 ? 0 : n - 1;
 		const dockO = this.host(reaches, r, outAt === 0 ? RIVER.dockFirst(reach.dock) : RIVER.dockLast(reach.dock));
-		if (dockO >= 0 && this.dockJoinable(map, reaches, r, outAt, dockO)) return;
+		if (this.joined(reaches, r, outAt, dockO)) return;
 		const v = nodeAt[g + outAt];
 		outlet[v] = 1;
 		if (!list[outAt].shut) drains[v] = 1;
@@ -661,17 +591,20 @@ const FLOWGRAPH = {
 				const last = i1[e] === list.length - 1;
 				if (back && last) reach.tailIn = q;
 				if (last) list[i1[e]].shut = this.isOutlet(reach) && !this.drains[b[e]];
-				list[i0[e]].level = level[a[e]] - this.shiftA[e];
-				list[i1[e]].level = level[b[e]] - this.shiftB[e];
-				// a mouth's divert fraction: this edge's share of everything leaving its node.
-				// A dry solve (all zero) leaves the last wet fractions standing, so a pulse in
-				// transit still splits as it did when the springs were live.
+				if (i0[e] === 0) reach.backFirst = back;
+				if (last) reach.backLast = back;
+				// a node the level solve never reached has no head to impose: writing it would
+				// hand a dry edge's -Infinity to a station another reach also holds (one vertex,
+				// one level), so the reach that does reach it keeps its value
+				const la = level[a[e]];
+				const lb = level[b[e]];
+				if (la > -Infinity) list[i0[e]].level = la - this.shiftA[e];
+				if (lb > -Infinity) list[i1[e]].level = lb - this.shiftB[e];
+				// the draw out of a junction: this edge's share of everything leaving its node.
+				// A dry solve (all zero) leaves the shares unset, so a pulse in transit still
+				// divides by conveyance as it did when the springs were live.
 				const up = back ? b[e] : a[e];
-				if (outTotal[up] > 0) {
-					const f = q / outTotal[up];
-					if (i0[e] === 0 && !back) list[0].divertFrac = f;
-					if (last && back) list[list.length - 1].divertFrac = f;
-				}
+				if (outTotal[up] > 0) RIVER.setTake(reach, back ? i1[e] : i0[e], q / outTotal[up]);
 				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
 					const s = list[i];
 					s.flow = flow[e];

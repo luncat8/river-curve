@@ -469,3 +469,26 @@ Two more rules from the same day:
   only sets a flag and redraws looks dead because nothing on screen can change without a rebuild.
   Rebuild, and make the rule own every path it claims — a preset shape or a drawn stroke that
   ignores the rule makes the switch look always-on.
+
+## A shared station is written by two reaches (2027-01-01)
+
+A dock that makes the mouth's end *be* the host station is one cross-section, but it is still two
+reaches' worth of per-step writes: `wl`, `level`, `slope`, `ds`, `nx/ny` are last-writer-wins, so a
+pond at a junction has no single waterline and `back` can flip on one side only. Two rules follow.
+
+- **One weld rule, or the dock drops.** `dockHold` keeps a dock only while the mouth's station is in
+  the host (or its link is). Any path that establishes a dock by `snapStation` + `setDock` without
+  the shared object (`freeMouths`, `reconnectRemnants`) loses it on the next
+  `releaseStaleJoints`, re-docks within `DOCK_R`, and the topology churns ~50 cuts per step until
+  the reach cap. Establish every dock with `RIVER.dockEnd` and nothing else.
+- **Share only one raw place.** `MAP.lapOf` is too coarse: two stations can be the same cell on the
+  torus a whole lap apart in raw coordinates. Pinning a split piece's end to a station a lap away
+  stretches the piece, `remesh` subdivides the stretch into ~60 stations, and the next grid reads
+  every one of them as a new neck. Test the folded-but-raw distance (`DOCK_R`) before sharing and
+  fall back to `linkFirst`/`linkLast`.
+- **Summing one reach's list counts a vertex twice.** `storedVolume`, `suspendedLoad`,
+  `absorbReach` and `cleanCut` all had to learn `WATER.stamp()`/`RIVER.markShared` identity
+  dedupe; a `+0.0177` phantom gain in `amountReconcile` is the signature of one.
+- **A cut loose piece is channel, not a shaving.** `detachCut`'s ring folded straight back by
+  `absorbDegenerate` rebuilds the neck it was cut from; a per-resolve `cutStamp` keeps the shaving
+  rule from firing on the piece it just made.

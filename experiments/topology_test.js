@@ -34,7 +34,17 @@ const mkReach = pts => {
 	return reach;
 };
 
-const mass = reaches => reaches.reduce((sum, r) => sum + RIVER.massOf(r.samples), 0);
+// one cross-section, one amount: a station two reaches both hold is counted once
+const mass = reaches => {
+	const seen = new Set();
+	let sum = 0;
+	for (const r of reaches) for (const s of r.samples) {
+		if (seen.has(s)) continue;
+		seen.add(s);
+		sum += RIVER.massOf([s]);
+	}
+	return sum;
+};
 
 // stations held by preserved remnant copies (geometry kept out of the live reaches)
 const remnantStations = river => (river.remnants || []).reduce((sum, r) => sum + r.samples.length, 0);
@@ -272,6 +282,8 @@ const assertSettled = (river, label) => {
 	ring.samples[4].joint = true;
 	ring.dock = { to: 0, first: true, last: true };
 	const river = { reaches: [main, ring] };
+	// a dock is one cross-section: both mouths become the main reach's own stations
+	RIVER.dockJoin(map, river);
 	RIVER.releaseStaleJoints(river);
 	assert.equal(main.samples[1].joint, true, 'docked target joint stays anchored');
 	assert.equal(main.samples[2].joint, true, 'docked target joint 2 stays anchored');
@@ -551,7 +563,7 @@ const assertSettled = (river, label) => {
 	const br = mkReach([[30, 20.4], [30, 26], [30, 32], [30, 39.5]]);
 	br.closed = true; br.discharge = 0;
 	const rv = { reaches: [r0, r1, br] };
-	RIVER.dockFollow(rv);
+	RIVER.dockJoin(map, rv);
 	RIVER.releaseStaleJoints(rv);
 	assert.equal(RIVER.dockFirst(br.dock), 0, 'bridge head docks to r0');
 	assert.equal(RIVER.dockLast(br.dock), 1, 'bridge tail docks to r1 independently');

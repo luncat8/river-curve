@@ -58,12 +58,7 @@ const WATER = {
 		const L = WATER.ledger;
 		L.terrain0 = MAP.total(map);
 		L.load0 = 0;
-		if (river) {
-			for (let r = 0; r < river.reaches.length; r++) {
-				const samples = river.reaches[r].samples;
-				for (let i = 0; i < samples.length; i++) L.load0 += samples[i].load;
-			}
-		}
+		if (river) L.load0 = WATER.suspendedLoad(river);
 		L.input = 0;
 		L.eroded = 0;
 		L.deposited = 0;
@@ -74,13 +69,51 @@ const WATER = {
 		return L;
 	},
 
+	// Every sum over stations counts a station once: a dock makes one cell that two reaches
+	// both hold, and the water in it is one cell's water.
+	tallyStamp: 0,
+	stamp() {
+		const stamp = ++WATER.tallyStamp;
+		if (stamp > 0x7ff00000) {
+			WATER.tallyStamp = 1;
+			return 1;
+		}
+		return stamp;
+	},
+
+	counted(s, stamp) {
+		if (s.tally === stamp) return false;
+		s.tally = stamp;
+		return true;
+	},
+
 	// stored water amount over all stations of all reaches (remnants carry none by design)
 	storedVolume(river) {
 		let sum = 0;
 		if (!river) return sum;
+		const stamp = WATER.stamp();
 		for (let r = 0; r < river.reaches.length; r++) {
 			const samples = river.reaches[r].samples;
-			for (let i = 0; i < samples.length; i++) sum += samples[i].vol || 0;
+			for (let i = 0; i < samples.length; i++) {
+				const s = samples[i];
+				if (!WATER.counted(s, stamp)) continue;
+				sum += s.vol || 0;
+			}
+		}
+		return sum;
+	},
+
+	// suspended sediment over all stations, once per station
+	suspendedLoad(river) {
+		let sum = 0;
+		const stamp = WATER.stamp();
+		for (let r = 0; r < river.reaches.length; r++) {
+			const samples = river.reaches[r].samples;
+			for (let i = 0; i < samples.length; i++) {
+				const s = samples[i];
+				if (!WATER.counted(s, stamp)) continue;
+				sum += s.load;
+			}
 		}
 		return sum;
 	},
@@ -115,11 +148,7 @@ const WATER = {
 	ledgerReconcile(map, river) {
 		const L = WATER.ledger;
 		const terrain = MAP.total(map);
-		let suspended = 0;
-		for (let r = 0; r < river.reaches.length; r++) {
-			const samples = river.reaches[r].samples;
-			for (let i = 0; i < samples.length; i++) suspended += samples[i].load;
-		}
+		const suspended = WATER.suspendedLoad(river);
 		const mass = terrain + suspended + L.pending + L.exported;
 		const residual = mass - L.terrain0 - L.load0 - L.input;
 		return {
@@ -157,6 +186,12 @@ const WATER = {
 		if (!maxRate) return 0;
 		const steps = Math.ceil(dt * maxRate / WATER.MAX_CFL);
 		const step = dt / steps;
+		// the sediment divides with the water: the same end directions and the same junction
+		// shares the amount transport uses, so a load leaving a vertex splits as it arrived
+		const backF = reach.backFirst === true;
+		const backL = reach.backLast === true;
+		const take = reach.take;
+		const takes = take && take.length >= n ? take : null;
 		let exported = 0;
 		for (let k = 0; k < steps; k++) {
 			// Reverse order prevents arrivals from departing again in this substep.
@@ -165,9 +200,15 @@ const WATER = {
 				const span = WATER.sectionLength(samples, i);
 				if (!a.load || !(a.ds > 0) || !(span > 0)) continue;
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
-				const mass = a.load * (Math.min(a.speed, WATER.FLOW_SPEED_CAP) * step / eff);
+				let frac = Math.min(a.speed, WATER.FLOW_SPEED_CAP) * step / eff;
+				if (takes) {
+					const share = takes[i];
+					if (share >= 0) frac *= share;
+				}
+				const mass = a.load * frac;
 				a.load -= mass;
-				if (a.back) samples[i > 0 ? i - 1 : 0].load += mass;
+				const back = i === 0 ? backF : i === n - 1 ? backL : a.back;
+				if (back) samples[i > 0 ? i - 1 : 0].load += mass;
 				else if (i + 1 < n) samples[i + 1].load += mass;
 				else exported += mass;
 			}
@@ -185,6 +226,9 @@ const WATER = {
 	// Where water leaving this end lands: a station object to receive it, null to pool at
 	// the end station, or 'exit' for the one genuine way out (a free tail at the sink row of
 	// a plain map). RIVER.endFacts names the case; resolving a station is WATER's business.
+	// A docked end on the same lap needs no target at all: its station *is* the host's
+	// junction station, so the water is already there. A docked end one lap away names the
+	// station it continues into, and the seam hands it across.
 	endTarget(map, river, reach, last) {
 		const samples = reach.samples;
 		const n = samples.length;
@@ -195,14 +239,7 @@ const WATER = {
 		if (kind === 'ring') return reach.ringAt || samples[last ? 0 : n - 1];
 		if (kind === 'exit') return 'exit';
 		if (kind !== 'link' || !river) return null;
-		const r = river.reaches.indexOf(reach);
-		const dock = reach.dock;
-		const hostIdx = dock ? (last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock)) : -1;
-		const host = hostIdx >= 0 && hostIdx < river.reaches.length && hostIdx !== r ? river.reaches[hostIdx] : null;
-		// a dock across the seam still lands on the host station folded home; the graph's
-		// same-lap rule frames steady levels, amount simply crosses at the meeting point
-		if (host && host.samples.length > 1) return host.samples[FLOWGRAPH.landingStation(host.samples, samples[last ? n - 1 : 0])];
-		return null;
+		return last ? reach.linkLast || null : reach.linkFirst || null;
 	},
 
 	// Finite-volume wave transport of stored amount: each station keeps vol, outflow is
@@ -244,14 +281,26 @@ const WATER = {
 		// design, so its standing water is stored, not stranded in a handover
 		const heldF = RIVER.endFacts(map, reach, false).kind === 'missing';
 		const heldL = RIVER.endFacts(map, reach, true).kind === 'missing';
+		// an end station can be a station another reach also holds, so the sign of travel and
+		// the share of a junction's outflow are read from this reach, never from the station
+		const backF = reach.backFirst === true;
+		const backL = reach.backLast === true;
+		const take = reach.take;
+		const takes = take && take.length >= n ? take : null;
 		for (let k = 0; k < steps; k++) {
 			for (let i = n - 1; i >= 0; i--) {
 				const a = samples[i];
 				if (!(a.vol > 0)) continue;
-				const back = a.back;
+				const back = i === 0 ? backF : i === n - 1 ? backL : a.back;
 				const span = WATER.sectionLength(samples, i);
 				const eff = span < WATER.MIN_SPAN ? WATER.MIN_SPAN : span;
+				// a junction divides its water by the solved shares, not by whichever arm the
+				// loop happens to reach first: each arm draws its own proportion of the vertex
 				let frac = cel[i] * step / eff;
+				if (takes) {
+					const share = takes[i];
+					if (share >= 0) frac *= share;
+				}
 				if (!(frac > 0)) continue;
 				if (frac > 1) frac = 1;
 				if (back && i === 0 && toF === null) { if (heldF) A.held += a.vol * frac; continue; }
@@ -305,60 +354,6 @@ const WATER = {
 			head.volLive = true;
 			WATER.amount.spring += amt;
 		}
-	},
-
-	// A docked mouth takes its graph share of what leaves its landing station this step:
-	// fraction = the mouth edge's solved share of the node's outflow (persisted by
-	// FLOWGRAPH.route while springs are live, standing while a pulse is in transit).
-	divertVolume(map, river, reach, dt) {
-		const dock = reach.dock;
-		const samples = reach.samples;
-		if (!dock || !river || samples.length < 2) return;
-		const head = samples[0];
-		const tail = samples[samples.length - 1];
-		const hf = RIVER.dockFirst(dock);
-		const hl = RIVER.dockLast(dock);
-		if (hf >= 0 && hf < river.reaches.length && !head.back && head.divertFrac > 0 && !WATER.handsOver(map, river, river.reaches[hf], head, true)) {
-			WATER.divertVol(river.reaches[hf], head, head.divertFrac, dt);
-		}
-		if (hl >= 0 && hl < river.reaches.length && tail.back && tail.divertFrac > 0 && !WATER.handsOver(map, river, river.reaches[hl], tail, false)) {
-			WATER.divertVol(river.reaches[hl], tail, tail.divertFrac, dt);
-		}
-	},
-
-	// A mouth that shares its host's end cross-section is that channel's continuation: the host's
-	// own transport carries the water across the seam (endTarget/deliverVolume for the amount,
-	// returnExports for the load). Diverting the mouth's graph share from that same station on
-	// top of the handover drains the node in one step — a full share emptied it outright — so the
-	// upstream stub runs dry, the downstream head swells, and every seam reads as a width step
-	// plus a bank blob. A mouth on an interior host station is a take-off and does divert.
-	// `outgoing` names the host end in question: the one water leaves from, or enters at.
-	handsOver(map, river, host, mouth, outgoing) {
-		if (!host || host.samples.length < 2 || !river || !mouth) return false;
-		const at = FLOWGRAPH.landingStation(host.samples, mouth);
-		const last = host.samples.length - 1;
-		if (at === last && outgoing) return WATER.endTarget(map, river, host, true) === mouth;
-		if (at === 0 && !outgoing) return WATER.endTarget(map, river, host, false) === mouth;
-		return false;
-	},
-
-	divertVol(host, mouth, frac, dt) {
-		if (!host || !(frac > 0) || !(dt > 0) || host.samples.length < 2) return;
-		const at = FLOWGRAPH.landingStation(host.samples, mouth);
-		const src = host.samples[at];
-		if (!src || !(src.vol > 0)) return;
-		const c = WATER.celerityAt(host, src, RIVER.reachSlope(host.samples));
-		const span = Math.max(WATER.sectionLength(host.samples, at), WATER.MIN_SPAN);
-		// Host transport will move fraction F of what remains this step, so the divert
-		// rate κ must satisfy κ/(κ+F·(1−κ)) = frac: κ = F·frac/(1−frac+F·frac), with F
-		// the compounded fraction transport would move. Plain frac·F would double-count
-		// the outflow and give the mouth only frac/(1+frac) of it.
-		const F = 1 - Math.exp(-c * dt / span);
-		let amt = src.vol * (F * frac / (1 - frac + F * frac));
-		if (!(amt > 0)) return;
-		if (amt > src.vol) amt = src.vol;
-		src.vol -= amt;
-		mouth.vol += amt;
 	},
 
 	// One section's validated sweep: budget meets local material plus one flow-column
@@ -698,11 +693,13 @@ const WATER = {
 		// station, the settled tail included, migrates with its neighbours
 		const growLast = reach.growLast;
 		const growingTip = !!(growLast && growLast.fed);
+		// a docked tail is the host's own station: moving it would move the host's vertex
+		const dockedTail = RIVER.dockLast(reach.dock) >= 0;
 		for (let i = 0; i < n; i++) {
 			const sample = samples[i];
-			// the growing tip stays anchored to its route; once the route is complete
-			// the tail migrates with its neighbours (dockFollow keeps it on the line it joined)
-			if (i === source || i === 0 || (i === n - 1 && growingTip)) continue;
+			// the growing tip stays anchored to its route, and a docked tail is the vertex it
+			// joined; every other station migrates with its neighbours
+			if (i === source || i === 0 || (i === n - 1 && (growingTip || dockedTail))) continue;
 			let dx = sample.nx * disp[i] * gain;
 			let dy = sample.ny * disp[i] * gain;
 			const len = Math.sqrt(dx * dx + dy * dy);
@@ -882,7 +879,6 @@ const WATER = {
 		LAW.updateReach(reach);
 		const exported = WATER.advectReach(reach, dt);
 		out.exported = exported;
-		reach.lastExport = exported;
 		const spring = FLOWGRAPH.isSpring(reach);
 		if (spring) WATER.sourceInput(reach, dt, opts.recycle, WATER.ledger);
 		// the section mass is updated on the pre-move grid above; the centerline then moves and the arc
@@ -893,26 +889,15 @@ const WATER = {
 		const L = WATER.ledger;
 		L.eroded += out.eroded;
 		L.deposited += out.deposited;
-		// a docked end drains into the reach it sits on (returnExports), so only a free end
-		// loses sediment. A wrap tail is never a map exit: mid-growth its load waits at the
-		// tip, a closed lap returns it to the source with the water, a dock hands it over
-		const dockedLast = reach.dock && RIVER.dockLast(reach.dock) >= 0;
-		// a ring piece's tail lands on a shared contact station, so what it lets out returns
-		// there (returnExports) instead of leaving the map
-		const ringed = !!reach.ringAt;
-		// a closed circuit has no outflow to hand to: endTarget pools its amount at the tail,
-		// so the sediment that travelled with the water settles there too instead of leaving
-		const pooling = !!reach.closed && !dockedLast && !ringed;
-		let lost = (dockedLast || ringed || pooling) ? 0 : exported;
-		if (pooling && exported > 0) reach.samples[reach.samples.length - 1].load += exported;
-		// a free tail short of a world edge is never a map exit: its load waits at the
-		// tip until the channel below it exists (growing, stalled in a pit, or settled)
-		if (lost > 0 && RIVER.endFacts(map, reach, true).kind === 'pool') {
-			reach.samples[reach.samples.length - 1].load += lost;
-			lost = 0;
+		// one answer per end: only a genuine exit loses sediment. A docked or ringed tail hands
+		// it to the station it lands on, and a settled or growing tip holds it until the
+		// channel below exists, so the load waits where the water does.
+		const kind = RIVER.endFacts(map, reach, true).kind;
+		let lost = kind === 'exit' || kind === 'missing' ? exported : 0;
+		if (lost < exported) {
+			reach.samples[reach.samples.length - 1].load += exported - lost;
 			out.exported = 0;
 		}
-		if (ringed || pooling) out.exported = 0;
 		if (opts.recycle) {
 			if (spring) WATER.feedSources(reach, lost, out);
 			else L.pending += lost;
@@ -1007,10 +992,6 @@ const WATER = {
 		// parties must carry one amount and one carved bed before anything moves
 		RIVER.fuseJoints(map, river, WATER.endTarget);
 		WATER.injectSources(river, dt);
-		// junction inflow before any transport: every mouth takes its share of its landing
-		// station's outflow, so hosts then transport only what the mouths left behind
-		for (let r = 0; r < river.reaches.length; r++) WATER.divertVolume(map, river, river.reaches[r], dt);
-		WATER.divertInlets(map, river, dt);
 		if (options && options.recycle) WATER.sharePending(river);
 		for (let r = 0; r < river.reaches.length; r++) {
 			const step = WATER.stepReach(map, river.reaches[r], dt, dnMax, options, river);
@@ -1021,9 +1002,6 @@ const WATER = {
 			out.rejected += step.rejected;
 			out.moved += step.moved;
 		}
-		// what a docked loop exported belongs to the reach it shares a junction with: it
-		// re-enters at the mouth, so the ledger only ever counts the source reach's own loss
-		WATER.returnExports(river);
 		// a leftover already shorter than COLLAPSE_LEN is pulled toward its own centre so
 		// it visibly collapses, then merged back into the channel: small fragments glide
 		// closed over time instead of lingering as kinked stubs with gaps
@@ -1034,76 +1012,6 @@ const WATER = {
 		RIVER.resolveTopology(map, river);
 		if (map.wrapY) RIVER.ensureWrap(map, river, true);
 		return out;
-	},
-
-	// Sediment leaves a junction with the water: each mouth takes what its own discharge
-	// carries out of the landing station in this step, the host advects the rest.
-	divertInlets(map, river, dt) {
-		const reaches = river.reaches;
-		for (let r = 0; r < reaches.length; r++) {
-			const { samples, dock, routeQ, tailIn } = reaches[r];
-			if (!dock || !(routeQ > 0 || tailIn > 0)) continue;
-			const head = samples[0];
-			const tail = samples[samples.length - 1];
-			if (!head.back && head.divertFrac > 0 && !WATER.handsOver(map, river, reaches[RIVER.dockFirst(dock)], head, true)) WATER.divert(reaches[RIVER.dockFirst(dock)], head, head.divertFrac, dt);
-			if (tailIn > 0 && tail.divertFrac > 0 && !WATER.handsOver(map, river, reaches[RIVER.dockLast(dock)], tail, false)) WATER.divert(reaches[RIVER.dockLast(dock)], tail, tail.divertFrac, dt);
-		}
-		return river;
-	},
-
-	// sediment leaves a junction with the water: the mouth takes its routed share of the
-	// landing station's load outflow. Parcel transport then moves fraction f of what is
-	// left, so the divert rate κ must satisfy κ/(κ+f·(1−κ)) = frac, giving
-	// κ = f·frac/(1−frac+f·frac) — the old speed-ratio split in stored-volume terms.
-	divert(host, mouth, frac, dt) {
-		if (!host || !(frac > 0) || !(dt > 0) || !(host.samples.length > 1)) return;
-		const at = FLOWGRAPH.landingStation(host.samples, mouth);
-		const src = host.samples[at];
-		if (!src || !(src.load > 0)) return;
-		const speed = Math.min(src.speed, WATER.FLOW_SPEED_CAP);
-		const span = Math.max(WATER.sectionLength(host.samples, at), WATER.MIN_SPAN);
-		const f = 1 - Math.exp(-speed * dt / span);
-		if (!(f > 0)) return;
-		const cut = src.load * (f * frac / (1 - frac + f * frac));
-		if (!(cut > 0)) return;
-		src.load -= cut;
-		mouth.load += cut;
-	},
-
-	// what a docked end lets out stays inside the river, so no reach reports it
-	returnExports(river) {
-		const reaches = river.reaches;
-		for (let r = 0; r < reaches.length; r++) {
-			const reach = reaches[r];
-			if (!(reach.lastExport > 0)) continue;
-			const { samples, dock } = reach;
-			const host = dock ? reaches[RIVER.dockLast(dock)] : null;
-			if (host) {
-				const at = FLOWGRAPH.landingStation(host.samples, samples[samples.length - 1]);
-				if (at >= 0) {
-					host.samples[at].load += reach.lastExport;
-					reach.lastExport = 0;
-					continue;
-				}
-			}
-			// a ring piece's tail landed on a shared contact station: its export settles
-			// there, found by identity so renumbered reaches cannot strand it
-			const at = reach.ringAt;
-			if (!at) continue;
-			let target = null;
-			for (let h = 0; h < reaches.length && !target; h++) {
-				const idx = reaches[h].samples.indexOf(at);
-				if (idx >= 0) target = reaches[h].samples[idx];
-			}
-			if (!target && dock && RIVER.dockFirst(dock) >= 0) {
-				const first = reaches[RIVER.dockFirst(dock)];
-				if (first) target = first.samples[FLOWGRAPH.landingStation(first.samples, samples[0])];
-			}
-			if (target) target.load += reach.lastExport;
-			else WATER.ledger.pending += reach.lastExport;
-			reach.lastExport = 0;
-		}
-		return river;
 	},
 
 	defaults: { recycle: false, validate: null, depositRate: 0 },

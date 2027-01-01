@@ -379,8 +379,10 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(formed, 'the continuation docks into the reached curve');
 	assert.equal(RIVER.growState(reach, true).done, true, 'a docked route is settled');
 	FLOWGRAPH.route(map, river);
-	const landing = FLOWGRAPH.landingStation(host.samples, reach.samples[reach.samples.length - 1]);
 	const dockTail = reach.samples[reach.samples.length - 1];
+	// a dock is the host's own station (same lap) or the station it hands over to (one lap on)
+	const landing = host.samples.indexOf(dockTail) >= 0 ? host.samples.indexOf(dockTail) : host.samples.indexOf(reach.linkLast);
+	assert.ok(landing >= 0, 'the docked tail is the host cross-section it joined');
 	assert.ok(lapPolyDist(map, host.samples, dockTail.x, dockTail.y) < 1e-6, 'the docked tail lies on the host line where the end segment intersects it');
 	run(map, river, 10);
 	assert.ok(lapPolyDist(map, host.samples, dockTail.x, dockTail.y) < 1e-6, 'the docked tail stays on the host line while the host fills');

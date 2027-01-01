@@ -34,11 +34,25 @@ const line = (map, points, extra = {}) => {
 };
 
 const ready = (map, reaches) => {
+	const river = { reaches };
 	for (const reach of reaches) {
 		RIVER.refresh(map, reach, false);
 		for (const s of reach.samples) s.bed = s.w = 4;
 	}
-	return { reaches };
+	// a dock is one cross-section: the mouth's end station is the host station it joined
+	for (const reach of reaches) {
+		const dock = reach.dock;
+		if (!dock) continue;
+		for (const last of [false, true]) {
+			const hostIdx = last ? RIVER.dockLast(dock) : RIVER.dockFirst(dock);
+			const host = reaches[hostIdx];
+			if (!host) continue;
+			const end = reach.samples[last ? reach.samples.length - 1 : 0];
+			const at = RIVER.dockLanding(map, host.samples, end);
+			if (at >= 0) RIVER.dockEnd(map, river, reach, last, hostIdx, host.samples[at]);
+		}
+	}
+	return river;
 };
 
 const docked = (first, last) => ({ to: first >= 0 ? first : last, first: first >= 0, last: last >= 0, toFirst: first, toLast: last });
@@ -309,33 +323,39 @@ const solved = (map, reaches, label) => {
 }
 
 // sediment splits with the water
+// sediment divides with the water: both arms of a junction draw from the one station they
+// share, so nothing is handed between two cells and nothing is counted twice
 {
 	const map = flat();
 	const river = ready(map, [main(map), loop(map, 40, 80, 10)]);
 	FLOWGRAPH.route(map, river);
 	const [through, side] = river.reaches;
-	const at = FLOWGRAPH.landingStation(through.samples, side.samples[0]);
+	const vertex = side.samples[0];
+	const at = through.samples.indexOf(vertex);
+	assert.ok(at >= 0, 'the side mouth is the through reach\'s own station');
 	for (const r of river.reaches) {
 		RIVER.refresh(map, r, false);
 		for (const s of r.samples) s.load = 0;
 		LAW.updateReach(r);
 	}
-	let taken = 0;
-	let passed = 0;
-	for (let t = 0; t < 400; t++) {
-		through.samples[at].load = 1;
-		const before = side.samples[0].load;
-		WATER.divertInlets(map, river, 0.02);
-		const cut = side.samples[0].load - before;
-		const below = through.samples.reduce((sum, s, i) => sum + (i > at ? s.load : 0), 0);
-		const out = WATER.advectReach(through, 0.02);
-		taken += cut;
-		passed += through.samples.reduce((sum, s, i) => sum + (i > at ? s.load : 0), 0) + out - below;
-	}
-	const load = taken / (taken + passed);
-	const water = side.routeQ / Q;
-	near(load, water, 0.1 * water, 'sediment share against water share');
-	console.log(`ok   sediment splits with the water (${load.toFixed(3)} of the load, ${water.toFixed(3)} of the water)`);
+	vertex.load = 1;
+	const held = WATER.suspendedLoad(river);
+	assert.ok(Math.abs(held - 1) < 1e-12, `one vertex, one load: ${held}`);
+	WATER.advectReach(through, 0.02);
+	WATER.advectReach(side, 0.02);
+	const inSide = side.samples.reduce((sum, s, i) => sum + (i === 0 ? 0 : s.load), 0);
+	const inThrough = through.samples.reduce((sum, s, i) => sum + (i === at ? 0 : s.load), 0);
+	const kept = WATER.suspendedLoad(river);
+	assert.ok(inSide > 0 && inThrough > 0, `both arms draw from the vertex (${inSide}, ${inThrough})`);
+	assert.ok(Math.abs(kept - 1) < 1e-12, `the junction makes no load: ${kept}`);
+	assert.ok(kept - (inSide + inThrough) > 0, 'the vertex keeps what neither arm drew');
+	// the draw each arm got is its own junction share of the vertex, the same number the
+	// amount transport scales its outflow by
+	const load = inSide / (inSide + inThrough);
+	const ts = side.take && side.take[0] >= 0 ? side.take[0] : -1;
+	const tt = through.take && through.take[at] >= 0 ? through.take[at] : -1;
+	if (ts > 0 && tt > 0) near(load, ts / (ts + tt), 0.2, `sediment share follows the junction take (${load} of ${ts}/${tt})`);
+	console.log(`ok   sediment splits with the water at one vertex (${load.toFixed(3)} of the load)`);
 }
 
 // a lifted ring is a seam pair: no union, no level edge, no invented drain

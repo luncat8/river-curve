@@ -133,6 +133,24 @@ const RIVER = {
 		return values;
 	},
 
+	// Share of its junction's outflow a station draws, from FLOWGRAPH's solved proportions;
+	// -1 means the station is no junction and draws at its own conveyance. The array lives on
+	// the reach, not on the station, because a junction station is shared by every arm at it.
+	TAKE_SLACK: 8,
+	takeAt(reach, i) {
+		const take = reach.take;
+		return take && i < take.length ? take[i] : -1;
+	},
+
+	setTake(reach, i, share) {
+		let take = reach.take;
+		if (!take || take.length < reach.samples.length) {
+			take = reach.take = new Float64Array(reach.samples.length + RIVER.TAKE_SLACK);
+			take.fill(-1);
+		}
+		take[i] = share;
+	},
+
 	// one sample owns the two half-cell strips at ±n; inner and outer are roles on the same pair
 	section(x, y) {
 		const sample = {
@@ -145,8 +163,6 @@ const RIVER = {
 			// stored water amount in this section (w·d·ds at the seed width); q is derived from it
 			vol: 0,
 			volLive: false,
-			// share of the host station's outflow diverted into this mouth (junction graph's last wet solve)
-			divertFrac: 0,
 			q: RIVER.DISCHARGE,
 			qBase: RIVER.DISCHARGE,
 			qRef: -1,
@@ -186,19 +202,16 @@ const RIVER = {
 			pin: false,
 			back: false,
 			shut: false,
-			land: null,
 			// whole-lap drop below the stored tile at this station's unwrapped row (Y-wrap)
 			shift: 0,
-			// exact host vertex station this docked mouth sits on (zero-gap planar node)
-			dockAt: null,
-			dockAtFirst: null,
-			dockAtLast: null,
 			// per-step seam scan: live stamp, and the reach/index a link partner resolves at
 			fuseMark: 0,
 			fuseR: 0,
 			fuseI: 0,
 			// seam slot assigned while the fusion pass collects its members
 			fuseTag: -1,
+			// stamp of the last sum over stations that counted this one
+			tally: 0,
 		};
 		sample.fpOutL = RIVER.footprint();
 		sample.fpOutR = RIVER.footprint();
@@ -717,14 +730,23 @@ const RIVER = {
 		if (reach.discharge > 0 && typeof FLOWGRAPH !== 'undefined' && FLOWGRAPH.isSpring(reach) && RIVER.sourceIndex(reach) !== at) {
 			if (reach.discharge > mag) mag = reach.discharge;
 		}
-		if (last ? samples[at].back : !samples[at].back) return 0;
+		// the direction at an end is the reach's own: the station there may be a junction the
+		// other arms also write to
+		if ((last ? reach.backLast === true : reach.backFirst !== true)) return 0;
 		return mag;
+	},
+
+	// Whether the water at a station runs out of the reach there: the sign of travel at an end
+	// is the reach's own, since the station may be a junction every arm at it also holds.
+	flowsOut(reach, at) {
+		if (at === reach.samples.length - 1) return reach.backLast !== true;
+		return at === 0 ? reach.backFirst === true : !!reach.samples[at].back;
 	},
 
 	// What one end of a reach is, from the same facts at either end: the kind, the outward
 	// flux through it, and the live ground just beyond it. Direction of travel is never read
-	// from station order; station.back carries the solved sign. A caller that needs the
-	// receiving station resolves it (WATER.endTarget).
+	// from station order; the reach's backFirst/backLast carry the solved sign. A caller that
+	// needs the receiving station resolves it (WATER.endTarget).
 	// ring    the reach closes on itself one lift apart: either end feeds the other
 	// link    the end hands its water to a station of another reach (dock, cut joint, loop)
 	// exit    a plain map end on the downhill edge row: the only water that leaves
@@ -1210,9 +1232,7 @@ const RIVER = {
 		const visit = dStart <= 1e-5 ? (s0.joint = true, s0)
 			: dEnd <= 1e-5 ? (d0.joint = true, d0)
 				: RIVER.insertVisit(hit.host.samples, hit.i + 1, hit.t, vx, vy, true);
-		const tail = reach.samples[last ? reach.samples.length - 1 : 0];
-		tail.dockAt = visit;
-		RIVER.pinToVertex(tail, visit);
+		RIVER.dockEnd(map, river, reach, last, river.reaches.indexOf(hit.host), visit);
 		return RIVER.wrapMeet(map, river, reach, hit.host, last);
 	},
 
@@ -1411,11 +1431,7 @@ const RIVER = {
 			const idxF = river.reaches.indexOf(reach);
 			if (river.reaches.length >= RIVER.REACH_CAP) {
 				RIVER.setDock(reach, idxF, RIVER.dockLast(reach.dock), river.reaches, idxF);
-				const head = samples[0];
-				if (reach.dock && RIVER.dockFirst(reach.dock) === idxF) {
-					head.dockAt = visit;
-					head.joint = true;
-				}
+				if (reach.dock && RIVER.dockFirst(reach.dock) === idxF) samples[0].joint = true;
 				return RIVER.wrapSettle(reach, false);
 			}
 			const partExtra = samples.slice(0, at + 1);
@@ -1459,11 +1475,7 @@ const RIVER = {
 		if (river.reaches.length >= RIVER.REACH_CAP) {
 			// at the cap the pin is the only room left: the self-dock as a fallback
 			RIVER.setDock(reach, RIVER.dockFirst(reach.dock), idx, river.reaches, idx);
-			const tail = samples[samples.length - 1];
-			if (reach.dock && RIVER.dockLast(reach.dock) === idx) {
-				tail.dockAt = visit;
-				tail.joint = true;
-			}
+			if (reach.dock && RIVER.dockLast(reach.dock) === idx) samples[samples.length - 1].joint = true;
 			return RIVER.wrapSettle(reach, true);
 		}
 		const partA = samples.slice(0, at + 1);
@@ -2124,6 +2136,7 @@ const RIVER = {
 	SHRINK_RATE: 0.001,   // fraction of distance to centroid covered per dt (or per step)
 	SHRINK_MAX: 0.03,     // cells per step a shrink may move one station
 	topoStats: { weld: 0, cross: 0, crossReach: 0, clean: 0, detach: 0, absorb: 0, reconnect: 0, cap: 0, skip: 0 },
+	topoStamp: 0,      // bumped per topology resolve: a piece cut loose this pass is channel
 	topoHit: { kind: 0, straddle: 0, rA: 0, iA: 0, rB: 0, iB: 0, tA: 0, tB: 0, ax: 0, ay: 0, bx: 0, by: 0 },
 	topo: null,        // persistent segment grid (no per-step allocation)
 	near: { s: 0, t: 0, d: 0 },
@@ -2440,7 +2453,7 @@ const RIVER = {
 						}
 						// on a closed loop, its own two mouth segments / endpoints within DOCK_R of
 						// s[0] and s[last] form the existing mouth pair: non-straddling detach +
-						// cap-absorb + dockFollow would snap the ring right back and churn 64×/step
+						// cap-absorb + dockJoin would snap the ring right back and churn 64×/step
 						if (reach.closed && !straddle) {
 							const lastIdx = reach.samples.length - 1;
 							const first = reach.samples[0];
@@ -2657,7 +2670,7 @@ const RIVER = {
 							return ddx * ddx + ddy * ddy;
 						};
 						// endpoints and their immediate neighbor segment (within 2 * DOCK_R) belong
-						// to dockFollow (or findTopoCross if strictly crossing), not proximity splitting:
+						// to dockJoin (or findTopoCross if strictly crossing), not proximity splitting:
 						// splitting at iB=0/1 or iB=lastB-2/lastB-1 shaves 2-station stubs off acute-angle
 						// mouths and penultimate vertices (including on dual-end bridges)
 						const lastA = sa.length - 1;
@@ -2754,7 +2767,6 @@ const RIVER = {
 		v.volLive = true;
 		v.joint = p.joint;
 		v.shift = p.shift || 0;
-		v.dockAt = p.dockAt || null;
 		return v;
 	},
 
@@ -2763,13 +2775,45 @@ const RIVER = {
 	cleanCut(river, reach, a, b) {
 		RIVER.preserveChannel(river, reach.samples, a, b);
 		const samples = reach.samples;
+		const stamp = RIVER.markShared(river);
 		let load = 0;
 		let vol = 0;
-		for (let k = a + 1; k <= b; k++) { load += samples[k].load; vol += samples[k].vol || 0; }
+		// a station another reach also holds is one cross-section: folding it would carry
+		// the vertex's water twice
+		for (let k = a + 1; k <= b; k++) {
+			const s = samples[k];
+			if (s.sharedTwin === stamp) continue;
+			load += s.load;
+			vol += s.vol || 0;
+		}
 		samples[a].load += load;
 		samples[a].vol += vol;
 		samples.splice(a + 1, b - a);
 		return true;
+	},
+
+	// Every pass that sums or folds stations asks which ones two reaches both hold: a dock
+	// shares the station object, so a sum over one reach's list would count the vertex twice.
+	sharedStamp: 0,
+	markShared(river) {
+		const stamp = ++RIVER.sharedStamp;
+		if (stamp > 0x7ffffff0) {
+			for (let r = 0; r < river.reaches.length; r++) {
+				const s = river.reaches[r].samples;
+				for (let i = 0; i < s.length; i++) s[i].sharedMark = 0;
+			}
+			RIVER.sharedStamp = 1;
+			return 1;
+		}
+		for (let r = 0; r < river.reaches.length; r++) {
+			const s = river.reaches[r].samples;
+			for (let i = 0; i < s.length; i++) {
+				const p = s[i];
+				if (p.sharedMark === stamp) p.sharedTwin = stamp;
+				else p.sharedMark = stamp;
+			}
+		}
+		return stamp;
 	},
 
 	// cut the loop loose: both junction visits stay on the through channel (their connector
@@ -2789,6 +2833,9 @@ const RIVER = {
 		samples.splice(a + 1, b - a - 1);
 		const ring = { samples: ringStations, path: null, roughness: reach.roughness, discharge: 0, closed: true };
 		ring.dock = { to: river.reaches.indexOf(reach), first: true, last: true };
+		// cut loose in this pass: folding it straight back would rebuild the neck it came
+		// from, so the shaving rule waits for the next resolve
+		ring.cutStamp = RIVER.topoStamp;
 		RIVER.refresh(map, ring);
 		LAW.updateReach(ring);
 		RIVER.remesh(ring.samples);
@@ -2887,7 +2934,8 @@ const RIVER = {
 
 	// kind 3: the through reach gets an exact joint vertex vA at the crossing; the split
 	// reach splits into two halves that both terminate at that same vertex (zero gap, no
-	// ±WELD offset). Both halves share vA as a true degree-4 node via dockAt.
+	// ±WELD offset). Both halves end *at* vA - one station, one cross-section, a degree-4
+	// vertex by identity rather than a pair of mouths pinned onto it.
 	// A leftover cut down to ABSORB_MAX stations is folded into the through channel instead.
 	applyCrossReachCut(map, river, hit) {
 		if (river.reaches.length >= RIVER.REACH_CAP) {
@@ -2937,20 +2985,18 @@ const RIVER = {
 			if (nearF || nearL) {
 				let changed = false;
 				const vA = anchorHost();
-				if (nearF && (dF2 > 1e-12 || oldTf !== hit.rA || list[0].dockAt !== vA || !list[0].joint)) {
+				if (nearF && (dF2 > 1e-12 || oldTf !== hit.rA || list[0] !== vA || !list[0].joint)) {
 					list[0].x = hit.bx;
 					list[0].y = hit.by;
 					list[0].joint = true;
-					list[0].dockAt = vA;
-					list[0].land = vA;
+					RIVER.dockEnd(map, river, split, false, hit.rA, vA);
 					changed = true;
 				}
-				if (nearL && (dL2 > 1e-12 || oldTl !== hit.rA || list[lastIdx].dockAt !== vA || !list[lastIdx].joint)) {
+				if (nearL && (dL2 > 1e-12 || oldTl !== hit.rA || list[lastIdx] !== vA || !list[lastIdx].joint)) {
 					list[lastIdx].x = hit.bx;
 					list[lastIdx].y = hit.by;
 					list[lastIdx].joint = true;
-					list[lastIdx].dockAt = vA;
-					list[lastIdx].land = vA;
+					RIVER.dockEnd(map, river, split, true, hit.rA, vA);
 					changed = true;
 				}
 				if (!changed) return false;
@@ -2969,16 +3015,8 @@ const RIVER = {
 		const partA = list.slice(0, idx + 1);
 		const partB = list.slice(idx);
 		partB[0] = RIVER.cloneStation(v);
-		partA[idx].x = hit.bx;
-		partA[idx].y = hit.by;
 		partA[idx].joint = true;
-		partA[idx].dockAt = vA;
-		partA[idx].land = vA;
-		partB[0].x = hit.bx;
-		partB[0].y = hit.by;
 		partB[0].joint = true;
-		partB[0].dockAt = vA;
-		partB[0].land = vA;
 		// the half with the spring keeps its discharge and the half with the outlet stays one;
 		// both carry on with the water they hold, so the frame after the cut shows no dead stubs
 		const keep = RIVER.cutPiece(split, partA, split.closed || split.cutFirst, true);
@@ -2994,6 +3032,12 @@ const RIVER = {
 		const extraIdx = river.reaches.length;
 		river.reaches[hit.rB] = keep;
 		river.reaches.push(extra);
+		if (canDockA) {
+			// both halves end at the one vertex: the same station when the split stands where
+			// the host does, a seam link when the two are a lap apart
+			RIVER.dockEnd(map, river, keep, true, hit.rA, vA);
+			RIVER.dockEnd(map, river, extra, false, hit.rA, vA);
+		}
 		RIVER.setDock(keep, keepF, canDockA ? hit.rA : -1, river.reaches, hit.rB);
 		RIVER.setDock(extra, canDockA ? hit.rA : -1, extraL, river.reaches, extraIdx);
 		// a downstream piece whose free tail ends exactly on a junction station (a loop
@@ -3066,9 +3110,11 @@ const RIVER = {
 		if (samples.length && fromSamples.length && samples[samples.length - 1] === fromSamples[fromSamples.length - 1]) {
 			if (from.growLast) piece.growLast = Object.assign({}, from.growLast);
 			piece.ringAt = from.ringAt;
+			piece.linkLast = from.linkLast || null;
 		}
 		if (samples.length && fromSamples.length && samples[0] === fromSamples[0]) {
 			if (from.growFirst) piece.growFirst = Object.assign({}, from.growFirst);
+			piece.linkFirst = from.linkFirst || null;
 		}
 		return piece;
 	},
@@ -3089,6 +3135,9 @@ const RIVER = {
 		RIVER.wrapSettle(reach, false);
 		RIVER.wrapSettle(reach, true);
 		reach.ringAt = null;
+		const overF = reach.linkFirst;
+		reach.linkFirst = reach.linkLast;
+		reach.linkLast = overF;
 		if (!dock) return reach;
 		const first = RIVER.dockFirst(dock);
 		const last = RIVER.dockLast(dock);
@@ -3174,15 +3223,19 @@ const RIVER = {
 			if (len <= RIVER.COLLAPSE_MERGE) keepRem = false;
 		}
 		if (keepRem) RIVER.preserveChannel(river, ps, 0, ps.length - 1);
+		const stamp = RIVER.markShared(river);
 		let load = 0;
 		let vol = 0;
 		let cx = 0;
 		let cy = 0;
 		for (let i = 0; i < ps.length; i++) {
-			load += ps[i].load;
-			vol += ps[i].vol || 0;
-			cx += ps[i].x;
-			cy += ps[i].y;
+			const s = ps[i];
+			if (s.sharedTwin !== stamp) {
+				load += s.load;
+				vol += s.vol || 0;
+			}
+			cx += s.x;
+			cy += s.y;
 		}
 		cx /= ps.length;
 		cy /= ps.length;
@@ -3312,10 +3365,10 @@ const RIVER = {
 			// drop the stale end - the mouth then holds or grows free like any open end.
 			// A pinned mouth's landing is its pinned station: identity, never a raw
 			// geometric landing on another lap's passage (which also rewrites `land`)
-			const dockLive = (host, m) => host && host.samples.length > 1 &&
-				((m.dockAt && host.samples.indexOf(m.dockAt) >= 0) || FLOWGRAPH.landingStation(host.samples, m) >= 0);
-			if (tf >= 0 && !dockLive(reaches[tf], list[0])) tf = -1;
-			if (tl >= 0 && !dockLive(reaches[tl], list[list.length - 1])) tl = -1;
+			const dockLive = (host, m, link) => host && host.samples.length > 1 &&
+				(host.samples.indexOf(m) >= 0 || (!!link && host.samples.indexOf(link) >= 0));
+			if (tf >= 0 && !dockLive(reaches[tf], list[0], reach.linkFirst)) tf = -1;
+			if (tl >= 0 && !dockLive(reaches[tl], list[list.length - 1], reach.linkLast)) tl = -1;
 			if (tf < 0 && tl < 0) {
 				reach.dock = null;
 				continue;
@@ -3325,7 +3378,7 @@ const RIVER = {
 				const m = list[0];
 				const ts = reaches[tf].samples;
 				if (m.joint) m.jKeep = stamp;
-				if (m.dockAt && ts.indexOf(m.dockAt) >= 0) m.dockAt.jKeep = stamp;
+				if (ts.indexOf(m) >= 0) m.jKeep = stamp;
 				for (let i = 0; i < ts.length; i++) {
 					if (!ts[i].joint) continue;
 					let dx = ts[i].x - m.x;
@@ -3339,7 +3392,7 @@ const RIVER = {
 				const m = list[list.length - 1];
 				const ts = reaches[tl].samples;
 				if (m.joint) m.jKeep = stamp;
-				if (m.dockAt && ts.indexOf(m.dockAt) >= 0) m.dockAt.jKeep = stamp;
+				if (ts.indexOf(m) >= 0) m.jKeep = stamp;
 				for (let i = 0; i < ts.length; i++) {
 					if (!ts[i].joint) continue;
 					let dx = ts[i].x - m.x;
@@ -3394,6 +3447,7 @@ const RIVER = {
 			const reach = river.reaches[r];
 			const s = reach.samples;
 			if (s.length > RIVER.ABSORB_MAX || RIVER.isLink(river, reach)) continue;
+			if (reach.cutStamp === RIVER.topoStamp) continue;
 			let joints = 0;
 			let len = 0;
 			for (let i = 0; i < s.length; i++) {
@@ -3588,9 +3642,17 @@ const RIVER = {
 				recaptured: true,
 			};
 			if (dFirst < dockR || dLast < dockR) {
-				// each end opens into the reach it touches: an old curve between two rivers links them
-				const hitF = firstTi >= 0 && RIVER.snapStation(samples[0], reaches[firstTi].samples) >= 0;
-				const hitL = lastTi >= 0 && RIVER.snapStation(samples[samples.length - 1], reaches[lastTi].samples) >= 0;
+				// each end opens into the reach it touches: an old curve between two rivers links them.
+				// The weld is the host's station itself, so the two plates are one cross-section
+				const weld = (hostIdx, s) => {
+					if (hostIdx < 0) return false;
+					const at = RIVER.dockLanding(map, reaches[hostIdx].samples, s);
+					if (at < 0 || RIVER.place2(map, reaches[hostIdx].samples[at], s) > dockR * dockR) return false;
+					RIVER.dockEnd(map, river, reach, s === samples[samples.length - 1], hostIdx, reaches[hostIdx].samples[at]);
+					return true;
+				};
+				const hitF = weld(firstTi, samples[0]);
+				const hitL = weld(lastTi, samples[samples.length - 1]);
 				RIVER.setDock(reach, hitF ? firstTi : -1, hitL ? lastTi : -1);
 				if (hitF) samples[0].joint = true;
 				if (hitL) samples[samples.length - 1].joint = true;
@@ -3634,11 +3696,12 @@ const RIVER = {
 
 	resolveTopology(map, river) {
 		if (!river || !river.reaches || !river.reaches.length) return river;
+		RIVER.topoStamp++;
 		// every splice below shifts station and reach indices: the routing computed for the
 		// old layout is void from here, and finishRouting starts over
 		RIVER.absorbDegenerate(river);
 		RIVER.bondSnap(river);
-		RIVER.dockFollow(river);
+		RIVER.dockJoin(map, river);
 		RIVER.releaseStaleJoints(river);
 		const stats = RIVER.topoStats;
 		for (let pass = 0; pass < RIVER.TOPO_PASS_CAP; pass++) {
@@ -3648,7 +3711,7 @@ const RIVER = {
 				stats.weld++;
 				if (!RIVER.applyCut(map, river, weld)) break;
 				RIVER.absorbDegenerate(river);
-				RIVER.dockFollow(river);
+				RIVER.dockJoin(map, river);
 				RIVER.releaseStaleJoints(river);
 				continue;
 			}
@@ -3657,7 +3720,7 @@ const RIVER = {
 				stats.cross++;
 				if (!RIVER.applyJunction(map, river, cross)) break;
 				RIVER.absorbDegenerate(river);
-				RIVER.dockFollow(river);
+				RIVER.dockJoin(map, river);
 				RIVER.releaseStaleJoints(river);
 				continue;
 			}
@@ -3666,12 +3729,12 @@ const RIVER = {
 				stats.crossReach++;
 				if (!RIVER.applyCrossReachCut(map, river, bridge)) break;
 				RIVER.absorbDegenerate(river);
-				RIVER.dockFollow(river);
+				RIVER.dockJoin(map, river);
 				RIVER.releaseStaleJoints(river);
 				continue;
 			}
 			if (RIVER.reconnectRemnants(map, river)) {
-				RIVER.dockFollow(river);
+				RIVER.dockJoin(map, river);
 				RIVER.releaseStaleJoints(river);
 				continue;
 			}
@@ -3766,15 +3829,16 @@ const RIVER = {
 		return river;
 	},
 
-	// One vertex, one cross-section: the stations topology welded to one point - a docked mouth
-	// and its exact host vertex, bonded crossing visits, a loop piece closing on its junction, a
-	// periodic loop's tail on its head - are one section. They pool the carved bed they were dug
-	// into, and a seam that hands water end to end also pools its amount and re-splits it by the
-	// arc each party owns, which is what makes the width either side of a seam match. Bookkept at
-	// each end instead, a station drains faster than it refills and the seam reads as a knot with
-	// a wall through it. Membership is by identity (dockAt, land, bond, loop pairs), never by
-	// distance: a party that migrated or a landing station that slid stays in its own seam, so a
-	// pooled volume can never land on a span too small to hold it.
+	// One vertex, one cross-section: the stations topology welded to one point - bonded crossing
+	// visits, a loop piece closing on its junction, a periodic loop's tail on its head - are one
+	// section. They pool the carved bed they were dug into, and a seam that hands water end to
+	// end also pools its amount and re-splits it by the arc each party owns, which is what makes
+	// the width either side of a seam match. Bookkept at each end instead, a station drains
+	// faster than it refills and the seam reads as a knot with a wall through it. Membership is
+	// by identity (bond, link, loop pairs), never by distance: a party that migrated stays in its
+	// own seam, so a pooled volume can never land on a span too small to hold it.
+	// A dock is not a member: a mouth and its host share the station object itself, so their
+	// vertex has one amount, one bed and one depth before this pass runs.
 	// Only a seam that can drain pools water: `takes` is WATER.endTarget (injected, since
 	// river.js must not reach into water.js) and names where an end's outflow lands, so a closed
 	// leftover or a settled tip - which holds its water - is never filled. The counts below ask
@@ -3816,28 +3880,20 @@ const RIVER = {
 			const samples = reach.samples;
 			const n = samples.length;
 			if (n < 2) continue;
-			const dock = reach.dock;
-			const tf = dock ? RIVER.dockFirst(dock) : -1;
-			const tl = dock ? RIVER.dockLast(dock) : -1;
 			for (let k = 0; k < n; k++) {
 				const s = samples[k];
 				const end = k === 0 || k === n - 1;
-				if (!end && !s.joint && !s.dockAt && !s.land) continue;
-				if (s.dockAt) link(s, s.dockAt);
-				if (s.land) link(s, s.land);
+				if (!end && !s.joint && !s.bond) continue;
 				if (s.bond) {
 					for (let j = k + 1; j < n; j++) {
 						if (samples[j].bond === s.bond) { link(s, samples[j]); break; }
 					}
 				}
-				// a mouth whose graph landing was skipped (a cross-lap dock the graph frames
-				// per lap) still meets its host at the vertex the topology pinned; when the
-				// landing is missing, resolve it the way delivery does
-				if (end && !s.dockAt && !s.land) {
-					const hostIdx = k === n - 1 ? tl : tf;
-					const host = hostIdx >= 0 && hostIdx < reaches.length && hostIdx !== r ? reaches[hostIdx] : null;
-					const at = host && host.samples.length > 1 ? FLOWGRAPH.landingStation(host.samples, s) : -1;
-					if (at >= 0) link(s, host.samples[at]);
+				// a cross-lap dock is a continuation, not a shared cell: its hand-over station
+				// is the other party of this seam, so the two pool as one section
+				if (end) {
+					const over = k === n - 1 ? reach.linkLast : reach.linkFirst;
+					if (over) link(s, over);
 				}
 				if (end && reach.ringAt) link(s, reach.ringAt);
 				if (end && RIVER.isRing(map, reach)) link(s, samples[k === 0 ? n - 1 : 0]);
@@ -3894,7 +3950,7 @@ const RIVER = {
 				const at = s.fuseI;
 				m.span = RIVER.sectionSpan(reach.samples, at);
 				m.end = at === 0 || at === reach.samples.length - 1;
-				m.gives = at === reach.samples.length - 1 || !!s.back;
+				m.gives = RIVER.flowsOut(reach, at);
 				m.to = m.end && takes ? takes(map, river, reach, at === reach.samples.length - 1) : null;
 				list.push(mc);
 				mc++;
@@ -3921,8 +3977,7 @@ const RIVER = {
 			// an end impounds when the transport holds its water here: outflow through
 			// this end suppressed in the direction the water flows. Everything else
 			// transits - handovers, mutual rings, pass-through stations, confluences
-			const outSide = at === reach.samples.length - 1 ? !s.back : !!s.back;
-			m.transit = !(m.end && m.to === null && outSide);
+			m.transit = !(m.end && m.to === null && RIVER.flowsOut(reach, at));
 			// a spring branch the steady graph assigns no flow transits nothing: it
 			// impounds what it holds instead of drawing a pooled share that keeps a
 			// dried branch's tail wet forever (cut pieces are through-segments of the
@@ -3961,127 +4016,6 @@ const RIVER = {
 			m.pooled = true;
 		}
 		RIVER.jointPooled++;
-	},
-
-	jointMember(list, members, station) {
-		if (!station) return -1;
-		for (let k = 0; k < list.length; k++) {
-			if (members[list[k]].s === station) return k;
-		}
-		return -1;
-	},
-
-	shareJoints(map, river, takes) {
-		const reaches = river.reaches;
-		const members = RIVER.jointMembers;
-		const poolR2 = RIVER.JOINT_POOL_R * RIVER.JOINT_POOL_R;
-		let mc = 0;
-		RIVER.jointPooled = 0;
-		for (let r = 0; r < reaches.length; r++) {
-			const samples = reaches[r].samples;
-			const n = samples.length;
-			if (n < 2) continue;
-			for (let k = 0; k < n; k++) {
-				const s = samples[k];
-				if (!s.joint && !s.dockAt && !s.land) continue;
-				if (k !== 0 && k !== n - 1 && !s.joint) continue;
-				const m = members[mc] || (members[mc] = { s: null, r: 0, span: 0, end: false, to: null, gives: false, pooled: false });
-				m.s = s;
-				m.pooled = false;
-				m.r = r;
-				m.span = RIVER.sectionSpan(samples, k);
-				m.end = k === 0 || k === n - 1;
-				m.gives = k === n - 1 || !!s.back;
-				m.to = m.end && takes ? takes(map, river, reaches[r], k === n - 1) : null;
-				mc++;
-			}
-		}
-		const groups = RIVER.jointGroups;
-		let gc = 0;
-		for (let a = 0; a < mc; a++) {
-			const ma = members[a];
-			let found = -1;
-			for (let g = 0; g < gc && found < 0; g++) {
-				const list = groups[g];
-				for (let k = 0; k < list.length; k++) {
-					const mb = members[list[k]];
-					if (mb.r === ma.r) continue;
-					if (RIVER.jointNear2(ma.s, mb.s, poolR2)) { found = g; break; }
-				}
-			}
-			if (found < 0) {
-				const list = groups[gc] || (groups[gc] = []);
-				list.length = 0;
-				list.push(a);
-				gc++;
-			} else groups[found].push(a);
-		}
-		for (let g = 0; g < gc; g++) {
-			const list = groups[g];
-			const count = list.length;
-			if (count < 2) continue;
-			let spans = 0, vol = 0, load = 0, bed = 0;
-			let ends = 0, gives = 0, recv = 0, lands = 0, rs = 0;
-			for (let k = 0; k < count; k++) {
-				const m = members[list[k]];
-				const s = m.s;
-				let seen = false;
-				for (let h = 0; h < k && !seen; h++) seen = members[list[h]].r === m.r;
-				if (!seen) rs++;
-				spans += m.span;
-				vol += s.vol > 0 ? s.vol : 0;
-				load += s.load > 0 ? s.load : 0;
-				bed += s.bed > 0 ? s.bed : 0;
-				if (m.end) ends++;
-				if (m.gives) { gives++; if (RIVER.jointMember(list, members, m.to) >= 0) lands++; }
-				else recv++;
-			}
-			bed /= count;
-			for (let k = 0; k < count; k++) {
-				const m = members[list[k]];
-				m.s.bed = bed;
-				if (!(m.s.wRef > bed)) m.s.wRef = bed;
-			}
-			// a seam, not a confluence: two reaches, all parties at their ends, one giving to the other
-			if (rs !== 2 || ends !== count || gives !== 1 || recv < 1 || lands !== 1 || spans <= 0) continue;
-			let volLeft = vol;
-			let loadLeft = load;
-			for (let k = 0; k < count; k++) {
-				const m = members[list[k]];
-				const s = m.s;
-				const share = m.span / spans;
-				if (k + 1 === count) {
-					s.vol = volLeft;
-					s.load = loadLeft;
-				} else {
-					s.vol = vol * share;
-					s.load = load * share;
-					volLeft -= s.vol;
-					loadLeft -= s.load;
-				}
-				s.volLive = true;
-				m.pooled = true;
-			}
-			RIVER.jointPooled++;
-		}
-		for (let g = gc; g < groups.length; g++) groups[g].length = 0;
-		return river;
-	},
-
-	// the member of a node group a station object is, or -1
-	jointMember(list, members, station) {
-		if (!station) return -1;
-		for (let k = 0; k < list.length; k++) if (members[list[k]].s === station) return k;
-		return -1;
-	},
-
-	// wrap-aware squared distance between two stations, within the pooled radius
-	jointNear2(a, b, r2) {
-		let dx = b.x - a.x;
-		let dy = b.y - a.y;
-		if (RIVER.WRAP_X) dx -= RIVER.MAP_NX * Math.round(dx / RIVER.MAP_NX);
-		if (RIVER.WRAP_Y) dy -= RIVER.MAP_NY * Math.round(dy / RIVER.MAP_NY);
-		return dx * dx + dy * dy <= r2;
 	},
 
 	// the two visits of one crossing share a bond id: migration displaces them by their own
@@ -4218,6 +4152,9 @@ const RIVER = {
 		// never as the primary target (dockReaches refuses the cycle below)
 		const a = tf >= 0 && tf < n ? tf : -1;
 		const b = tl >= 0 && tl < n ? tl : -1;
+		const oldF = RIVER.dockFirst(reach.dock);
+		const oldL = RIVER.dockLast(reach.dock);
+		RIVER.undock(reach, reaches, oldF, oldL, a, b);
 		if (a < 0 && b < 0) {
 			reach.dock = null;
 			return null;
@@ -4237,6 +4174,23 @@ const RIVER = {
 		d.toFirst = a;
 		d.toLast = b;
 		return d;
+	},
+
+	// A mouth end that loses its host takes its own section back: a dock is a place, so a
+	// place that is no longer shared leaves the vertex's water, bed and depth with the vertex.
+	undock(reach, reaches, oldF, oldL, newF, newL) {
+		const list = reach.samples;
+		const n = list.length;
+		for (let end = 0; end < 2; end++) {
+			if ((end ? oldL : oldF) === (end ? newL : newF)) continue;
+			if (end) reach.linkLast = null;
+			else reach.linkFirst = null;
+			const host = end ? oldL : oldF;
+			if (host < 0 || !reaches || host >= reaches.length || reaches[host] === reach || n < 2) continue;
+			const i = end ? n - 1 : 0;
+			const at = reaches[host].samples.indexOf(list[i]);
+			if (at >= 0) list[i] = RIVER.detachStation(reaches[host].samples[at]);
+		}
 	},
 
 	// True when walking primary `dock.to` starting from `start` reaches `target` (cycle guard).
@@ -4271,79 +4225,176 @@ const RIVER = {
 		return bestTi;
 	},
 
-	// docked leftover mouths track their through-line: each end is re-projected onto its own
-	// target reach each step, so a migrating channel slides along a mouth instead of
-	// re-crossing it and a bridge holds both targets simultaneously. Beyond DOCK_R the end
-	// releases; free mouths on closed leftovers re-dock automatically within DOCK_R.
+	// a mouth releases its host when the host no longer reaches it: the contact is one
+	// cross-section while the two stand together, and a channel that walked away leaves an
+	// open mouth behind
 	DOCK_R: 1.5,
-	dockFollow(river) {
+
+	// Folded squared distance between two stations: the tile distance, so a place measured
+	// one lap away still reads as the same place.
+	place2(map, a, b) {
+		const dx = MAP.deltaX(map, b.x - a.x);
+		const dy = MAP.deltaY(map, b.y - a.y);
+		return dx * dx + dy * dy;
+	},
+
+	// The host station a mouth end lands on: the nearest one in the folded frame. Read once
+	// when the dock is made or re-made, never as a per-step landing.
+	dockLanding(map, host, s) {
+		let best = Infinity;
+		let at = -1;
+		for (let i = 0; i < host.length; i++) {
+			const d = RIVER.place2(map, host[i], s);
+			if (d < best) {
+				best = d;
+				at = i;
+			}
+		}
+		return at;
+	},
+
+	// One cross-section: the mouth's end station goes away and the host's station takes its
+	// amount, load and carved bed. From here the arm reads the vertex directly, so the flow
+	// divides by conveyance and no water is handed between two stations.
+	pinStation(J, s) {
+		J.vol = (J.vol || 0) + (s.vol || 0);
+		J.load = (J.load || 0) + (s.load || 0);
+		const bed = ((J.bed > 0 ? J.bed : 0) + (s.bed > 0 ? s.bed : 0)) * 0.5;
+		if (bed > J.bed) J.bed = bed;
+		J.volLive = J.volLive || s.volLive;
+		J.joint = true;
+	},
+
+	// The mouth stops sharing: it takes its own section back, standing where the junction
+	// stands and holding none of the vertex's water, which stays with the vertex.
+	detachStation(J) {
+		const s = RIVER.section(J.x, J.y);
+		s.w = J.w;
+		s.wRef = J.wRef;
+		s.d = J.d;
+		s.bed = J.bed;
+		s.cut = J.cut;
+		s.ground = J.ground;
+		s.shift = J.shift || 0;
+		s.slope = J.slope;
+		s.slopeRef = J.slopeRef;
+		s.volLive = true;
+		return s;
+	},
+
+	// Weld one mouth end to the host station the topology put it on. Two stations on one lap
+	// are one cross-section: the end becomes that station. A landing one lap away cannot be
+	// shared - one cell cannot stand at two lifts - so the end keeps its own station and
+	// hands its water over the seam (linkFirst/linkLast).
+	dockEnd(map, river, reach, last, hostIdx, J) {
+		const list = reach.samples;
+		const i = last ? list.length - 1 : 0;
+		const s = list[i];
+		if (!J || s === J) return true;
+		// one cross-section cannot stand at both ends of one channel: a piece that already
+		// holds the vertex would loop onto itself and lose a direction
+		const at = list.indexOf(J);
+		if (at >= 0 && at !== i) return false;
+		// sharing needs one raw place: a vertex a lap away is the same cell on the torus but
+		// not the same point in a station list, and pinning to it would stretch the channel
+		const dx = J.x - s.x;
+		const dy = J.y - s.y;
+		if (dx * dx + dy * dy <= RIVER.DOCK_R * RIVER.DOCK_R) {
+			RIVER.pinStation(J, s);
+			list[i] = J;
+			return true;
+		}
+		RIVER.pinToVertex(s, J);
+		if (last) reach.linkLast = J;
+		else reach.linkFirst = J;
+		return true;
+	},
+
+	// One docked end: keep it welded, re-landing it when the host spliced its station away.
+	// False when no host station reaches the mouth any more, so the end goes free.
+	dockHold(map, river, reach, hostIdx, last) {
+		const reaches = river.reaches;
+		// a mouth on the own body is a pin, never a junction: only a reach at the cap keeps
+		// one, and it tracks the contact visit instead of sharing a station
+		if (hostIdx === river.reaches.indexOf(reach)) {
+			const list = reach.samples;
+			return last && RIVER.snapSelfStation(list[list.length - 1], list, reach.ringAt) >= 0;
+		}
+		const host = hostIdx >= 0 && hostIdx < reaches.length ? reaches[hostIdx] : null;
+		if (!host || host.samples.length < 2) return false;
+		const list = reach.samples;
+		const i = last ? list.length - 1 : 0;
+		const s = list[i];
+		if (host.samples.indexOf(s) >= 0) {
+			s.joint = true;
+			return true;
+		}
+		const r2 = RIVER.DOCK_R * RIVER.DOCK_R;
+		const link = last ? reach.linkLast : reach.linkFirst;
+		if (link && host.samples.indexOf(link) >= 0 && RIVER.place2(map, link, s) <= r2) {
+			RIVER.pinToVertex(s, link);
+			return true;
+		}
+		const at = RIVER.dockLanding(map, host.samples, s);
+		if (at < 0 || RIVER.place2(map, host.samples[at], s) > r2) return false;
+		return RIVER.dockEnd(map, river, reach, last, hostIdx, host.samples[at]);
+	},
+
+	// Every docked mouth is welded before anything moves, and a free mouth close to a channel
+	// docks to it. Membership is station identity, never a per-step projection, so a junction
+	// cannot drift, be double booked, or be missed by a distance scan.
+	dockJoin(map, river) {
 		const reaches = river.reaches;
 		for (let r = 0; r < reaches.length; r++) {
 			const reach = reaches[r];
 			const list = reach.samples;
-			if (!list.length) continue;
-			let tf = RIVER.dockFirst(reach.dock);
-			let tl = RIVER.dockLast(reach.dock);
-			let moved = false;
-			if (tf >= 0) {
-				const target = tf < reaches.length ? reaches[tf] : null;
-				if (!target || target === reach || !target.samples.length) {
-					tf = -1;
-					list[0].dockAt = null;
-				} else if (list[0].dockAt && target.samples.indexOf(list[0].dockAt) >= 0) {
-					if (RIVER.pinToVertex(list[0], list[0].dockAt)) moved = true;
-				} else {
-					list[0].dockAt = null;
-					const res = RIVER.snapStation(list[0], target.samples);
-					if (res < 0) tf = -1;
-					else if (res > 0) moved = true;
-				}
+			if (list.length < 2) continue;
+			const dock = reach.dock;
+			const oldF = RIVER.dockFirst(dock);
+			const oldL = RIVER.dockLast(dock);
+			let tf = oldF >= 0 && RIVER.dockHold(map, river, reach, oldF, false) ? oldF : -1;
+			let tl = oldL >= 0 && RIVER.dockHold(map, river, reach, oldL, true) ? oldL : -1;
+			if (tf < 0 || tl < 0) {
+				const free = RIVER.freeMouths(map, river, r, tf < 0, tl < 0);
+				if (tf < 0) tf = free.first;
+				if (tl < 0) tl = free.last;
 			}
-			if (tl >= 0) {
-				const target = tl < reaches.length ? reaches[tl] : null;
-				const tail = list[list.length - 1];
-				if (!target || !target.samples.length) {
-					tl = -1;
-					tail.dockAt = null;
-				} else if (tail.dockAt && target.samples.indexOf(tail.dockAt) >= 0) {
-					if (RIVER.pinToVertex(tail, tail.dockAt)) moved = true;
-				} else if (target === reach) {
-					tail.dockAt = null;
-					const res = RIVER.snapSelfStation(tail, list, reach.ringAt);
-					if (res < 0) tl = -1;
-					else if (res > 0) moved = true;
-				} else {
-					tail.dockAt = null;
-					const res = RIVER.snapStation(tail, target.samples);
-					if (res < 0) tl = -1;
-					else if (res > 0) moved = true;
-				}
-			}
-			const srcI = RIVER.sourceIndex(reach);
-			const sN = list.length;
-			const freeF = tf < 0 && !(srcI === 0 && FLOWGRAPH.isSpring(reach)) && !(srcI === sN - 1 && sN > 1 && FLOWGRAPH.isOutlet(reach));
-			const freeL = tl < 0 && !(srcI === sN - 1 && FLOWGRAPH.isSpring(reach)) && !(srcI !== sN - 1 && FLOWGRAPH.isOutlet(reach));
-			if (list.length >= 2 && (freeF || freeL)) {
-				if (freeF) {
-					const ti = RIVER.findDockTarget(reaches, r, list[0]);
-					if (ti >= 0 && RIVER.snapStation(list[0], reaches[ti].samples) >= 0) {
-						tf = ti;
-						list[0].joint = true;
-						moved = true;
-					}
-				}
-				if (freeL) {
-					const ti = RIVER.findDockTarget(reaches, r, list[list.length - 1]);
-					if (ti >= 0 && RIVER.snapStation(list[list.length - 1], reaches[ti].samples) >= 0) {
-						tl = ti;
-						list[list.length - 1].joint = true;
-						moved = true;
-					}
-				}
-			}
-			if (tf >= 0 || tl >= 0 || reach.dock) RIVER.setDock(reach, tf, tl, reaches, r);
-			if (moved) RIVER.remesh(list);
+			if (tf === oldF && tl === oldL) continue;
+			RIVER.setDock(reach, tf, tl, reaches, r);
 		}
+		return river;
+	},
+
+	// A free mouth just short of a channel docks to it within DOCK_R, unless it is the one
+	// end that must stay open: the spring end takes water in, the outlet end gives it away.
+	freeMouths(map, river, r, first, last) {
+		const reaches = river.reaches;
+		const reach = reaches[r];
+		const list = reach.samples;
+		const n = list.length;
+		const srcI = RIVER.sourceIndex(reach);
+		const spring = FLOWGRAPH.isSpring(reach);
+		const outlet = FLOWGRAPH.isOutlet(reach);
+		const out = { first: -1, last: -1 };
+		if (first && !(srcI === 0 && spring) && !(srcI === n - 1 && n > 1 && outlet)) {
+			const ti = RIVER.findDockTarget(reaches, r, list[0]);
+			const at = ti >= 0 ? RIVER.dockLanding(map, reaches[ti].samples, list[0]) : -1;
+			if (at >= 0 && RIVER.place2(map, reaches[ti].samples[at], list[0]) <= RIVER.DOCK_R * RIVER.DOCK_R &&
+				RIVER.dockEnd(map, river, reach, false, ti, reaches[ti].samples[at])) {
+				out.first = ti;
+				list[0].joint = true;
+			}
+		}
+		if (last && !(srcI === n - 1 && spring) && !(srcI !== n - 1 && outlet)) {
+			const ti = RIVER.findDockTarget(reaches, r, list[n - 1]);
+			const at = ti >= 0 ? RIVER.dockLanding(map, reaches[ti].samples, list[n - 1]) : -1;
+			if (at >= 0 && RIVER.place2(map, reaches[ti].samples[at], list[n - 1]) <= RIVER.DOCK_R * RIVER.DOCK_R &&
+				RIVER.dockEnd(map, river, reach, true, ti, reaches[ti].samples[at])) {
+				out.last = ti;
+				list[n - 1].joint = true;
+			}
+		}
+		return out;
 	},
 
 	// keep a docked mouth locked onto its exact host junction vertex (nearest wrap copy)
