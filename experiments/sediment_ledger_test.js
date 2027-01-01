@@ -53,7 +53,7 @@ close(MAP.fillCost(fm, 3, 0.05, 0.25), 0.25 * (0.05 - fm.heights[3]), 'partial f
 const map = MAP.create(0.05);
 MAP.generate(map, 7, 0.1);
 map.tilt = 0.05;
-const path = BED.generate(map, map.nx >> 1, 0, RIVER.BAND);
+const path = BED.generate(map, map.nx >> 1, 0);
 const river = RIVER.create(map, path);
 const reach = river.reaches[0];
 WATER.ledgerStart(map);
@@ -94,7 +94,7 @@ assert.ok(straightChecked, 'live reach has near-straight sections that deposit o
 	const dm = MAP.create(0.05);
 	MAP.generate(dm, 7, 0.1);
 	dm.tilt = 0.05;
-	const dr = RIVER.create(dm, BED.generate(dm, dm.nx >> 1, 0, RIVER.BAND));
+	const dr = RIVER.create(dm, BED.generate(dm, dm.nx >> 1, 0));
 	const dsamples = dr.reaches[0].samples;
 	for (const s of dsamples) {
 		const outer = new Set();
@@ -107,7 +107,7 @@ assert.ok(straightChecked, 'live reach has near-straight sections that deposit o
 const cm = MAP.create(0.05);
 MAP.generate(cm, 7, 0.1);
 cm.tilt = 0.05;
-const cpath = BED.generate(cm, cm.nx >> 1, 0, RIVER.BAND);
+const cpath = BED.generate(cm, cm.nx >> 1, 0);
 const cr = RIVER.create(cm, cpath);
 const creach = cr.reaches[0];
 // flatten the far reach's curve so only straight deposition can happen: zero curvature everywhere
@@ -128,7 +128,7 @@ for (let i = 0; i < creach.samples.length; i++) {
 const rm = MAP.create(0.05);
 MAP.generate(rm, 7, 0.1);
 rm.tilt = 0.05;
-const rpath = BED.generate(rm, rm.nx >> 1, 0, RIVER.BAND);
+const rpath = BED.generate(rm, rm.nx >> 1, 0);
 const rr = RIVER.create(rm, rpath);
 const rreach = rr.reaches[0];
 rreach.samples[rreach.samples.length - 1].load = 1;
@@ -149,7 +149,7 @@ assert.ok(recycled > 0, 'recycle returned sink export to the active source');
 	const lm = MAP.create(0.05);
 	MAP.generate(lm, 7, 0.1);
 	lm.tilt = 0.05;
-	const lr = RIVER.create(lm, BED.generate(lm, lm.nx >> 1, 0, RIVER.BAND));
+	const lr = RIVER.create(lm, BED.generate(lm, lm.nx >> 1, 0));
 	const lreach = lr.reaches[0];
 	WATER.seedSediment(lr, 0);
 	WATER.ledgerStart(lm, lr);
@@ -165,7 +165,7 @@ assert.equal(WATER.ledger.pending, 0, 'active source leaves nothing pending');
 const pm = MAP.create(0.05);
 MAP.generate(pm, 7, 0.1);
 pm.tilt = 0.05;
-const ppath = BED.generate(pm, pm.nx >> 1, 0, RIVER.BAND);
+const ppath = BED.generate(pm, pm.nx >> 1, 0);
 const pr = RIVER.create(pm, ppath);
 const preach = pr.reaches[0];
 preach.samples[0].load = 1;

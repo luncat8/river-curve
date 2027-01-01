@@ -82,7 +82,7 @@ global.FLOWLEVELS = require('../flow_levels.js');
 	const m = MAP.create(0.05);
 	MAP.generate(m, 7, 0.1);
 	m.tilt = 0.05;
-	const path = BED.generate(m, m.nx >> 1, 0, 6);
+	const path = BED.generate(m, m.nx >> 1, 0);
 	// the boot seed would bend a straight fixture; this block tests the curvature drive itself
 	const seed = RIVER.SEED_AMPLITUDE;
 	RIVER.SEED_AMPLITUDE = 0;

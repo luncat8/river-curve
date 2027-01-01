@@ -23,7 +23,7 @@ for (const noise of [0, 0.01, 0.1, 0.2]) {
 	const map = MAP.create(0.05);
 	map.tilt = 0.05;
 	MAP.generate(map, 7, noise);
-	const path = BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * SOURCE_DROP), RIVER.BAND);
+	const path = BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * SOURCE_DROP));
 	const river = RIVER.create(map, path);
 	const samples = river.reaches[0].samples;
 	WATER.seedSediment(river);

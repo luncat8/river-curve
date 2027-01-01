@@ -26,7 +26,7 @@ const scene = () => {
 	map.wrapX = map.wrapY = true;
 	MAP.generate(map, 7, 0.1, 16);
 	const sourceRow = Math.round(map.ny * 0.2);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, sourceRow, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, sourceRow));
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	WATER.amountStart(river);

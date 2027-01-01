@@ -60,7 +60,7 @@ const map = MAP.create(0.05);
 map.tilt = 0.2;
 MAP.generate(map, 7, 0.1);
 const path0 = BED.curvePath(map, 16, 120, 0.2);
-BED.dig(map, path0, RIVER.BAND);
+BED.dig(map, path0);
 const river = RIVER.create(map, path0);
 const reach = river.reaches[0];
 const samples = reach.samples;
@@ -139,9 +139,9 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	// it is a separate mechanism from the flow bank edits this invariant is about
 	let digging = false;
 	const digFn = BED.dig;
-	BED.dig = function (m, cells, halfBand) {
+	BED.dig = function (m, cells) {
 		digging = true;
-		const r = digFn.call(BED, m, cells, halfBand);
+		const r = digFn.call(BED, m, cells);
 		digging = false;
 		return r;
 	};
@@ -162,7 +162,7 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	m2.tilt = 0.2;
 	MAP.generate(m2, 7, 0.1);
 	const p2 = BED.curvePath(m2, 16, 120, 0.2);
-	BED.dig(m2, p2, RIVER.BAND);
+	BED.dig(m2, p2);
 	const r2 = RIVER.create(m2, p2);
 	WATER.seedSediment(r2);
 	for (let step = 0; step < 200; step++) {
@@ -184,7 +184,7 @@ assert.ok(reach.samples.every(s => Number.isFinite(s.x) && Number.isFinite(s.y) 
 	lm.tilt = 0.2;
 	MAP.generate(lm, 7, 0.1);
 	const lp = BED.curvePath(lm, 16, 120, 0.2);
-	BED.dig(lm, lp, RIVER.BAND);
+	BED.dig(lm, lp);
 	const lr = RIVER.create(lm, lp);
 	WATER.seedSediment(lr, 0);
 	WATER.ledgerStart(lm, lr);

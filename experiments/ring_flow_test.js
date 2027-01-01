@@ -20,7 +20,7 @@ map.tilt = 0.2;
 map.wrapX = true;
 map.wrapY = true;
 MAP.generate(map, 7, 0.1, 16);
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 

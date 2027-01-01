@@ -154,7 +154,7 @@ assert.ok(bent.dwL < 0 && bent.dwR < 0, 'both fills book their actual width volu
 		m.tilt = 0.2;
 		MAP.generate(m, 7, 0.1);
 		const path = BED.curvePath(m, 8, 60, 0.2);
-		BED.dig(m, path, RIVER.BAND);
+		BED.dig(m, path);
 		const rv = RIVER.create(m, path);
 		rv.reaches[0].discharge = q;
 		RIVER.seedSections(m, rv.reaches[0]);

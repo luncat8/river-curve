@@ -10,9 +10,11 @@ const BED = {
 	digToLower: true,
 	// set by trace: the walk ended at a pit it was not allowed to dig out of
 	stalled: false,
-	bed: null,
-	bedAt: null,
-	dist: null,
+	// bank cells dug each side of the path: the seeded centreline wanders RIVER.SEED_AMPLITUDE (2)
+	// off the path, so the corridor is that offset plus one bank cell, or the sampled waterline
+	// reads natural ground and stops descending
+	BAND: 3,
+	buffers: {},
 	target: { x: 0, y: 0 },
 
 	// live ground already carries tilt, so the bed envelope only needs the floor drop per cell;
@@ -25,10 +27,10 @@ const BED = {
 	// digPits defaults to on (a full channel to the sink); the app passes the "dig to nearest
 	// lower point" checkbox, so a world built while it is off starts as a short run that stops
 	// at its first pit, exactly like a continuation traced under the same rule
-	generate(map, sx, sy, halfBand, digPits) {
+	generate(map, sx, sy, digPits) {
 		const dig = digPits === undefined ? BED.digToLower : !!digPits;
 		const path = BED.trace(map, sx, sy, dig);
-		if (dig) BED.dig(map, path, halfBand);
+		if (dig) BED.dig(map, path);
 		return path;
 	},
 
@@ -266,65 +268,98 @@ const BED = {
 		];
 	},
 
-	// bed descends by grade per step; each band cell takes the bed of its nearest path cell
-	dig(map, path, halfBand) {
+	// the channel is the path plus one bank cell each side; a covered cell takes the bed of its
+	// nearest path cell, so the banks follow the ramp and never stand above it
+	dig(map, path) {
 		// the switch owns every artificial cut: off, the river may only move relief by erosion
 		if (!BED.digToLower) return 0;
-		const nx = map.nx;
-		const ny = map.ny;
-		const size = nx * ny;
-		BED.dug = 0;
-		const grade = BED.grade(map);
-		const band = halfBand > 1 ? halfBand : 1.5;
-		const reach = Math.ceil(band);
 		const count = path.length;
-		const beds = BED.bed && BED.bed.length >= count ? BED.bed : (BED.bed = new Float64Array(size));
-		for (let k = 0; k < count; k++) {
-			const i = path[k];
-			let bed = MAP.ground(map, i);
-			if (k > 0) {
-				const prev = path[k - 1];
-				const step = Math.max(Math.abs((i % nx) - (prev % nx)), Math.abs(((i / nx) | 0) - ((prev / nx) | 0)));
-				const natural = beds[k - 1] - grade * step;
-				if (natural < bed) bed = natural;
-			}
-			beds[k] = bed;
+		const size = map.nx * map.ny;
+		const beds = BED.buffer('beds', Float64Array, count);
+		const anchor = BED.buffer('anchor', Uint8Array, count);
+		const arc = BED.buffer('arc', Float64Array, count);
+		const env = BED.buffer('env', Float64Array, size);
+		const dist = BED.buffer('dist', Float64Array, size);
+		BED.bedAlong(map, path, beds, anchor, arc);
+		env.fill(Infinity, 0, size);
+		dist.fill(Infinity, 0, size);
+		for (let k = 0; k < count; k++) BED.cover(map, path[k], beds[k], env, dist);
+		BED.dug = 0;
+		for (let j = 0; j < size; j++) {
+			const bed = env[j];
+			if (bed === Infinity) continue;
+			const ground = MAP.ground(map, j);
+			if (!(ground > bed)) continue;
+			const r = MAP.carve(map, j, bed, ground - bed, 1);
+			BED.dug += r.visible + r.virtual;
 		}
-		let near = BED.bedAt;
-		let dist = BED.dist;
-		if (!near || near.length !== size) near = BED.bedAt = new Float64Array(size);
-		if (!dist || dist.length !== size) dist = BED.dist = new Float64Array(size);
-		dist.fill(Infinity);
-		near.fill(Infinity);
-		for (let k = 0; k < count; k++) {
-			const i = path[k];
-			const x = i % nx;
-			const y = (i / nx) | 0;
-			const bed = beds[k];
-			for (let yy = y - reach; yy <= y + reach; yy++) {
-				const dy = yy - y;
-				for (let xx = x - reach; xx <= x + reach; xx++) {
-					const dx = xx - x;
-					const d = dx * dx + dy * dy;
-					if (d > band * band) continue;
-					// the stored bed is one tile; a virtual Y continuation must not carve the opposite edge
-					if (yy < 0 || yy >= ny) continue;
-					const j = MAP.cellAt(map, xx, yy);
-					if (j < 0) continue;
-					if (d < dist[j]) {
-						dist[j] = d;
-						near[j] = bed;
-					}
+		return count;
+	},
+
+	// monotone bed along the path: a ground-limited cell holds its ground, and the cells between
+	// two of them fall on one straight ramp, so a pit joins the lower cell as a smooth gradient
+	bedAlong(map, path, beds, anchor, arc) {
+		const count = path.length;
+		const grade = BED.grade(map);
+		beds[0] = MAP.ground(map, path[0]);
+		anchor[0] = 1;
+		arc[0] = 0;
+		for (let k = 1; k < count; k++) {
+			const len = BED.stepLen(map, path[k - 1], path[k]);
+			arc[k] = arc[k - 1] + len;
+			const ground = MAP.ground(map, path[k]);
+			const chain = beds[k - 1] - grade * len;
+			anchor[k] = ground <= chain ? 1 : 0;
+			beds[k] = anchor[k] ? ground : chain;
+		}
+		let from = 0;
+		for (let k = 1; k < count; k++) {
+			if (!anchor[k]) continue;
+			BED.ramp(beds, arc, from, k);
+			from = k;
+		}
+	},
+
+	// the cells strictly between two anchors lie on the straight line between their beds; the
+	// slope is at least the grade because the later anchor sits below the chain before it
+	ramp(beds, arc, a, b) {
+		const span = arc[b] - arc[a];
+		const drop = beds[b] - beds[a];
+		for (let k = a + 1; k < b; k++) beds[k] = beds[a] + drop * (arc[k] - arc[a]) / span;
+	},
+
+	// offers one path cell's bed to its 3x3 neighbourhood (wrapped through the map): a cell keeps
+	// the bed of the nearest path cell, and on a tie the lower bed, so a path cell keeps its own
+	cover(map, cell, bed, env, dist) {
+		const nx = map.nx;
+		const x = cell % nx;
+		const y = (cell / nx) | 0;
+		for (let dy = -BED.BAND; dy <= BED.BAND; dy++) {
+			for (let dx = -BED.BAND; dx <= BED.BAND; dx++) {
+				const j = MAP.cellAt(map, x + dx, y + dy);
+				if (j < 0) continue;
+				const d = dx * dx + dy * dy;
+				if (d < dist[j]) {
+					dist[j] = d;
+					env[j] = bed;
 				}
 			}
 		}
-		for (let j = 0; j < size; j++) {
-			const bed = near[j];
-			if (bed === Infinity) continue;
-			const ground = MAP.ground(map, j);
-			if (ground > bed) { const r = MAP.carve(map, j, bed, ground - bed, 1); BED.dug += r.visible + r.virtual; }
-		}
-		return count;
+	},
+
+	// step length between 8-neighbour path cells, the minimum image on a wrapped X
+	stepLen(map, a, b) {
+		const nx = map.nx;
+		const dx = MAP.deltaX(map, (b % nx) - (a % nx));
+		const dy = ((b / nx) | 0) - ((a / nx) | 0);
+		return Math.hypot(dx, dy);
+	},
+
+	// reusable typed arrays: dig runs on every growth step, so each buffer grows once and is reused
+	buffer(name, Type, size) {
+		const held = BED.buffers[name];
+		if (held && held.length >= size) return held;
+		return (BED.buffers[name] = new Type(size));
 	},
 };
 

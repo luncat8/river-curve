@@ -20,7 +20,7 @@ const WINDOW = 5000;
 const map = MAP.create(0.05);
 map.tilt = 0.2;
 MAP.generate(map, 7, 0.2);
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2)));
 const baseline = Float32Array.from(map.heights);
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);

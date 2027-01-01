@@ -81,7 +81,7 @@ const tile = tilt => {
 {
 	const map = tile(-0.2);
 	map.wrapX = false;
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.8), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.8)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -108,7 +108,7 @@ const tile = tilt => {
 // are mirror images, nothing about the positive path changed
 {
 	const map = tile(0.2);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -158,7 +158,7 @@ const tile = tilt => {
 // stations fold to the level of the lap-0 chain and the ledger closes
 {
 	const map = tile(-0.2);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.8), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.8)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);

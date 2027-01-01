@@ -21,7 +21,7 @@ map.tilt = num('--tilt', 0.2);
 map.wrapX = flag('--wrapX');
 map.wrapY = flag('--wrapY');
 MAP.generate(map, 7, 0.1, 16);
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2)));
 WATER.seedSediment(river, LAW.SOURCE_SEDIMENT);
 WATER.ledgerStart(map, river);
 const spring = () => river.reaches.find(r => FLOWGRAPH.isSpring(r));
@@ -33,7 +33,7 @@ if (flag('--trib')) {
 	const y0 = num('--tribY0', 60), y1 = num('--tribY1', 90), x0 = num('--tribX0', 8), x1 = num('--tribX1', 56);
 	for (let y = y0; y <= y1; y++) cells.push(x0 + y * map.nx);
 	for (let x = x0; x <= x1; x++) cells.push(x + y1 * map.nx);
-	BED.dig(map, Int32Array.from(cells), RIVER.BAND);
+	BED.dig(map, Int32Array.from(cells));
 	const trib = RIVER.create(map, Int32Array.from(cells)).reaches[0];
 	trib.discharge = num('--tribQ', 0.04);
 	RIVER.setReachQ(map, trib, trib.discharge);

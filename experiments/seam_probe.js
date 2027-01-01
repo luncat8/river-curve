@@ -20,7 +20,7 @@ map.tilt = num('tilt', 0.2);
 map.wrapX = flag('wrapX');
 map.wrapY = flag('wrapY');
 MAP.generate(map, num('seed', 7), num('noise', 0.1), num('noiseScale', 16));
-const curve = BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND);
+const curve = BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2));
 const river = RIVER.create(map, curve);
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);

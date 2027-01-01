@@ -1669,7 +1669,7 @@ const RIVER = {
 		// dug cell stays its own instead of the deeper tip pulling the channel flat behind it
 		const digFrom = seam ? st.at : Math.max(0, st.at - RIVER.BAND);
 		const digCells = path.subarray(digFrom, end);
-		if (digCells.length) BED.dig(map, digCells, RIVER.BAND);
+		if (digCells.length) BED.dig(map, digCells);
 		const dug = BED.dug || 0;
 		const px = [];
 		const py = [];

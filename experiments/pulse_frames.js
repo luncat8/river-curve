@@ -30,7 +30,7 @@ map.wrapY = true;
 MAP.generate(map, 7, 0.1, 16);
 // the source sits at the uphill end of the ramp, so a negative tilt starts at the bottom
 const sourceRow = Math.round((map.ny - 1) * (tilt < 0 ? 0.8 : 0.2));
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, sourceRow, RIVER.BAND));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, sourceRow));
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);
 const spring = () => river.reaches.find(r => FLOWGRAPH.isSpring(r));

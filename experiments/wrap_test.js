@@ -105,7 +105,7 @@ assert.equal((wrappedPath[wrappedPath.length - 1] / 16) | 0, 15, 'wrapped trace 
 tm.wrapX = false;
 assert.ok(!crosses(BED.trace(tm, 12, 0)), 'unwrapped trace keeps the border');
 tm.wrapX = true;
-const seeded = RIVER.create(tm, BED.generate(tm, 12, 0, RIVER.BAND));
+const seeded = RIVER.create(tm, BED.generate(tm, 12, 0));
 const seededSamples = seeded.reaches[0].samples;
 assert.ok(Math.max(...seededSamples.map(s => s.x)) > 15, 'seeded stations stay unwrapped past the seam');
 assert.ok(seededSamples.every(s => Number.isFinite(s.ds) && s.ds > 0 && s.ds < 3.5), 'seeded spacing never jumps across the map');
@@ -162,7 +162,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	const q0 = reach.discharge;
 	const head = reach.samples[0];
@@ -234,7 +234,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	const head = reach.samples[0];
 	const mouth = reach.samples[reach.samples.length - 1];
@@ -271,7 +271,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	for (let y = 0; y < map.ny; y++) for (let x = 0; x < map.nx; x++) map.heights[x + y * map.nx] = (map.nx - 1 - x) * 0.01;
-	const river = RIVER.create(map, BED.generate(map, 2, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 2, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -304,7 +304,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.wrapY = true;
 	map.heights.fill(0);
 	for (let x = 0; x < map.nx; x++) map.heights[x + 2 * map.nx] = 0.3;
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -347,7 +347,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	for (let y = 21; y < map.ny; y++) hostCells.push(15 + y * map.nx);
 	const srcCells = [];
 	for (let y = 4; y <= 8; y++) srcCells.push(8 + y * map.nx);
-	BED.dig(map, Int32Array.from(hostCells.concat(srcCells)), RIVER.BAND);
+	BED.dig(map, Int32Array.from(hostCells.concat(srcCells)));
 	const river = RIVER.create(map, Int32Array.from(srcCells));
 	const host = RIVER.create(map, Int32Array.from(hostCells)).reaches[0];
 	host.discharge = 0;
@@ -409,7 +409,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	for (let y = 19; y < map.ny; y++) hostCells.push(15 + y * map.nx);
 	const splitCells = [];
 	for (let y = 4; y <= 26; y++) splitCells.push(8 + y * map.nx);
-	BED.dig(map, Int32Array.from(hostCells.concat(splitCells)), RIVER.BAND);
+	BED.dig(map, Int32Array.from(hostCells.concat(splitCells)));
 	const river = RIVER.create(map, Int32Array.from(hostCells));
 	const host = river.reaches[0];
 	host.discharge = 0;
@@ -452,7 +452,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0.5);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	const n0 = reach.samples.length;
 	WATER.seedSediment(river);
@@ -477,7 +477,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.wrapY = true;
 	map.heights.fill(0);
 	const bedPath = BED.curvePath(map, 4, 27, 0.35);
-	BED.dig(map, bedPath, RIVER.BAND);
+	BED.dig(map, bedPath);
 	for (let x = 0; x < map.nx; x++) map.heights[x] = 0.4 + x * 0.002;
 	const river = RIVER.create(map, bedPath);
 	const reach = river.reaches[0];
@@ -522,7 +522,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.wrapY = true;
 	map.heights.fill(0);
 	for (let x = 0; x < map.nx; x++) for (let y = 0; y < map.ny; y++) map.heights[x + y * map.nx] = (map.nx - 1 - x) * 0.01;
-	const river = RIVER.create(map, BED.generate(map, 2, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 2, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -559,7 +559,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, 8, 0, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, 0));
 	const reach = river.reaches[0];
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
@@ -590,7 +590,7 @@ for (const seed of [3, 8]) {
 	map.wrapY = true;
 	for (let i = 0; i < map.heights.length; i++) map.heights[i] = MAP.hash(i, seed, 17) * 0.2;
 	const path = BED.curvePath(map, 4, 12, 0);
-	BED.dig(map, path, 1);
+	BED.dig(map, path);
 	const river = RIVER.create(map, path);
 	const reach = river.reaches[0];
 	WATER.ledgerStart(map, river);
@@ -616,7 +616,7 @@ for (const seed of [3, 8]) {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, 8, 0, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, 0));
 	const reach = river.reaches[0];
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
@@ -672,7 +672,7 @@ for (const seed of [3, 8]) {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, 8, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, Math.round(map.ny * 0.2)));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -700,7 +700,7 @@ for (const seed of [3, 8]) {
 	map.tilt = 0.1;
 	map.wrapY = true;
 	map.heights.fill(0.5);
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2), RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round(map.ny * 0.2)));
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	RIVER.ensureWrap(map, river);
@@ -754,7 +754,7 @@ for (const seed of [3, 8]) {
 	map.wrapX = true;
 	map.wrapY = true;
 	MAP.generate(map, 7, 0, 16);
-	const river = RIVER.create(map, BED.generate(map, 8, 2, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, 2));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -798,7 +798,7 @@ for (const seed of [3, 8]) {
 	const paths = BED.crossPaths(map);
 	const river = { reaches: [] };
 	for (const p of paths) {
-		BED.dig(map, p, RIVER.BAND);
+		BED.dig(map, p);
 		river.reaches.push(RIVER.create(map, p).reaches[0]);
 	}
 	for (const r of river.reaches) for (const s of r.samples) { s.w = 2; s.wRef = 2; s.wExcess = 0; }
@@ -825,7 +825,7 @@ for (const seed of [3, 8]) {
 {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0.1;
-	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, 0, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, map.nx >> 1, 0));
 	const reach = river.reaches[0];
 	const n = reach.samples.length;
 	WATER.seedSediment(river);
@@ -867,7 +867,7 @@ for (const seed of [3, 8]) {
 	map.tilt = 0.2;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, 8, 10, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, 10));
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
 	run(map, river, 1500);
@@ -920,7 +920,7 @@ for (const seed of [3, 8]) {
 		map.wrapY = true;
 		map.heights.fill(0);
 		const hp = BED.crossPaths(map)[1];
-		BED.dig(map, hp, RIVER.BAND);
+		BED.dig(map, hp);
 		const river = { reaches: [RIVER.create(map, hp).reaches[0]] };
 		WATER.seedSediment(river);
 		WATER.ledgerStart(map, river);
@@ -962,12 +962,12 @@ for (const seed of [3, 8]) {
 	map.tilt = 0.2;
 	map.wrapY = true;
 	map.heights.fill(0);
-	const river = RIVER.create(map, BED.generate(map, 16, 6, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 16, 6));
 	const stem = river.reaches[0];
 	const cells = [];
 	for (let y = 10; y <= 26; y++) cells.push(24 + y * 32);
 	for (let x = 23; x >= 20; x--) cells.push(x + 26 * 32);
-	BED.dig(map, Int32Array.from(cells), RIVER.BAND);
+	BED.dig(map, Int32Array.from(cells));
 	const trib = RIVER.create(map, Int32Array.from(cells)).reaches[0];
 	trib.discharge = 0.03;
 	const tribHead = trib.samples[0];
@@ -1018,7 +1018,7 @@ for (const seed of [3, 8]) {
 	map.wrapX = true;
 	map.wrapY = true;
 	for (let i = 0; i < map.nx * map.ny; i++) map.heights[i] = 1 - 0.02 * (i % map.nx) - 0.004 * ((i / map.nx) | 0);
-	const river = RIVER.create(map, BED.generate(map, 28, 8, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 28, 8));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);
@@ -1039,7 +1039,7 @@ for (const seed of [3, 8]) {
 	const map = MAP.create(0.05, 16, 32);
 	map.tilt = 0;
 	for (let i = 0; i < map.nx * map.ny; i++) map.heights[i] = 1 - 0.02 * ((i / map.nx) | 0);
-	const river = RIVER.create(map, BED.generate(map, 8, 2, RIVER.BAND));
+	const river = RIVER.create(map, BED.generate(map, 8, 2));
 	const reach = river.reaches[0];
 	WATER.seedSediment(river);
 	WATER.ledgerStart(map, river);

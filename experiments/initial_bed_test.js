@@ -39,16 +39,16 @@ const seeded = () => {
 	return map;
 };
 const a = seeded();
-const pathA = BED.generate(a, 64, 0, 6);
+const pathA = BED.generate(a, 64, 0);
 const field = Float32Array.from(a.heights);
 const b = seeded();
-const pathB = BED.generate(b, 64, 0, 6);
+const pathB = BED.generate(b, 64, 0);
 assert.deepEqual(Array.from(pathA), Array.from(pathB), 'fixed seed reproduces path');
 assert.deepEqual(Array.from(a.heights), Array.from(b.heights), 'fixed seed reproduces dug heights');
 const c = MAP.create(0.05);
 MAP.generate(c, 8, 0.1);
 c.tilt = 0.05;
-const pathC = BED.generate(c, 64, 0, 6);
+const pathC = BED.generate(c, 64, 0);
 assert.notDeepEqual(Array.from(pathA), Array.from(pathC), 'another seed changes path');
 
 // path is 8-connected, unique, ends on the bottom row
@@ -90,7 +90,7 @@ assert.ok(pinnedLow < pathA.length / 10, `tilt already sits in ground; path is n
 const flat = MAP.create(0.05);
 MAP.generate(flat, 7, 0);
 flat.tilt = 0;
-const flatPath = BED.generate(flat, 64, 0, 6);
+const flatPath = BED.generate(flat, 64, 0);
 assert.equal(flatPath.length, ny, 'flat path is one cell per row');
 for (let k = 0; k < flatPath.length; k++) {
 	assert.equal(flatPath[k] % nx, 64, 'flat path holds the source column');
@@ -109,7 +109,7 @@ pocket.heights[row0 + 60] = 0.0005;
 pocket.heights[(5 + 20) * nx + 90] = 0.0002;
 pocket.heights[(ny - 1) * nx + 64] = 0;
 // 64 at row 5 has only higher neighbours -> pit; nearest lower cell is (60,5) at 0.0005 (d=16)
-const pitPath = BED.generate(pocket, 64, 5, 6);
+const pitPath = BED.generate(pocket, 64, 5);
 const jump = pitPath.indexOf(60 + row0);
 assert.ok(jump > 0, 'pit jump lands on the nearest lower cell');
 assert.equal(((pitPath[0] / nx) | 0), 5, 'starts at the requested row');
@@ -128,7 +128,7 @@ switchMap.heights[row0 + 60] = 0.0005;
 const switchBefore = Float32Array.from(switchMap.heights);
 BED.digToLower = false;
 BED.dug = 0;
-const offPath = BED.generate(switchMap, 64, 5, 6);
+const offPath = BED.generate(switchMap, 64, 5);
 assert.equal(BED.stalled, true, 'switch off stops the walk at its pit');
 assert.equal(offPath.length, 1, 'switch off walks nothing past the pit');
 assert.equal(BED.dug, 0, 'switch off books no dug material');
@@ -159,7 +159,7 @@ assert.equal(BED.stopAtPit(shapePath, stroke, true), stroke, 'pit jumps leave a 
 
 // waterlines strictly descend along the sampled centreline and widths seed from w_ref
 const map = seeded();
-const path2 = BED.generate(map, 64, 0, 6);
+const path2 = BED.generate(map, 64, 0);
 const river = RIVER.create(map, path2);
 const reach = river.reaches[0];
 const samples = reach.samples;
@@ -236,7 +236,7 @@ close(samples[10].vol, vol0, 'stored amount untouched by tilt');
 close(samples[10].w, Math.max(wet0, before.bed), 'width follows the carved channel and the standing amount through a tilt change');
 MAP.generate(map, 7, 0.1);
 map.tilt = 0.05;
-const again = RIVER.create(map, BED.generate(map, 64, 0, 6));
+const again = RIVER.create(map, BED.generate(map, 64, 0));
 assert.ok(again.reaches[0].samples.length === samples.length, 'fixed-seed reset reproduces sampling');
 
 // reach discharge needs a positive outlet head: pooled sections keep it instead of drying to Q=0

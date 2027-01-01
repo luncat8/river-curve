@@ -23,7 +23,7 @@ const makeWorld = (curved, source) => {
 	const savedSeed = RIVER.SEED_AMPLITUDE;
 	if (!curved) RIVER.SEED_AMPLITUDE = 0;
 	const path = curved ? BED.curvePath(map, 16, 120, 0.2) : RIVER.straightPath(map);
-	BED.dig(map, path, RIVER.BAND);
+	BED.dig(map, path);
 	const river = RIVER.create(map, path);
 	RIVER.SEED_AMPLITUDE = savedSeed;
 	LAW.SOURCE_SEDIMENT = source;

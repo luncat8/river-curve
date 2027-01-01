@@ -23,7 +23,7 @@ if (ERODE) LAW.ERODE_RATE = ERODE;
 const map = MAP.create(0.05);
 map.tilt = 0.2;
 MAP.generate(map, 7, NOISE);
-const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND));
+const river = RIVER.create(map, BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2)));
 LAW.SOURCE_SEDIMENT = SOURCE;
 WATER.seedSediment(river, SOURCE);
 WATER.ledgerStart(map, river);

@@ -137,7 +137,7 @@ const assertSettled = (river, label) => {
 	const big = MAP.create(0.05);
 	big.tilt = 0.2;
 	MAP.generate(big, 7, 0.1);
-	const river = RIVER.create(big, BED.generate(big, big.nx >> 1, Math.round((big.ny - 1) * 0.2), RIVER.BAND));
+	const river = RIVER.create(big, BED.generate(big, big.nx >> 1, Math.round((big.ny - 1) * 0.2)));
 	WATER.seedSediment(river);
 	WATER.ledgerStart(big, river);
 	const start = WATER.ledger.eroded - WATER.ledger.deposited;

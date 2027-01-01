@@ -176,7 +176,7 @@ function toggleSourceAt(w, px, py, fit) {
 		register(head);
 		return;
 	}
-	const cells = BED.generate(map, w.x, w.y, RIVER.BAND, BED.digToLower);
+	const cells = BED.generate(map, w.x, w.y, BED.digToLower);
 	if (!cells || cells.length < 2) return;
 	const created = RIVER.create(map, cells);
 	const reach = created.reaches[0];
@@ -569,14 +569,14 @@ function buildWorld() {
 	if (preset && preset.shape) {
 		shapePaths = preset.shape === 'rings' ? BED.ringPaths(APP.map) : preset.shape === 'mesh' ? BED.meshPaths(APP.map) : BED.crossPaths(APP.map);
 		APP.path = shapePaths[0];
-		for (let p = 0; p < shapePaths.length; p++) BED.dig(APP.map, shapePaths[p], RIVER.BAND);
+		for (let p = 0; p < shapePaths.length; p++) BED.dig(APP.map, shapePaths[p]);
 	} else if (preset) {
 		const amp = preset.amplitude * (sz.nx / MAP.NX);
 		const wave = preset.wavelength * (sz.ny / MAP.NY);
 		APP.path = BED.curvePath(APP.map, amp, wave, fromTop, BED.digToLower);
-		BED.dig(APP.map, APP.path, RIVER.BAND);
+		BED.dig(APP.map, APP.path);
 	} else {
-		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), RIVER.BAND, BED.digToLower);
+		APP.path = BED.generate(APP.map, APP.map.nx >> 1, Math.round((APP.map.ny - 1) * fromTop), BED.digToLower);
 	}
 	APP.scene.map = APP.map;
 	const prevSeedAmp = RIVER.SEED_AMPLITUDE;
@@ -681,7 +681,7 @@ function digDrawnIntoSim(button) {
 	syncWrap();
 	RIVER.MAP_NX = nextMap.nx;
 	RIVER.MAP_NY = nextMap.ny;
-	BED.dig(APP.map, cells, RIVER.BAND);
+	BED.dig(APP.map, cells);
 
 	const samples = new Array(fixed.n);
 	for (let i = 0; i < fixed.n; i++) samples[i] = RIVER.section(fixed.x[i], fixed.y[i]);

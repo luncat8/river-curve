@@ -492,3 +492,9 @@ pond at a junction has no single waterline and `back` can flip on one side only.
 - **A cut loose piece is channel, not a shaving.** `detachCut`'s ring folded straight back by
   `absorbDegenerate` rebuilds the neck it was cut from; a per-resolve `cutStamp` keeps the shaving
   rule from firing on the piece it just made.
+
+## Initial dig brush width vs seeded centreline (2027-01-01)
+
+- The initial dig stamped a disk of `RIVER.BAND = 6` around every path cell and gave each cell the bed of its nearest path cell. At turns and pits the disks read as circles. Narrowing to 1 cell is not free: `RIVER.SEED_AMPLITUDE = 2` moves the sampled centreline 2+ cells off the path, so stencil cells outside a 1-cell band stay natural ground and the sampled waterline stops descending (about half of the samples on six seeds).
+- Band 3 fixes the waterline on all seeds, but four downstream fixtures (`ramp_direction`, `ring_flow`, `seam_fusion`, `water_amount`) lose their expected headroom and pass only with the old band 6 disk. The cause was not diagnosed; the wrap continuation walk and the ballooning discharge are the suspects.
+- A min-over-covering-cells envelope at band 6 does not pass the fixture set either (initial_bed waterline and ring_flow still fail).

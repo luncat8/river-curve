@@ -29,7 +29,7 @@ map.wrapX = wrapX;
 map.wrapY = wrapY;
 MAP.generate(map, 7, 0.1, 16);
 const sourceRow = Math.round((map.ny - 1) * (tilt < 0 ? 0.8 : 0.2));
-const path = BED.generate(map, map.nx >> 1, sourceRow, RIVER.BAND);
+const path = BED.generate(map, map.nx >> 1, sourceRow);
 const river = RIVER.create(map, path);
 WATER.seedSediment(river);
 WATER.ledgerStart(map, river);

@@ -69,9 +69,9 @@ MAP.generate(map, 7, 0.1);
 let path;
 if (scene === 'curved') {
 	path = BED.curvePath(map, 16, 120, 0.2);
-	BED.dig(map, path, RIVER.BAND);
+	BED.dig(map, path);
 } else {
-	path = BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2), RIVER.BAND);
+	path = BED.generate(map, map.nx >> 1, Math.round((map.ny - 1) * 0.2));
 }
 const river = RIVER.create(map, path);
 WATER.seedSediment(river, LAW.SOURCE_SEDIMENT);

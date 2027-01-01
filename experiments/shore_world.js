@@ -38,7 +38,7 @@ function build(scene, { nx = 64, ny = 128, fraction = 0 } = {}) {
 	const seedAmplitude = RIVER.SEED_AMPLITUDE;
 	if (shaped || scene === 'wave') RIVER.SEED_AMPLITUDE = 0;
 	const river = { reaches: [] };
-	for (const path of paths) BED.dig(map, path, RIVER.BAND);
+	for (const path of paths) BED.dig(map, path);
 	for (const path of paths) river.reaches.push(...RIVER.create(map, path).reaches);
 	RIVER.SEED_AMPLITUDE = seedAmplitude;
 	if (shaped) for (const reach of river.reaches) for (const sample of reach.samples) sample.w = sample.wRef = 2;
