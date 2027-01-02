@@ -10,10 +10,14 @@ const BED = {
 	digToLower: true,
 	// set by trace: the walk ended at a pit it was not allowed to dig out of
 	stalled: false,
-	// bank cells dug each side of the path: the seeded centreline wanders RIVER.SEED_AMPLITUDE (2)
-	// off the path, so the corridor is that offset plus one bank cell, or the sampled waterline
-	// reads natural ground and stops descending
+	// trench cross-section: the bed is WIDTH cells wide, BANK bank cells sit each side, and the
+	// stamp is the disc of that radius — a square band reads as brush at every turn of the path.
+	// The seeded centreline (RIVER.SEED_AMPLITUDE plus smoothing) must stay inside the disc, or
+	// the sampled waterline reads natural ground and stops descending
+	WIDTH: 3,
+	BANK: 1,
 	BAND: 3,
+	STAMP2: 6.25,
 	buffers: {},
 	target: { x: 0, y: 0 },
 
@@ -101,20 +105,20 @@ const BED = {
 		return Int32Array.from(cells);
 	},
 
-	// nearest cell below the pit level on the downhill side of the pit; a plain axis falls
-	// back to the edge row under the pit column, a wrapped one has no edge (y = -1)
+	// nearest cell of lower total height (heights + tilt): the 3D downhill vector a pit digs
+	// along. The whole tile is searched — downhill is the vector, not a map row — and a
+	// candidate whose straight line crosses walked cells is skipped, so the trench never
+	// crosses the channel already walked. No lower cell at all: a plain axis falls back to
+	// the edge row under the pit column, a wrapped one has no edge (y = -1)
 	lowerTarget(map, seen, cx, cy) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const level = MAP.ground(map, cx + cy * nx);
 		const out = BED.target;
 		out.x = cx;
-		// the edge row exists only where the ramp runs off the tile: a wrapped axis has
-		// none, and the ramp's own tilt decides which edge that is
-		const down = MAP.lapSign(map) > 0;
-		out.y = map.wrapY ? -1 : down ? ny - 1 : 0;
+		out.y = map.wrapY ? -1 : MAP.lapSign(map) > 0 ? ny - 1 : 0;
 		let best = Infinity;
-		for (let y = cy; down ? y < ny : y >= 0; y += down ? 1 : -1) {
+		for (let y = 0; y < ny; y++) {
 			for (let x = 0; x < nx; x++) {
 				const dx = MAP.deltaX(map, x - cx);
 				const d = dx * dx + (y - cy) * (y - cy);
@@ -270,7 +274,7 @@ const BED = {
 
 	// the channel is the path plus one bank cell each side; a covered cell takes the bed of its
 	// nearest path cell, so the banks follow the ramp and never stand above it
-	dig(map, path) {
+	dig(map, path, start) {
 		// the switch owns every artificial cut: off, the river may only move relief by erosion
 		if (!BED.digToLower) return 0;
 		const count = path.length;
@@ -280,7 +284,7 @@ const BED = {
 		const arc = BED.buffer('arc', Float64Array, count);
 		const env = BED.buffer('env', Float64Array, size);
 		const dist = BED.buffer('dist', Float64Array, size);
-		BED.bedAlong(map, path, beds, anchor, arc);
+		BED.bedAlong(map, path, beds, anchor, arc, start);
 		env.fill(Infinity, 0, size);
 		dist.fill(Infinity, 0, size);
 		for (let k = 0; k < count; k++) BED.cover(map, path[k], beds[k], env, dist);
@@ -297,11 +301,13 @@ const BED = {
 	},
 
 	// monotone bed along the path: a ground-limited cell holds its ground, and the cells between
-	// two of them fall on one straight ramp, so a pit joins the lower cell as a smooth gradient
-	bedAlong(map, path, beds, anchor, arc) {
+	// two of them fall on one straight ramp, so a pit joins the lower cell as a smooth gradient.
+	// `start` continues a trench another segment began (a seam chunk continues the mouth's own
+	// carved level); without it the segment anchors at the ground of its first cell
+	bedAlong(map, path, beds, anchor, arc, start) {
 		const count = path.length;
 		const grade = BED.grade(map);
-		beds[0] = MAP.ground(map, path[0]);
+		beds[0] = start === undefined ? MAP.ground(map, path[0]) : start;
 		anchor[0] = 1;
 		arc[0] = 0;
 		for (let k = 1; k < count; k++) {
@@ -328,17 +334,23 @@ const BED = {
 		for (let k = a + 1; k < b; k++) beds[k] = beds[a] + drop * (arc[k] - arc[a]) / span;
 	},
 
-	// offers one path cell's bed to its 3x3 neighbourhood (wrapped through the map): a cell keeps
-	// the bed of the nearest path cell, and on a tie the lower bed, so a path cell keeps its own
+	// offers one path cell's bed to its disc neighbourhood (wrapped through the map): a cell keeps
+	// the bed of the nearest path cell, and a tie keeps the first, so a path cell keeps its own.
+	// Y stays inside the tile: a trench is continued across the seam by the next lap's own
+	// growth dig, never pre-carved to this lap's mouth level, or the re-entry sits at the pit
 	cover(map, cell, bed, env, dist) {
 		const nx = map.nx;
+		const ny = map.ny;
 		const x = cell % nx;
 		const y = (cell / nx) | 0;
 		for (let dy = -BED.BAND; dy <= BED.BAND; dy++) {
+			const yy = y + dy;
+			if (yy < 0 || yy >= ny) continue;
 			for (let dx = -BED.BAND; dx <= BED.BAND; dx++) {
-				const j = MAP.cellAt(map, x + dx, y + dy);
-				if (j < 0) continue;
 				const d = dx * dx + dy * dy;
+				if (d > BED.STAMP2) continue;
+				const j = MAP.cellAt(map, x + dx, yy);
+				if (j < 0) continue;
 				if (d < dist[j]) {
 					dist[j] = d;
 					env[j] = bed;

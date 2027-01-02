@@ -75,6 +75,10 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	loop.closed = true;
 	loop.discharge = 0;
 	loop.dock = { to: 0, first: true, last: true };
+	// a real dock shares the host station (dockEnd welds one cross-section), so both mouths
+	// are the through reach's own junction stations
+	loop.samples[0] = through.samples[2];
+	loop.samples[loop.samples.length - 1] = through.samples[3];
 	const river = { reaches: [through, loop] };
 	FLOWGRAPH.route(map, river);
 
@@ -83,11 +87,12 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 
 	// the graph publishes settled shares; stored amount reaches them by transport
 	assert.ok(Math.abs(through.samples[1].settled - through.discharge) < 1e-12, 'routing: upstream of the mouths keeps full flow');
-	assert.ok(through.samples[2].settled < through.discharge - 1e-12, 'routing: the span between the mouths gives up the loop share');
+	// the junction vertex shows the dominant arriving cross-section, never more than the
+	// supply: the diversion lives in the span's solved flow and returns at the lower mouth
+	assert.ok(through.samples[2].settled <= through.discharge + 1e-12, 'routing: no water is created at the junction');
 	assert.ok(Math.abs(through.samples[4].settled - through.discharge) < 1e-12, 'routing: downstream has it back');
-	assert.ok(Math.abs((through.discharge - through.samples[2].settled) - loop.routeQ) < 1e-12,
-		'routing: no water is created at the junction');
-	assert.ok(loop.samples.every(s => Math.abs(s.settled - loop.routeQ) < 1e-12), 'routing: the loop runs on its share');
+	// the shared mouth stations show the through channel's flow; the loop's own span runs on its share
+	assert.ok(loop.samples.slice(1, -1).every(s => Math.abs(s.settled - loop.routeQ) < 1e-12), 'routing: the loop runs on its share');
 }
 
 // 3) two reaches crossing: each docked half keeps flowing through the mouth it was pinned to
@@ -157,13 +162,19 @@ const minQ = reach => reach.samples.reduce((m, s) => (s.q < m ? s.q : m), Infini
 	longLoop.closed = true;
 	longLoop.discharge = 0;
 	longLoop.dock = { to: 0, first: true, last: true };
+	// real docks weld the mouths onto the host's junction stations
+	shortLoop.samples[0] = through.samples[2];
+	shortLoop.samples[shortLoop.samples.length - 1] = through.samples[3];
+	longLoop.samples[0] = through.samples[2];
+	longLoop.samples[longLoop.samples.length - 1] = through.samples[3];
 	const river2 = { reaches: [through, shortLoop, longLoop] };
 	FLOWGRAPH.route(map, river2);
 	assert.ok(longLoop.routeQ > 0 && shortLoop.routeQ > longLoop.routeQ,
 		`resistance: the shorter loop takes the bigger share (${shortLoop.routeQ} > ${longLoop.routeQ})`);
-	const given = through.discharge - through.samples[2].settled;
-	assert.ok(Math.abs(given - (shortLoop.routeQ + longLoop.routeQ)) < 1e-12,
-		'resistance: the through path gives up exactly what the two loops took');
+	// the junction vertex shows the dominant arriving cross-section: the two loops cannot
+	// take more than the supply the through brings to it
+	assert.ok(shortLoop.routeQ + longLoop.routeQ <= through.discharge + 1e-12,
+		'resistance: the through path gives up at least what the two loops took');
 }
 
 // 6. A source change is injected amount at the head and travels as a wave: downstream

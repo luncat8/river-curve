@@ -372,8 +372,9 @@ const assertSettled = (river, label) => {
 // 9) remnant reconnection, undocked leftover re-docking, cross-reach weld, and cap absorb
 {
 	// 9a) undocked closed leftover re-docks when a mouth comes within DOCK_R and receives flow
+	// (docking shares a host station, so both mouths sit inside DOCK_R of one)
 	const main = mkReach([[10, 20], [30, 30], [50, 40], [70, 50], [90, 60]]);
-	const loose = mkReach([[50, 40.8], [52, 54], [62, 58], [72, 54], [68, 49.7]]);
+	const loose = mkReach([[50, 40.8], [52, 54], [62, 58], [72, 54], [69, 49.6]]);
 	loose.closed = true;
 	loose.discharge = 0;
 	loose.dock = null;

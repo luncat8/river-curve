@@ -101,7 +101,10 @@ const FLOWGRAPH = {
 			reaches[r].backLast = false;
 			if (reaches[r].take) reaches[r].take.fill(-1);
 			const list = reaches[r].samples;
-			for (let i = 0; i < list.length; i++) list[i].pin = list[i].back = false;
+			for (let i = 0; i < list.length; i++) {
+				list[i].pin = list[i].back = false;
+				list[i].settled = 0;
+			}
 		}
 		if (!this.build(map, reaches)) return river;
 		this.connect();
@@ -605,14 +608,17 @@ const FLOWGRAPH = {
 				// divides by conveyance as it did when the springs were live.
 				const up = back ? b[e] : a[e];
 				if (outTotal[up] > 0) RIVER.setTake(reach, back ? i1[e] : i0[e], q / outTotal[up]);
-				for (let i = i0[e]; i < i1[e] || (last && i === i1[e]); i++) {
-					const s = list[i];
-					s.flow = flow[e];
-					// a junction sends its load on with the edge below it
-					s.back = i > 0 && i === i0[e] ? backBefore : back;
-					s.pin = back || i === i0[e];
-					s.settled = calm;
-				}
+				for (let i = i0[e]; i <= i1[e]; i++) {
+				const s = list[i];
+				s.flow = flow[e];
+				// a junction sends its load on with the edge below it
+				s.back = i > 0 && i === i0[e] ? backBefore : back;
+				s.pin = back || i === i0[e];
+				// a shared junction station is written by every arm at it: the cross-section
+				// shows its dominant flow, so a mouth cannot clobber the through channel.
+				// The route reset zeroes settled, so the max is fresh every route
+				if (calm > s.settled) s.settled = calm;
+			}
 				backBefore = back;
 			}
 			reach.qSeeded = true;

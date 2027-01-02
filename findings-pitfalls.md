@@ -498,3 +498,32 @@ pond at a junction has no single waterline and `back` can flip on one side only.
 - The initial dig stamped a disk of `RIVER.BAND = 6` around every path cell and gave each cell the bed of its nearest path cell. At turns and pits the disks read as circles. Narrowing to 1 cell is not free: `RIVER.SEED_AMPLITUDE = 2` moves the sampled centreline 2+ cells off the path, so stencil cells outside a 1-cell band stay natural ground and the sampled waterline stops descending (about half of the samples on six seeds).
 - Band 3 fixes the waterline on all seeds, but four downstream fixtures (`ramp_direction`, `ring_flow`, `seam_fusion`, `water_amount`) lose their expected headroom and pass only with the old band 6 disk. The cause was not diagnosed; the wrap continuation walk and the ballooning discharge are the suspects.
 - A min-over-covering-cells envelope at band 6 does not pass the fixture set either (initial_bed waterline and ring_flow still fail).
+
+## Docked-ledger folds and junction settled shares (2027-01-01, suite 32/32)
+
+- **Folding a reach's tail into a vertex counts one pool twice when the tail is shared.**
+  `wrapTruncate`/`foldNub`/`wrapSelfDock` folded load/vol of stations another reach also holds
+  (docked mouths, cut twins) — signature: `residual = +0.078` in wrap_test's docked ledger.
+  `RIVER.foldWater(river, samples, from, to)` (+ `RIVER.folded` scratch, no hot-path allocation)
+  skips `sharedTwin === markShared(river)` stamps; all fold sites go through it.
+- **`dockEnd`'s pin must fold the mouth's water only when the mouth is not itself shared.**
+  `pinStation(J, s)` copies `s`'s pool into `J`; a mouth station that is a shared cut vertex
+  stays booked on the piece that keeps it, so the fold double-books (residual +0.0766 at the
+  dock step). Guard the fold with the same `markShared` stamp; keep the section merge unconditional.
+- **`apply`'s settled writes are max-across-writers over full spans, reset each route.** Plain
+  last-write lets a mouth clobber the through channel's junction share (routing "water created");
+  an end-exclusive max leaves the two ends of a docked loop reading different arms (flow_graph
+  "one share along the loop"). Every edge writes i0..i1 inclusive, `if (calm > s.settled)`,
+  and the route reset zeroes settled so the max is fresh. A shared junction vertex shows the
+  dominant arriving cross-section; the diversion shows in the span's solved flow, not the vertex.
+- **Case-5's two-spring junction needs the dug L to reach the host trench.** A mouth short of the
+  channel stays outside `DOCK_R`, the graph keeps it a boundary outlet, and the trib's share
+  never joins the junction. Same fixture class as topology 9a.
+- **long_balance's bounds guard runaway, not transients.** A reabsorbing 12-station piece pooled
+  one window of wide sections (w 29, q 0.41) around step 4020 and recovered; the ledger stayed
+  clean and the settled regime stayed a trunk. The contract is the sustained bound over the run's
+  last stretch, not an instant peak.
+- **A torus ramp cannot descend everywhere in X**, so the X seam always rises and the growth dig
+  (monotone, never climbs) cannot cross it; base's "X-crossing" came from the old SEED_AMPLITUDE=2
+  meander pushing stations onto natural ground across the seam. wrap_test case 6 asserts the Y-lap
+  crossing instead.

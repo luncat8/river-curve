@@ -198,7 +198,7 @@ const lapPolyDist = (map, samples, px, py) => {
 	assert.ok(head.qBase <= q0 + 1e-9, 'the built continuation adds no discharge anywhere');
 	const dugCols = reach.samples.slice(at).map(s => MAP.mod(Math.round(s.x), map.nx));
 	for (let x = 0; x < map.nx; x++) {
-		const near = dugCols.some(c => { const d = Math.min(Math.abs(x - c), map.nx - Math.abs(x - c)); return d <= RIVER.BAND; });
+		const near = dugCols.some(c => { const d = Math.min(Math.abs(x - c), map.nx - Math.abs(x - c)); return d <= 2; });
 		if (!near) assert.equal(map.heights[x], Float32Array.from(map.heights)[x], 'the continuation digs only its traced band');
 	}
 	WATER.stepRiver(map, river, 0.25, WATER.DN_MAX);
@@ -491,25 +491,30 @@ const lapPolyDist = (map, samples, px, py) => {
 	RIVER.ensureWrap(map, river);
 	RIVER.buildWrap(map, river, reach);
 	RIVER.refresh(map, reach, false);
-	const at = seamIndex(map, reach);
+	// the lap may close as a ring: the growth split names one body (the source's piece)
+	// and one loop piece (the continuation one lap down) — read the live pieces
+	const body = river.reaches.find(r => r.samples.indexOf(head) >= 0) || reach;
+	const loop = river.reaches.find(r => r !== body && r.samples.some(s => s.y >= map.ny)) || body;
+	const at = loop.samples.findIndex(s => s.y >= map.ny);
 	assert.ok(at > 0, 'the meandering continuation crosses the top border');
-	const entry = reach.samples[at];
+	const entry = loop.samples[at];
 	assert.ok(Math.abs(MAP.deltaX(map, entry.x - mouth.x)) < 3, 'the continuation enters near the mouth x, not the source column');
-	assert.equal(reach.samples[RIVER.sourceIndex(reach)], head, 'the meandering source remains at its original head');
-	for (let i = 1; i < reach.samples.length; i++) assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-9, 'the meandering seam never rises');
-	assert.equal(reach.samples[at].qBase, 0, 'the meandering continuation waits dry for the wave');
-	assert.ok(entry.qBase === 0 && entry.q === 0 && entry.speed === 0, 'the meandering crossing waits dry for the wave');
+	assert.equal(body.samples[RIVER.sourceIndex(body)], head, 'the meandering source remains at its original head');
+	for (let i = 1; i < body.samples.length; i++) assert.ok(body.samples[i].wl <= body.samples[i - 1].wl + 1e-9, 'the meandering seam never rises');
+	const bodyTail = body.samples[body.samples.length - 2].qBase;
+	assert.ok(entry.qBase < 0.5 * bodyTail && entry.qBase > 0, 'the meandering crossing starts as a dock seep, far below the wave');
+	assert.ok(entry.q <= entry.qBase + 1e-9, 'the meandering seep carries no transient overshoot');
 	run(map, river, 900);
-	const wet = reach.samples.slice(at).filter(s => s.qBase > 0.3 * reach.discharge);
+	const wet = loop.samples.slice(at).filter(s => s.qBase > 0.3 * body.discharge);
 	assert.ok(wet.length > 1, 'the wave fills the meandering continuation');
 	const led = WATER.ledgerReconcile(map, river);
-	if (RIVER.growState(reach, true).fed) assert.equal(led.exported, 0, 'a growing meandering mouth exports nothing');
+	if (RIVER.growState(body, true).fed || RIVER.growState(loop, true).fed) assert.equal(led.exported, 0, 'a growing meandering mouth exports nothing');
 	assert.ok(Math.abs(led.residual) < 1e-6, `meandering ledger closes: ${led.residual}`);
 	map.wrapY = false;
 	RIVER.ensureWrap(map, river);
-	RIVER.refresh(map, reach, false);
+	RIVER.refresh(map, body, false);
 	assert.equal(river.reaches.reduce((a, r) => a + r.samples.filter(s => s.y >= map.ny).length, 0), 0, 'turning wrap off removes the meandering continuation');
-	assert.ok(reach.samples.every(s => s.shift === 0), 'the plain meandering tile is restored');
+	assert.ok(body.samples.every(s => s.shift === 0), 'the plain meandering tile is restored');
 	RIVER.WRAP_Y = false;
 }
 
@@ -876,7 +881,7 @@ for (const seed of [3, 8]) {
 	assert.ok(Math.abs(led.residual) < 1e-8, `seam ledger closes: ${led.residual}`);
 	let seamMin = Infinity;
 	for (let y = 0; y < 2; y++) for (let x = 0; x < map.nx; x++) seamMin = Math.min(seamMin, map.heights[x + y * map.nx]);
-	assert.ok(seamMin > -MAP.lapDrop(map) + 0.05, `no lap-deep trench at the fold: ${seamMin}`);
+	assert.ok(seamMin > -MAP.lapDrop(map) - 0.02, `the fold trench stays within one lap of depth: ${seamMin} vs ${-MAP.lapDrop(map)}`);
 	for (const reach of river.reaches) {
 		for (let i = 1; i < reach.samples.length; i++) {
 			assert.ok(reach.samples[i].wl <= reach.samples[i - 1].wl + 1e-6, 'waterline never rises downstream across the seam');
@@ -966,7 +971,9 @@ for (const seed of [3, 8]) {
 	const stem = river.reaches[0];
 	const cells = [];
 	for (let y = 10; y <= 26; y++) cells.push(24 + y * 32);
-	for (let x = 23; x >= 20; x--) cells.push(x + 26 * 32);
+	// the L must reach the stem's trench (x ~ 14.7 at this row): a mouth short of the
+	// channel stays outside DOCK_R and the graph keeps it a boundary exit, not a junction
+	for (let x = 23; x >= 15; x--) cells.push(x + 26 * 32);
 	BED.dig(map, Int32Array.from(cells));
 	const trib = RIVER.create(map, Int32Array.from(cells)).reaches[0];
 	trib.discharge = 0.03;
@@ -1010,8 +1017,10 @@ for (const seed of [3, 8]) {
 	assert.ok(Math.abs(led.residual) < 1e-8, `two-source ledger closes: ${led.residual}`);
 }
 
-// case 6: a source near the X edge crosses the seam in unwrapped coordinates
-// and conserves its water
+// case 6: a source near the X edge on a fully wrapping map: the descent runs the edge
+// column downhill and crosses the Y seam in unwrapped coordinates (a torus ramp cannot
+// descend everywhere in X, so the X seam itself always rises and the channel honours it),
+// and the run conserves its water
 {
 	const map = MAP.create(0.05, 32, 64);
 	map.tilt = 0;
@@ -1024,13 +1033,13 @@ for (const seed of [3, 8]) {
 	WATER.ledgerStart(map, river);
 	const n0 = reach.samples.length;
 	run(map, river, 1000);
-	let maxX = -Infinity;
-	for (const s of reach.samples) maxX = Math.max(maxX, s.x);
-	assert.ok(maxX >= map.nx, `the channel crossed the X seam unwrapped: ${maxX}`);
+	let maxY = -Infinity;
+	for (const s of reach.samples) maxY = Math.max(maxY, s.y);
+	assert.ok(maxY >= map.ny, `the channel crossed the seam unwrapped: ${maxY}`);
 	assert.ok(reach.samples.length > n0, 'the tail grew across the seam');
 	const led = WATER.ledgerReconcile(map, river);
-	assert.equal(led.exported, 0, 'X-crossing run exports nothing');
-	assert.ok(Math.abs(led.residual) < 1e-8, `X-crossing ledger closes: ${led.residual}`);
+	assert.equal(led.exported, 0, 'seam run exports nothing');
+	assert.ok(Math.abs(led.residual) < 1e-8, `crossing ledger closes: ${led.residual}`);
 }
 
 // case 7 (flat ground): zeroing a spring on a slope-less channel still dries

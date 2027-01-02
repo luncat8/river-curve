@@ -8,11 +8,12 @@ const RIVER = {
 	ROUGHNESS: 0.04,
 	DEFAULT_WIDTH: 8,
 	SMOOTH_PASSES: 3,
-	BAND: 6,
 	// the cut strip is the curve-adjacent half-cell per side; the fill strip sits one cell farther out
 	STRIP_DEPTH: 0.5,
-	// a reach with zero curvature can never erode: the seed gives the migration feedback one long-wave bend
-	SEED_AMPLITUDE: 2,
+	// a reach with zero curvature can never erode: the seed gives the migration feedback one
+	// long-wave bend. One cell, so the sampled centreline stays inside the dug trench disc
+	// (bed.js WIDTH + banks): any wider and the waterline reads natural ground beside it
+	SEED_AMPLITUDE: 1,
 	SEED_WAVELENGTH: 96,
 	FP_CAP: 64,
 	MIGRATION_SMOOTH_PASSES: 2,
@@ -1162,34 +1163,59 @@ const RIVER = {
 		return hit;
 	},
 
+	// water of the stations a fold removes; a station another reach also holds keeps its
+	// water with that reach — one vertex, one booking
+	folded: { load: 0, vol: 0 },
+	foldWater(river, samples, from, to) {
+		const stamp = river ? RIVER.markShared(river) : 0;
+		const out = RIVER.folded;
+		out.load = 0;
+		out.vol = 0;
+		for (let k = from; k < to; k++) {
+			const s = samples[k];
+			if (s.sharedTwin === stamp) continue;
+			out.load += s.load || 0;
+			out.vol += s.vol || 0;
+		}
+		return out;
+	},
+
 	// end the continuation at its crossing point: stations past it fold their load into
 	// the crossing station, which takes the point itself
-	wrapTruncate(reach, last, j, u, x, y) {
+	wrapTruncate(river, reach, last, j, u, x, y) {
 		const samples = reach.samples;
 		if (!last) {
 			if (u >= 1 - 1e-9) {
 				const keep = samples[j + 1];
-				for (let k = j; k >= 0; k--) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+				const f = RIVER.foldWater(river, samples, 0, j + 1);
+				keep.load += f.load;
+				keep.vol += f.vol;
 				samples.splice(0, j + 1);
 				return keep;
 			}
 			const keep = samples[j];
 			keep.x = x;
 			keep.y = y;
-			for (let k = j - 1; k >= 0; k--) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+			const f = RIVER.foldWater(river, samples, 0, j);
+			keep.load += f.load;
+			keep.vol += f.vol;
 			samples.splice(0, j);
 			return keep;
 		}
 		if (u <= 1e-9) {
 			const keep = samples[j];
-			for (let k = j + 1; k < samples.length; k++) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+			const f = RIVER.foldWater(river, samples, j + 1, samples.length);
+			keep.load += f.load;
+			keep.vol += f.vol;
 			samples.length = j + 1;
 			return keep;
 		}
 		const keep = samples[j + 1];
 		keep.x = x;
 		keep.y = y;
-		for (let k = j + 2; k < samples.length; k++) { keep.load += samples[k].load || 0; keep.vol += samples[k].vol || 0; }
+		const f = RIVER.foldWater(river, samples, j + 2, samples.length);
+		keep.load += f.load;
+		keep.vol += f.vol;
 		samples.length = j + 2;
 		return keep;
 	},
@@ -1220,7 +1246,7 @@ const RIVER = {
 			}
 			return RIVER.wrapSelfDock(map, river, reach, last);
 		}
-		RIVER.wrapTruncate(reach, last, hit.j, hit.u, hit.x, hit.y);
+		RIVER.wrapTruncate(river, reach, last, hit.j, hit.u, hit.x, hit.y);
 		// anchor the contact on the host with a bonded joint visit and keep its identity
 		// so the docked tail tracks that exact vertex with zero gap
 		const s0 = hit.host.samples[hit.i];
@@ -1255,12 +1281,10 @@ const RIVER = {
 			if (arc > RIVER.COLLAPSE_MERGE) return false;
 			RIVER.preserveChannel(river, samples, 0, mouthIdx);
 			const head = samples[mouthIdx];
-			let load = 0;
-			let vol = 0;
-			for (let k = 0; k < mouthIdx; k++) { load += samples[k].load || 0; vol += samples[k].vol || 0; }
+			const f = RIVER.foldWater(river, samples, 0, mouthIdx);
 			samples.splice(0, mouthIdx);
-			head.load += load;
-			head.vol += vol;
+			head.load += f.load;
+			head.vol += f.vol;
 			head.joint = true;
 			RIVER.remesh(samples);
 			return true;
@@ -1274,12 +1298,10 @@ const RIVER = {
 		if (arc > RIVER.COLLAPSE_MERGE) return false;
 		RIVER.preserveChannel(river, samples, mouthIdx, samples.length - 1);
 		const tail = samples[samples.length - 1];
-		let load = 0;
-		let vol = 0;
-		for (let k = mouthIdx; k < samples.length - 1; k++) { load += samples[k].load || 0; vol += samples[k].vol || 0; }
+		const f = RIVER.foldWater(river, samples, mouthIdx, samples.length - 1);
 		samples.splice(mouthIdx, samples.length - 1 - mouthIdx);
-		tail.load += load;
-		tail.vol += vol;
+		tail.load += f.load;
+		tail.vol += f.vol;
 		tail.joint = true;
 		RIVER.remesh(samples);
 		return true;
@@ -1315,7 +1337,7 @@ const RIVER = {
 		const hx = c0.x + (d0.x - c0.x) * near.t;
 		const hy = c0.y + (d0.y - c0.y) * near.t;
 		RIVER.insertVisit(host.samples, near.i + 1, near.t, hx, hy, true);
-		RIVER.wrapTruncate(reach, last, j, near.s, hx + near.ox, hy + near.oy);
+		RIVER.wrapTruncate(river, reach, last, j, near.s, hx + near.ox, hy + near.oy);
 		RIVER.wrapMeet(map, river, reach, host, last);
 		return true;
 	},
@@ -1410,7 +1432,7 @@ const RIVER = {
 	// the channel: fold its stations into the contact station and end the reach there.
 	wrapSelfDock(map, river, reach, last) {
 		const jn = RIVER.selfJoin;
-		RIVER.wrapTruncate(reach, last, jn.tailSeg, jn.tailU, jn.tailX, jn.tailY);
+		RIVER.wrapTruncate(river, reach, last, jn.tailSeg, jn.tailU, jn.tailX, jn.tailY);
 		const samples = reach.samples;
 		const visit = RIVER.insertVisit(samples, jn.bodySeg + 1, jn.bodyT, jn.bodyX, jn.bodyY);
 		const at = samples.indexOf(visit);
@@ -1419,12 +1441,10 @@ const RIVER = {
 			for (let k = 0; k < at; k++) arc += Math.hypot(samples[k + 1].x - samples[k].x, samples[k + 1].y - samples[k].y);
 			if (arc <= RIVER.COLLAPSE_MERGE) {
 				RIVER.preserveChannel(river, samples, 0, at);
-				let load = 0;
-				let vol = 0;
-				for (let k = 0; k < at; k++) { load += samples[k].load || 0; vol += samples[k].vol || 0; }
+				const f = RIVER.foldWater(river, samples, 0, at);
 				samples.splice(0, at);
-				samples[0].load += load;
-				samples[0].vol += vol;
+				samples[0].load += f.load;
+				samples[0].vol += f.vol;
 				RIVER.remesh(samples);
 				return RIVER.wrapSettle(reach, false);
 			}
@@ -1597,7 +1617,7 @@ const RIVER = {
 					return RIVER.wrapSelfDock(map, river, reach, last);
 				}
 				RIVER.insertVisit(hs, bI + 1, bT, hx, hy, true);
-				RIVER.wrapTruncate(reach, last, j, bS, hx + bOx, hy + bOy);
+				RIVER.wrapTruncate(river, reach, last, j, bS, hx + bOx, hy + bOy);
 				return RIVER.wrapMeet(map, river, reach, bestHost, last);
 			}
 		}
@@ -1664,16 +1684,21 @@ const RIVER = {
 		const ny = map.ny;
 		const end = Math.min(st.join, st.at + RIVER.WRAP_CHUNK);
 		const seam = !st.seam;
-		// the last consumed cells head the dig path: the monotone bed envelope continues
-		// across chunk boundaries, and the band's nearest-path-cell bed for every already
-		// dug cell stays its own instead of the deeper tip pulling the channel flat behind it
-		const digFrom = seam ? st.at : Math.max(0, st.at - RIVER.BAND);
+		// the chunk starts at the mouth's own cell, so the envelope re-anchors at the carved
+		// ground the mouth stands in and the trench continues its own gradient; re-digging a
+		// longer overlap would pull already dug cells toward this chunk's shallower ramp
+		const digFrom = Math.max(0, st.at - 1);
 		const digCells = path.subarray(digFrom, end);
-		if (digCells.length) BED.dig(map, digCells);
+		// a seam chunk starts on the entry row, one lap from the mouth: its trench continues
+		// the mouth's carved level across the rim, never the entry cell's stored ground
+		const mouthS = samples[last ? samples.length - 1 : 0];
+		const seamLevel = seam
+			? MAP.ground(map, MAP.mod(Math.round(mouthS.x), nx) + MAP.mod(Math.round(mouthS.y), ny) * nx)
+			: undefined;
+		if (digCells.length) BED.dig(map, digCells, seamLevel);
 		const dug = BED.dug || 0;
 		const px = [];
 		const py = [];
-		const mouthS = samples[last ? samples.length - 1 : 0];
 		if (seam) {
 			px.push(mouthS.x, st.entry);
 			py.push(mouthS.y, MAP.lapRow(map, st.lap, MAP.entryRow(map)));
@@ -4300,7 +4325,15 @@ const RIVER = {
 		const dx = J.x - s.x;
 		const dy = J.y - s.y;
 		if (dx * dx + dy * dy <= RIVER.DOCK_R * RIVER.DOCK_R) {
-			RIVER.pinStation(J, s);
+			// the mouth's water moves into the vertex only when this reach held it alone:
+			// a mouth station that is a shared cut vertex stays booked on the piece that
+			// keeps it, and folding it here would count one pool twice
+			const stamp = RIVER.markShared(river);
+			if (s.sharedTwin !== stamp) RIVER.pinStation(J, s);
+			else {
+				J.volLive = J.volLive || s.volLive;
+				J.joint = true;
+			}
 			list[i] = J;
 			return true;
 		}
