@@ -499,6 +499,27 @@ pond at a junction has no single waterline and `back` can flip on one side only.
 - Band 3 fixes the waterline on all seeds, but four downstream fixtures (`ramp_direction`, `ring_flow`, `seam_fusion`, `water_amount`) lose their expected headroom and pass only with the old band 6 disk. The cause was not diagnosed; the wrap continuation walk and the ballooning discharge are the suspects.
 - A min-over-covering-cells envelope at band 6 does not pass the fixture set either (initial_bed waterline and ring_flow still fail).
 
+## Initial dig: the grade floor was below the terrain gradient, so the bed was the noisy ground (2027-01-02)
+
+- The old `bedAlong` built the bed as a per-cell `MIN_GRADE` (1e-4) chain and anchored to the
+  ground whenever `ground <= chain`. On a tilted tile the per-row tilt drop is ~1.6e-3 — far
+  above the floor — so `ground <= chain` was true at every cell and the "monotone" bed was just
+  the raw ground: a noisy descent rate with flat-shelf-then-drop stairs at every anchor. The floor
+  was too small to ever engage. The envelope is now the ground **smoothed along the arc**, then a
+  forward min (monotone, floor, clamped to the ground). Smoothing the descent is what removes the
+  stairs; the floor only carries a genuinely flat reach.
+- An unclamped smoothed ramp floats above sharp ground dips; the dug surface then jumps back to
+  the raw ground at those cells and the descent breaks. Clamp the envelope to the raw ground in
+  the forward min: the bed dips with real terrain (still monotone, since both descend), and the
+  surface never floats.
+- The pit vector must respect the tilt direction. Searching the whole tile for the nearest lower
+  cell lets the jump point against the global inclination; restrict to the ramp's downhill
+  half-plane (rows at/below the pit on a +Y ramp, at/above on a -Y one). A wrapped global-minimum
+  pit still pools — there is no lower cell on the stored tile and no sink row under it.
+- `BAND` 3 (radius 2.5) is the river bed plus one cell around and the minimum that keeps every
+  seeded centreline sample (offset ~1.2 cells) on dug ground; band 1 leaves half the samples on
+  natural ground and the waterline stops descending.
+
 ## Docked-ledger folds and junction settled shares (2027-01-01, suite 32/32)
 
 - **Folding a reach's tail into a vertex counts one pool twice when the tail is shared.**

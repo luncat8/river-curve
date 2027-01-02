@@ -1,5 +1,5 @@
 // owns: connection-map minimum path from source to sink and the monotone initial channel dig
-// edit for: path search rules, grade floor, channel band width
+// edit for: path search rules, grade floor, channel band width, bed envelope
 
 const BED = {
 	MIN_GRADE: 1e-4,
@@ -10,14 +10,16 @@ const BED = {
 	digToLower: true,
 	// set by trace: the walk ended at a pit it was not allowed to dig out of
 	stalled: false,
-	// trench cross-section: the bed is WIDTH cells wide, BANK bank cells sit each side, and the
-	// stamp is the disc of that radius — a square band reads as brush at every turn of the path.
-	// The seeded centreline (RIVER.SEED_AMPLITUDE plus smoothing) must stay inside the disc, or
-	// the sampled waterline reads natural ground and stops descending
-	WIDTH: 3,
-	BANK: 1,
+	// trench cross-section: the channel is the path plus BAND cells each side, stamped as a
+	// disc of that radius. BAND 3 (radius 2.5) is the river bed plus one cell around: wide
+	// enough that the seeded centreline (SEED_AMPLITUDE 1, offset ~1.2 cells) reads dug ground
+	// at every sample instead of natural ground, narrow enough that the stamp no longer reads
+	// as the old BAND 6 brush at turns and pits.
 	BAND: 3,
 	STAMP2: 6.25,
+	// convex Laplacian passes that round the envelope: the ramp between controls is already
+	// smooth, these only soften the ground dips the running min dips into
+	SMOOTH_PASSES: 3,
 	buffers: {},
 	target: { x: 0, y: 0 },
 
@@ -105,20 +107,26 @@ const BED = {
 		return Int32Array.from(cells);
 	},
 
-	// nearest cell of lower total height (heights + tilt): the 3D downhill vector a pit digs
-	// along. The whole tile is searched — downhill is the vector, not a map row — and a
-	// candidate whose straight line crosses walked cells is skipped, so the trench never
-	// crosses the channel already walked. No lower cell at all: a plain axis falls back to
-	// the edge row under the pit column, a wrapped one has no edge (y = -1)
+	// the 3D downhill vector a pit digs along: the nearest cell of lower total height
+	// (heights + tilt) in the ramp's downhill half-plane, by Euclidean distance with the
+	// row-major order as the tie-break. The half-plane is the tilt direction — rows at or
+	// below the pit on a +Y ramp, at or above on a -Y one — so the vector never points
+	// against the global inclination. A candidate whose straight line crosses walked cells is
+	// skipped, so the trench never crosses the channel already walked. No lower cell at all:
+	// a plain axis falls back to the downhill edge row under the pit column, a wrapped one
+	// has no edge (y = -1) and the walk pools
 	lowerTarget(map, seen, cx, cy) {
 		const nx = map.nx;
 		const ny = map.ny;
 		const level = MAP.ground(map, cx + cy * nx);
+		const sign = MAP.lapSign(map);
 		const out = BED.target;
 		out.x = cx;
-		out.y = map.wrapY ? -1 : MAP.lapSign(map) > 0 ? ny - 1 : 0;
+		out.y = map.wrapY ? -1 : sign > 0 ? ny - 1 : 0;
+		const y0 = sign > 0 ? cy : 0;
+		const y1 = sign > 0 ? ny - 1 : cy;
 		let best = Infinity;
-		for (let y = 0; y < ny; y++) {
+		for (let y = y0; y <= y1; y++) {
 			for (let x = 0; x < nx; x++) {
 				const dx = MAP.deltaX(map, x - cx);
 				const d = dx * dx + (y - cy) * (y - cy);
@@ -272,19 +280,20 @@ const BED = {
 		];
 	},
 
-	// the channel is the path plus one bank cell each side; a covered cell takes the bed of its
-	// nearest path cell, so the banks follow the ramp and never stand above it
+	// dig the channel along the path: a smooth monotone bed envelope (bedAlong) is stamped
+	// onto a disc band around every path cell (cover), and every covered cell whose ground
+	// stands above its bed is carved down to it. The switch owns every artificial cut: off,
+	// nothing is written and BED.dug stays zero.
 	dig(map, path, start) {
-		// the switch owns every artificial cut: off, the river may only move relief by erosion
 		if (!BED.digToLower) return 0;
 		const count = path.length;
+		if (count < 1) return 0;
 		const size = map.nx * map.ny;
 		const beds = BED.buffer('beds', Float64Array, count);
-		const anchor = BED.buffer('anchor', Uint8Array, count);
 		const arc = BED.buffer('arc', Float64Array, count);
 		const env = BED.buffer('env', Float64Array, size);
 		const dist = BED.buffer('dist', Float64Array, size);
-		BED.bedAlong(map, path, beds, anchor, arc, start);
+		BED.bedAlong(map, path, beds, arc, start);
 		env.fill(Infinity, 0, size);
 		dist.fill(Infinity, 0, size);
 		for (let k = 0; k < count; k++) BED.cover(map, path[k], beds[k], env, dist);
@@ -300,38 +309,53 @@ const BED = {
 		return count;
 	},
 
-	// monotone bed along the path: a ground-limited cell holds its ground, and the cells between
-	// two of them fall on one straight ramp, so a pit joins the lower cell as a smooth gradient.
-	// `start` continues a trench another segment began (a seam chunk continues the mouth's own
-	// carved level); without it the segment anchors at the ground of its first cell
-	bedAlong(map, path, beds, anchor, arc, start) {
+	// smooth monotone bed envelope along the path. The ground along a traced path already
+	// descends (the walk steps to a lower neighbour), but its descent rate is noisy and, at a
+	// pit, the walk jumps in a straight line to a lower cell — both read as stairs on the
+	// carved channel. So the envelope is the ground smoothed along the arc, then run through a
+	// forward min that keeps it strictly monotone and dropping at least the grade per cell (a
+	// flat world still descends). The smoothed ground stays close to the raw ground, so where
+	// it stands a touch above a sharp dip the dig leaves that cell at its ground and the bed
+	// surface (min of envelope and ground) is still monotone: both the envelope and the ground
+	// descend. `start` continues a trench another segment began (a seam chunk continues the
+	// mouth's own carved level); without it the segment anchors at the ground of its first cell.
+	bedAlong(map, path, beds, arc, start) {
 		const count = path.length;
 		const grade = BED.grade(map);
-		beds[0] = start === undefined ? MAP.ground(map, path[0]) : start;
-		anchor[0] = 1;
-		arc[0] = 0;
-		for (let k = 1; k < count; k++) {
-			const len = BED.stepLen(map, path[k - 1], path[k]);
-			arc[k] = arc[k - 1] + len;
-			const ground = MAP.ground(map, path[k]);
-			const chain = beds[k - 1] - grade * len;
-			anchor[k] = ground <= chain ? 1 : 0;
-			beds[k] = anchor[k] ? ground : chain;
+		const g = BED.buffer('gbed', Float64Array, count);
+		const step = BED.buffer('bstep', Float64Array, count);
+		for (let k = 0; k < count; k++) {
+			if (k) {
+				const len = BED.stepLen(map, path[k - 1], path[k]);
+				arc[k] = arc[k - 1] + len;
+				step[k] = len;
+			}
+			g[k] = MAP.ground(map, path[k]);
+			beds[k] = g[k];
 		}
-		let from = 0;
-		for (let k = 1; k < count; k++) {
-			if (!anchor[k]) continue;
-			BED.ramp(beds, arc, from, k);
-			from = k;
+		beds[0] = start === undefined ? g[0] : start;
+		const tmp = BED.buffer('tmp', Float64Array, count);
+		// smooth the descent: a few convex Laplacian passes round the cell staircase and the
+		// noise in the descent rate (endpoints held, so the source and sink stay pinned)
+		for (let pass = 0; pass < BED.SMOOTH_PASSES; pass++) {
+			for (let k = 1; k < count - 1; k++) tmp[k] = 0.25 * beds[k - 1] + 0.5 * beds[k] + 0.25 * beds[k + 1];
+			for (let k = 1; k < count - 1; k++) beds[k] = tmp[k];
 		}
-	},
-
-	// the cells strictly between two anchors lie on the straight line between their beds; the
-	// slope is at least the grade because the later anchor sits below the chain before it
-	ramp(beds, arc, a, b) {
-		const span = arc[b] - arc[a];
-		const drop = beds[b] - beds[a];
-		for (let k = a + 1; k < b; k++) beds[k] = beds[a] + drop * (arc[k] - arc[a]) / span;
+		// forward min: never above the ground (no floating bed — the dug ground is the bed,
+		// so a bed above the ground would make the carved surface jump back up to the raw
+		// ground and break the descent), never above the previous bed minus the grade floor
+		// (strictly monotone, and a flat world still descends). Where the smoothed envelope
+		// stands above a sharp ground dip the bed dips with the ground, so the surface stays
+		// monotone; the dips are real terrain, not the flat-shelf stairs the grade chain made.
+		let prev = beds[0];
+		for (let k = 1; k < count; k++) {
+			let v = beds[k];
+			if (v > g[k]) v = g[k];
+			const floor = prev - grade * step[k];
+			if (v > floor) v = floor;
+			beds[k] = v;
+			prev = v;
+		}
 	},
 
 	// offers one path cell's bed to its disc neighbourhood (wrapped through the map): a cell keeps

@@ -360,11 +360,13 @@ const qBefore = reach.samples.map(sample => sample.q);
 dischargeInput.value = '0.04';
 dischargeInput.dispatch('input');
 assert.equal(reach.discharge, 0.04, 'Q slider updates the open reach discharge');
-assert.equal(reach.samples[0].q, qBefore[0], 'Q slider does not jump the inlet discharge before water arrives');
-assert.equal(reach.samples[0].w, widthBefore[0], 'inlet wet width waits for the injected amount');
+// the refresh recomputes q and w from the stored amount; a slider that only moves the
+// boundary must not move them meaningfully, so compare with a float tolerance, not strict
+assert.ok(Math.abs(reach.samples[0].q - qBefore[0]) < 1e-9, 'Q slider does not jump the inlet discharge before water arrives');
+assert.ok(Math.abs(reach.samples[0].w - widthBefore[0]) < 1e-9, 'inlet wet width waits for the injected amount');
 const tail = reach.samples.length - 1;
-assert.equal(reach.samples[tail].q, qBefore[tail], 'Q slider does not jump the outlet before water arrives');
-assert.equal(reach.samples[tail].w, widthBefore[tail], 'outlet width waits for the discharge wave');
+assert.ok(Math.abs(reach.samples[tail].q - qBefore[tail]) < 1e-9, 'Q slider does not jump the outlet before water arrives');
+assert.ok(Math.abs(reach.samples[tail].w - widthBefore[tail]) < 1e-9, 'outlet width waits for the discharge wave');
 // Step the river forward: injected amount enters at the head and the wave advances
 for (let k = 0; k < 40; k++) vm.runInContext('WATER.stepRiver(APP.map, APP.scene.river, 0.25, WATER.DN_MAX)', scope);
 assert.ok(reach.samples[1].q > qBefore[1], 'discharge wave advances downstream from node 0');

@@ -75,6 +75,23 @@ for (let k = 1; k < pathA.length; k++) {
 	assert.ok(g1 < g0, `ground descends at ${k}`);
 	assert.ok(g0 - g1 >= grade * step - 1e-5, `grade floor at ${k}`);
 }
+// the bed envelope is smoother than the raw ground: the old grade chain dug a flat shelf
+// then a drop at every anchor; the smoothed envelope rounds the descent rate instead
+const envBeds = new Float64Array(pathA.length);
+const envArc = new Float64Array(pathA.length);
+BED.bedAlong(a, pathA, envBeds, envArc, undefined);
+let envRough = 0;
+let groundRough = 0;
+for (let k = 2; k < pathA.length; k++) {
+	const dEnv = envBeds[k - 1] - envBeds[k];
+	const dEnvPrev = envBeds[k - 2] - envBeds[k - 1];
+	envRough += Math.abs(dEnv - dEnvPrev);
+	const gg0 = MAP.ground(a, pathA[k - 2]);
+	const gg1 = MAP.ground(a, pathA[k - 1]);
+	const gg2 = MAP.ground(a, pathA[k]);
+	groundRough += Math.abs((gg1 - gg2) - (gg0 - gg1));
+}
+assert.ok(envRough < groundRough, `bed envelope is smoother than the raw ground (${envRough.toFixed(5)} < ${groundRough.toFixed(5)})`);
 // the dig books nothing and keeps the reserve: only visible height dropped
 close(a.reserve[pathA[10]], 0.05, 'band dig keeps the reserve');
 assert.ok(a.heights[pathA[10]] < 0.05, 'band dig carved the visible surface');
